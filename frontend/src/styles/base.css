@@ -1,0 +1,41 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body,
+#app {
+  min-height: 100vh;
+}
+
+body {
+  overflow-x: hidden;
+  background:
+    radial-gradient(circle at top, rgba(0, 180, 255, 0.12), transparent 34%),
+    radial-gradient(circle at 12% 18%, rgba(0, 140, 220, 0.08), transparent 22%),
+    linear-gradient(180deg, #06111f 0%, #040c1a 62%, #030813 100%);
+  font-size: 14px;
+}
+
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background:
+    linear-gradient(rgba(10, 30, 48, 0.18) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(10, 30, 48, 0.18) 1px, transparent 1px);
+  background-size: 42px 42px;
+  opacity: 0.24;
+  pointer-events: none;
+}
+
+button,
+input,
+table {
+  font: inherit;
+}
+
+button {
+  border: 0;
+}

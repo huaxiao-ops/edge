@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="${CLAWTLC_PLATFORM_DIR:-/data/ClawTLC/clawtlc-platform}"
+cd "$ROOT_DIR/backend"
+
+export TMPDIR="${TMPDIR:-/data/tmp}"
+mkdir -p "$TMPDIR" "$ROOT_DIR/backend/instance"
+
+if [ ! -d .venv ]; then
+  python3 -m venv .venv
+fi
+
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+
+export CLAWTLC_DB_PATH="${CLAWTLC_DB_PATH:-$ROOT_DIR/backend/instance/clawtlc.sqlite3}"
+export CLAWTLC_STATIC_ROOT="${CLAWTLC_STATIC_ROOT:-$ROOT_DIR/frontend/public}"
+export CLAWTLC_UPLOAD_ROOT="${CLAWTLC_UPLOAD_ROOT:-$ROOT_DIR/backend/instance/uploads}"
+
+exec python -m app --host 0.0.0.0 --port "${CLAWTLC_BACKEND_PORT:-5010}"

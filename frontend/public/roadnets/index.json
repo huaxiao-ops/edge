@@ -1,0 +1,27 @@
+{
+  "generatedAt": "D:\\Research\\LocalCode1\\monitor-vue\\scripts\\generate_roadnets.py",
+  "scenes": [
+    {
+      "key": "gaosubei",
+      "name": "高速北 T 形路口",
+      "url": "/roadnets/gaosubei.json",
+      "stats": {
+        "lane_line_count": 104,
+        "lane_area_count": 0,
+        "trigger_area_count": 4,
+        "focus_count": 4
+      }
+    },
+    {
+      "key": "shuiyangjiang",
+      "name": "水阳江路口",
+      "url": "/roadnets/shuiyangjiang.json",
+      "stats": {
+        "lane_line_count": 9,
+        "lane_area_count": 3,
+        "trigger_area_count": 4,
+        "focus_count": 4
+      }
+    }
+  ]
+}

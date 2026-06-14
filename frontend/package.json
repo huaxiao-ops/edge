@@ -1,0 +1,23 @@
+{
+  "name": "clawtlc-platform-frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "build:sense-demo": "node scripts/build-bus-demo-sense.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.7",
+    "@xmldom/xmldom": "^0.9.10",
+    "typescript": "~6.0.2",
+    "vite": "^8.0.12",
+    "vue-tsc": "^3.3.3"
+  },
+  "dependencies": {
+    "pinia": "^3.0.4",
+    "vue": "^3.5.35"
+  }
+}

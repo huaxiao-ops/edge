@@ -1,0 +1,21 @@
+:root {
+  --bg: #040c1a;
+  --surface: #071428;
+  --surface-2: #0a1c38;
+  --border: rgba(0, 160, 240, 0.13);
+  --border-hi: rgba(0, 200, 255, 0.38);
+  --text: #dff0ff;
+  --dim: #5a8aaa;
+  --brand: #00b4ff;
+  --brand-glow: rgba(0, 180, 255, 0.18);
+  --good: #22c77e;
+  --warn: #f0a030;
+  --red: #ef4444;
+  --radius: 12px;
+  color: var(--text);
+  font-family: 'Bahnschrift', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
