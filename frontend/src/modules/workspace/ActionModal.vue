@@ -373,12 +373,12 @@ async function save() {
   }
 
   if (activeModal.value === 'sense') {
-    store.addTask('sense')
+    await store.addTask('sense')
     return
   }
 
   if (activeModal.value === 'control') {
-    store.addTask('control')
+    await store.addTask('control')
   }
 }
 </script>

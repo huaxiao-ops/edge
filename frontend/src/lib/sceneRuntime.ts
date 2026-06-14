@@ -40,7 +40,7 @@ export interface SceneRuntimeContext {
 const connectedStatuses = ['已连接', '回放中', '已加载', '在线']
 
 export function getDeviceRuntimeId(device: SceneDevice, index: number) {
-  return device.endpoint?.trim() || device.name.trim() || `device-${index + 1}`
+  return device.id?.trim() || device.endpoint?.trim() || device.name.trim() || `device-${index + 1}`
 }
 
 export function inferDeviceCapabilities(device: SceneDevice): DeviceCapability[] {

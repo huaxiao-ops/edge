@@ -43,11 +43,11 @@ import {
   type TaskRecord,
   type TabKey,
 } from '../data/monitorData'
-import { platformFlowRoadnetIds } from '../data/platformFlowData'
 import { resolveSenseScenarioProfile } from '../data/senseProfiles'
 import { importRoadnetSceneFromFile } from '../lib/roadnetImport'
 import {
   buildSceneRuntimeContext,
+  getDeviceRuntimeId,
   inferDeviceCapabilities,
   inferTaskRequiredCapabilities,
   normalizeRuntimeDevices,
@@ -76,15 +76,7 @@ interface UiNotice {
 
 export const useMonitorStore = defineStore('monitor', () => {
   const seed = createSeedState()
-  const platformFlowSeedScenes = seed.scenes.filter((scene) => platformFlowRoadnetIds.includes(scene.roadnetId))
-  const platformFlowSeedSceneIds = new Set(platformFlowSeedScenes.map((scene) => scene.id))
   const removedPlatformFlowRoadnetIds = new Set<RoadnetId>(['uav-platform-flow', 'shuiyangjiang'])
-  const platformFlowSeedSenseTasks = seed.senseTasks.filter((task) =>
-    typeof task.sceneId === 'number' && platformFlowSeedSceneIds.has(task.sceneId),
-  )
-  const platformFlowSeedControlTasks = seed.controlTasks.filter((task) =>
-    typeof task.sceneId === 'number' && platformFlowSeedSceneIds.has(task.sceneId),
-  )
   const activeTab = ref<TabKey>('scene')
   const query = ref('')
   const collapsed = ref<Record<TabKey, Record<SideKey, boolean>>>({
@@ -418,6 +410,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   function addTempDevice() {
     const name = deviceDraft.value.name.trim()
     if (!name) return false
+    const dataConfig = deviceDraft.value.dataConfig.trim()
 
     tempDevices.value = [
       ...tempDevices.value,
@@ -427,8 +420,8 @@ export const useMonitorStore = defineStore('monitor', () => {
         vendor: deviceDraft.value.vendor,
         proto: deviceDraft.value.proto,
         endpoint: deviceDraft.value.endpoint.trim(),
-        dataConfig: deviceDraft.value.dataConfig.trim(),
-        status: '待连接',
+        dataConfig,
+        status: /离线|回放|replay/i.test(dataConfig) ? '已加载' : '待连接',
       },
     ]
 
@@ -445,9 +438,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   function applyWorkspaceSnapshot(workspace: MonitorWorkspaceSnapshot | null) {
     if (!workspace) return
 
-    scenes.value = ensurePlatformFlowScenes(workspace.scenes ?? [])
-    senseTasks.value = ensurePlatformFlowTasks(workspace.senseTasks ?? [], platformFlowSeedSenseTasks)
-    controlTasks.value = ensurePlatformFlowTasks(workspace.controlTasks ?? [], platformFlowSeedControlTasks)
+    const nextScenes = sanitizeWorkspaceScenes(workspace.scenes ?? [])
+    scenes.value = nextScenes
+    senseTasks.value = sanitizeWorkspaceTasks(workspace.senseTasks ?? [], nextScenes)
+    controlTasks.value = sanitizeWorkspaceTasks(workspace.controlTasks ?? [], nextScenes)
     roadnetAssets.value = Object.fromEntries(
       Object.entries(workspace.roadnetAssets ?? {}).filter(([roadnetId]) => !isBuiltinRoadnet(roadnetId)),
     )
@@ -475,70 +469,27 @@ export const useMonitorStore = defineStore('monitor', () => {
     }
   }
 
-  function ensurePlatformFlowScenes(source: SceneRecord[]) {
-    if (!platformFlowSeedScenes.length) return source
-    const seedByRoadnetId = new Map(platformFlowSeedScenes.map((scene) => [scene.roadnetId, scene]))
-    const merged = source
-      .filter((scene) => !removedPlatformFlowRoadnetIds.has(scene.roadnetId))
-      .map((scene) => {
-        const seedScene = seedByRoadnetId.get(scene.roadnetId)
-        return seedScene
-          ? {
-              ...scene,
-              name: seedScene.name,
-              devices: seedScene.devices,
-              roadnetFmt: seedScene.roadnetFmt,
-              dataMode: seedScene.dataMode,
-            }
-          : scene
-      })
-    const existingRoadnetIds = new Set(merged.map((scene) => scene.roadnetId))
-    const additions = platformFlowSeedScenes.filter((scene) => !existingRoadnetIds.has(scene.roadnetId))
-    return additions.length ? [...merged, ...additions] : merged
+  function sanitizeWorkspaceScenes(source: SceneRecord[]) {
+    return source.filter((scene) => !removedPlatformFlowRoadnetIds.has(scene.roadnetId))
   }
 
-  function ensurePlatformFlowTasks(source: TaskRecord[], additions: TaskRecord[]) {
-    if (!additions.length) return source
-    const seedByKey = new Map(additions.map((task) => [`${task.sceneId}:${task.algoKey}:${task.typeName}`, task]))
-    const seedSceneIds = new Set(additions.map((task) => task.sceneId).filter((id): id is number => typeof id === 'number'))
+  function sanitizeWorkspaceTasks(source: TaskRecord[], availableScenes: SceneRecord[]) {
+    const availableSceneIds = new Set(availableScenes.map((scene) => scene.id))
     const isStalePlatformTask = (task: TaskRecord) =>
       (task.sceneName === '路侧视频感知场景' || task.sceneName === '高速北 T 形路口') &&
       typeof task.sceneId === 'number' &&
-      !seedSceneIds.has(task.sceneId)
+      !availableSceneIds.has(task.sceneId)
     const isRemovedPlatformTask = (task: TaskRecord) =>
       task.algoKey === 'uav-low-altitude-detect' ||
       task.sceneName?.includes('水阳江') ||
       task.sceneName?.includes('无人机低空感知场景') ||
       task.dataSummary?.includes('无人机低空感知')
-    const next = source
-      .filter(
-        (task) =>
-          !isStalePlatformTask(task) &&
-          !isRemovedPlatformTask(task) &&
-          !(typeof task.sceneId === 'number' && removedPlatformFlowRoadnetIds.has(getTaskScene(task)?.roadnetId ?? '')),
-      )
-      .map((task) => {
-        const key = `${task.sceneId}:${task.algoKey}:${task.typeName}`
-        const seedTask = seedByKey.get(key)
-        return seedTask
-          ? {
-              ...task,
-              algoName: seedTask.algoName,
-              sceneName: seedTask.sceneName,
-              parameterSummary: seedTask.parameterSummary,
-              dataSummary: seedTask.dataSummary,
-              binding: seedTask.binding,
-            }
-          : task
-      })
-    const existingKeys = new Set(next.map((task) => `${task.sceneId}:${task.algoKey}:${task.typeName}`))
-    additions.forEach((task) => {
-      const key = `${task.sceneId}:${task.algoKey}:${task.typeName}`
-      if (!existingKeys.has(key) && (!task.sceneId || seedSceneIds.has(task.sceneId))) {
-        next.push(task)
-      }
-    })
-    return next
+    return source.filter(
+      (task) =>
+        !isStalePlatformTask(task) &&
+        !isRemovedPlatformTask(task) &&
+        !(typeof task.sceneId === 'number' && !availableSceneIds.has(task.sceneId)),
+    )
   }
 
   function useLocalWorkspaceFallback() {
@@ -836,7 +787,8 @@ export const useMonitorStore = defineStore('monitor', () => {
     const scene = scenes.value.find((item) => item.id === sceneId)
     if (!scene) return false
 
-    const normalizedDevices = devices.map((device) => ({
+    const normalizedDevices = devices.map((device, index) => ({
+      id: getDeviceRuntimeId(device, index),
       type: device.type,
       name: device.name.trim() || '未命名设备',
       vendor: device.vendor,
