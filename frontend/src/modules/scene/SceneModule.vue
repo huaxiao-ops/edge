@@ -342,6 +342,7 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
             <span>状态</span>
             <select v-model="deviceDraft.status">
               <option value="待连接">待连接</option>
+              <option value="已连接">已连接</option>
               <option value="异常">异常</option>
               <option value="无法验证">无法验证</option>
               <option value="回放中">回放中</option>

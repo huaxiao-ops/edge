@@ -23,6 +23,7 @@ export interface NavTab {
 }
 
 export interface SceneDevice {
+  id?: string
   type: string
   name: string
   vendor: string
