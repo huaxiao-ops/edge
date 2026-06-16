@@ -8,8 +8,18 @@ import type { DeviceCapability, SceneDevice } from '../../data/monitorData'
 import { checkDeviceConnection } from '../../lib/deviceApi'
 
 const store = useMonitorStore()
-const { activeRoadnet, activeScene, activeSceneRuntimeContext, filteredControlTasks, filteredScenes, filteredSenseTasks } =
-  storeToRefs(store)
+const {
+  activeAdapterReadiness,
+  activeRoadnet,
+  activeScene,
+  activeSceneContext,
+  activeSceneRuntimeContext,
+  filteredControlTasks,
+  filteredScenes,
+  filteredSenseTasks,
+  sceneContextErrors,
+  sceneContextLoading,
+} = storeToRefs(store)
 const editingDeviceIndex = ref<number | null>(null)
 const deviceEditorOpen = ref(false)
 const deviceDraft = ref<SceneDevice>(createDeviceDraft())
@@ -40,6 +50,62 @@ const deviceRows = computed(() =>
     capabilityLabel: formatCapabilities(device.capabilities),
   })),
 )
+
+const dataSourceRows = computed(() => activeSceneContext.value?.dataSources ?? activeScene.value?.dataSources ?? [])
+const spatialBindingRows = computed(() => activeSceneContext.value?.spatialBindings ?? activeScene.value?.spatialBindings ?? [])
+const sumoContext = computed(() => {
+  const semantic = activeSceneContext.value?.semanticObjects ?? activeScene.value?.semanticObjects ?? {}
+  const sumo = semantic.sumo
+  return sumo && typeof sumo === 'object' ? (sumo as Record<string, any>) : null
+})
+const sumoManifest = computed(() => {
+  const manifest = sumoContext.value?.manifest
+  return manifest && typeof manifest === 'object' ? (manifest as Record<string, any>) : null
+})
+const sumoPrimaryScenario = computed(() => {
+  const manifest = sumoManifest.value
+  const scenarios = Array.isArray(manifest?.scenarios) ? manifest.scenarios : []
+  return scenarios.find((item: any) => item.id === manifest?.primaryScenarioId) ?? scenarios[0] ?? null
+})
+const sumoResultTables = computed(() => {
+  const tables = sumoContext.value?.resultTables
+  return Array.isArray(tables) ? tables.slice(0, 8) : []
+})
+const sumoMetricCards = computed(() => {
+  const manifest = sumoManifest.value
+  const stats = manifest?.roadnetStats ?? {}
+  const additional = manifest?.additionalStats ?? {}
+  const route = manifest?.routeStats ?? {}
+  if (!manifest) return []
+  return [
+    { label: '车道', value: stats.laneCount ?? 0 },
+    { label: '路口', value: stats.junctionCount ?? 0 },
+    { label: '信号灯', value: stats.trafficLightCount ?? 0 },
+    { label: '车辆', value: route.vehicleCount ?? 0 },
+    { label: '公交站', value: additional.busStopCount ?? 0 },
+    { label: '检测器', value: additional.detectorCount ?? 0 },
+  ]
+})
+const readinessItems = computed(() => {
+  const readiness = activeAdapterReadiness.value
+  if (!readiness) return []
+  return [
+    { key: 'roadnetReady', label: '路网', ready: readiness.roadnetReady },
+    { key: 'dataReady', label: '数据', ready: readiness.dataReady },
+    { key: 'deviceReady', label: '设备', ready: readiness.deviceReady },
+    { key: 'bindingReady', label: '绑定', ready: readiness.bindingReady },
+    { key: 'sensorReady', label: '感知', ready: readiness.sensorReady },
+    { key: 'controllerReady', label: '控制', ready: readiness.controllerReady },
+  ]
+})
+const activeContextLoading = computed(() => {
+  const sceneId = activeScene.value?.id
+  return sceneId ? !!sceneContextLoading.value[sceneId] : false
+})
+const activeContextError = computed(() => {
+  const sceneId = activeScene.value?.id
+  return sceneId ? sceneContextErrors.value[sceneId] ?? '' : ''
+})
 
 watch(
   () => activeScene.value?.id,
@@ -256,7 +322,7 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
 
       <div class="section-card scene-device-main-card">
         <div class="section-title scene-section-title-row">
-          <span>设备清单</span>
+          <span>场景设备配置</span>
           <button class="scene-subtle-btn" type="button" @click="openAddDevice">添加设备</button>
         </div>
         <div v-if="deviceRows.length" class="scene-device-card-list">
@@ -292,7 +358,105 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
           </article>
         </div>
         <div v-else class="scene-panel-empty">暂无设备</div>
+      </div>
 
+      <div class="section-card scene-device-main-card">
+        <div class="section-title scene-section-title-row">
+          <span>场景接入检查</span>
+          <button
+            class="scene-subtle-btn"
+            type="button"
+            :disabled="!activeScene || activeContextLoading"
+            @click="activeScene && store.refreshSceneContext(activeScene.id)"
+          >
+            {{ activeContextLoading ? '检查中' : '刷新' }}
+          </button>
+        </div>
+        <div v-if="readinessItems.length" class="adapter-readiness-grid">
+          <div v-for="item in readinessItems" :key="item.key" class="adapter-readiness-item" :class="{ ok: item.ready }">
+            <span>{{ item.label }}</span>
+            <strong>{{ item.ready ? '已就绪' : '待完善' }}</strong>
+          </div>
+        </div>
+        <div v-if="activeAdapterReadiness?.issues?.length" class="adapter-issue-list">
+          <span v-for="issue in activeAdapterReadiness.issues" :key="`${issue.key}-${issue.message}`">
+            {{ issue.message }}
+          </span>
+        </div>
+        <div v-else-if="!activeContextError" class="adapter-issue-list ok">
+          <span>场景接入上下文已就绪</span>
+        </div>
+        <div v-if="activeContextError" class="adapter-issue-list fail">
+          <span>{{ activeContextError }}</span>
+        </div>
+      </div>
+
+      <div class="section-card scene-device-main-card">
+        <div class="section-title scene-section-title-row">
+          <span>场景数据源</span>
+          <small>{{ dataSourceRows.length }} 项</small>
+        </div>
+        <div v-if="dataSourceRows.length" class="adapter-asset-list">
+          <article v-for="source in dataSourceRows" :key="source.id ?? source.name" class="adapter-asset-card">
+            <strong>{{ source.name }}</strong>
+            <span>{{ source.sourceType === 'online' ? '在线数据' : '离线数据' }} · {{ source.status ?? 'ready' }}</span>
+            <small>{{ source.endpoint || '未配置地址' }}</small>
+          </article>
+        </div>
+        <div v-else class="scene-panel-empty">暂无数据源</div>
+      </div>
+
+      <div v-if="sumoManifest" class="section-card scene-device-main-card">
+        <div class="section-title scene-section-title-row">
+          <span>SUMO 场景属性</span>
+          <small>{{ sumoManifest.scenarioCount ?? 0 }} 个配置</small>
+        </div>
+        <div class="sumo-scene-summary">
+          <strong>{{ sumoPrimaryScenario?.name ?? sumoManifest.name }}</strong>
+          <span>{{ sumoPrimaryScenario?.sumocfg || sumoPrimaryScenario?.netFile }}</span>
+        </div>
+        <div class="sumo-metric-grid scene-sumo-metrics">
+          <div v-for="item in sumoMetricCards" :key="item.label">
+            <span>{{ item.label }}</span>
+            <strong>{{ item.value }}</strong>
+          </div>
+        </div>
+        <div class="sumo-contract-row">
+          <span>TraCI</span>
+          <strong>{{ sumoContext?.traciContract?.status === 'not_connected' ? '接口已定义' : sumoContext?.traciContract?.status }}</strong>
+        </div>
+      </div>
+
+      <div v-if="sumoResultTables.length" class="section-card scene-device-main-card">
+        <div class="section-title scene-section-title-row">
+          <span>SUMO 结果表</span>
+          <small>{{ sumoResultTables.length }} 项</small>
+        </div>
+        <div class="adapter-asset-list">
+          <article v-for="table in sumoResultTables" :key="table.path" class="adapter-asset-card">
+            <strong>{{ table.name }}</strong>
+            <span>{{ table.type === 'csv' ? 'CSV' : '文档' }} · {{ table.rows ?? '-' }} 行</span>
+            <small>{{ table.path }}</small>
+          </article>
+        </div>
+      </div>
+
+      <div class="section-card scene-device-main-card">
+        <div class="section-title scene-section-title-row">
+          <span>空间绑定</span>
+          <small>{{ spatialBindingRows.length }} 项</small>
+        </div>
+        <div v-if="spatialBindingRows.length" class="adapter-asset-list">
+          <article v-for="binding in spatialBindingRows" :key="binding.id ?? binding.targetId" class="adapter-asset-card">
+            <strong>{{ binding.label || binding.targetId }}</strong>
+            <span>{{ binding.targetType }} -> {{ binding.roadnetElementType }}</span>
+            <small>{{ binding.roadnetElementId || '坐标绑定' }}</small>
+          </article>
+        </div>
+        <div v-else class="scene-panel-empty">暂无空间绑定</div>
+      </div>
+
+      <div class="section-card scene-device-main-card">
         <div class="scene-roadnet-brief">
           <div v-for="item in roadnetDetails" :key="item.label">
             <span>{{ item.label }}</span>

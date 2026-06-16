@@ -16,4 +16,11 @@ nohup deploy/run-backend.sh > backend/instance/backend-5010.log 2>&1 &
 nohup deploy/run-frontend.sh > backend/instance/frontend-5011.log 2>&1 &
 ```
 
-The `183` host currently has no usable Node/NPM in PATH, so build `frontend/dist` locally and upload it with the repo.
+Node.js 22 for frontend builds is installed on `183` under `/data/ClawTLC/.local-node`, with shims in `/data/ClawTLC/.local-bin`.
+
+```bash
+export PATH=/data/ClawTLC/.local-bin:$PATH
+cd /data/ClawTLC/clawtlc-platform/frontend
+npm ci
+npm run build
+```

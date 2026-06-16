@@ -969,6 +969,167 @@ button.task-card-main {
   white-space: nowrap;
 }
 
+.adapter-readiness-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.adapter-readiness-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid rgba(248, 170, 37, 0.22);
+  background: rgba(72, 45, 12, 0.26);
+}
+
+.adapter-readiness-item.ok {
+  border-color: rgba(34, 199, 126, 0.24);
+  background: rgba(14, 74, 50, 0.22);
+}
+
+.adapter-readiness-item span,
+.adapter-asset-card span,
+.adapter-asset-card small {
+  min-width: 0;
+  color: #8fb8d2;
+  font-size: 0.72rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adapter-readiness-item strong {
+  color: #f2fbff;
+  font-size: 0.78rem;
+}
+
+.adapter-issue-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.adapter-issue-list span,
+.scene-adapter-summary {
+  padding: 9px 10px;
+  border: 1px solid rgba(248, 170, 37, 0.2);
+  background: rgba(72, 45, 12, 0.22);
+  color: #ffe1aa;
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.adapter-issue-list.ok span {
+  border-color: rgba(34, 199, 126, 0.2);
+  background: rgba(14, 74, 50, 0.22);
+  color: #c9ffe3;
+}
+
+.adapter-issue-list.fail span {
+  border-color: rgba(239, 68, 68, 0.24);
+  background: rgba(68, 19, 20, 0.3);
+  color: #ffd6dc;
+}
+
+.adapter-asset-list {
+  display: grid;
+  gap: 8px;
+}
+
+.adapter-asset-card {
+  display: grid;
+  gap: 5px;
+  padding: 11px;
+  border: 1px solid rgba(0, 180, 255, 0.14);
+  background: rgba(3, 13, 26, 0.72);
+}
+
+.adapter-asset-card strong {
+  min-width: 0;
+  color: #eefaff;
+  font-size: 0.82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scene-adapter-summary {
+  border-color: rgba(0, 180, 255, 0.14);
+  background: rgba(0, 180, 255, 0.08);
+  color: #cdeeff;
+}
+
+.sumo-inspect-card,
+.sumo-scene-summary,
+.sumo-contract-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px;
+  border: 1px solid rgba(0, 180, 255, 0.16);
+  background: rgba(2, 18, 36, 0.62);
+}
+
+.sumo-inspect-card > div,
+.sumo-scene-summary {
+  min-width: 0;
+}
+
+.sumo-inspect-card strong,
+.sumo-scene-summary strong,
+.sumo-contract-row strong {
+  display: block;
+  min-width: 0;
+  color: #eefaff;
+  font-size: 0.82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sumo-inspect-card span,
+.sumo-scene-summary span,
+.sumo-contract-row span {
+  display: block;
+  min-width: 0;
+  margin-top: 3px;
+  color: #8fb8d2;
+  font-size: 0.72rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sumo-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sumo-metric-grid div {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid rgba(80, 165, 230, 0.14);
+  background: rgba(8, 32, 58, 0.62);
+}
+
+.sumo-metric-grid span {
+  color: #8fb8d2;
+  font-size: 0.72rem;
+}
+
+.sumo-metric-grid strong {
+  color: #effbff;
+  font-size: 0.88rem;
+}
+
+.scene-sumo-metrics {
+  margin-top: 10px;
+}
+
 .table-link-btn {
   display: inline-flex;
   margin-left: 6px;

@@ -8,6 +8,7 @@ TaskStatus = Literal["ready", "running", "done"]
 RoadnetFormat = Literal["geojson", "sumo", "opennet"]
 RoadnetSourceType = Literal["builtin", "imported"]
 AlgorithmDomain = Literal["sense", "control", "computer"]
+SceneType = Literal["intersection", "corridor", "station", "highway", "bus_priority", "custom"]
 
 
 @dataclass
@@ -37,6 +38,31 @@ class DataSource:
 
 
 @dataclass
+class SpatialBinding:
+    id: str
+    sceneId: int
+    targetType: str
+    targetId: str
+    roadnetElementType: str
+    roadnetElementId: str = ""
+    label: str = ""
+    position: Dict[str, Any] = field(default_factory=dict)
+    coverageArea: Dict[str, Any] = field(default_factory=dict)
+    transform: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class AdapterReadiness:
+    roadnetReady: bool
+    deviceReady: bool
+    dataReady: bool
+    bindingReady: bool
+    sensorReady: bool
+    controllerReady: bool
+    issues: List[Dict[str, str]] = field(default_factory=list)
+
+
+@dataclass
 class Scene:
     id: int
     name: str
@@ -46,8 +72,14 @@ class Scene:
     roadnetSourceType: RoadnetSourceType
     roadnetFileName: Optional[str]
     dataMode: str
+    sceneType: SceneType = "intersection"
+    description: str = ""
+    status: str = "ready"
+    tags: List[str] = field(default_factory=list)
     devices: List[Device] = field(default_factory=list)
     dataSources: List[DataSource] = field(default_factory=list)
+    spatialBindings: List[SpatialBinding] = field(default_factory=list)
+    semanticObjects: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

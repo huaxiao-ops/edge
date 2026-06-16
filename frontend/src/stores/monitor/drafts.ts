@@ -8,8 +8,10 @@ import {
   senseTaskParamPresetOptions,
   type RoadnetId,
   type RoadnetSourceType,
+  type SceneDataSource,
   type SupportedRoadnetFormat,
 } from '../../data/monitorData'
+import type { SumoPackageManifest } from '../../lib/adapterApi'
 
 export interface SceneDraft {
   name: string
@@ -19,6 +21,14 @@ export interface SceneDraft {
   dataMode: string
   roadnetFile: File | null
   roadnetFileName: string
+  sumoImportMode: 'package-path' | 'package-zip' | 'net-file'
+  sumoPackagePath: string
+  sumoPackageFile: File | null
+  sumoPackageFileName: string
+  sumoManifest: SumoPackageManifest | null
+  dataSourceName: string
+  dataSourceEndpoint: string
+  dataSourceType: SceneDataSource['sourceType']
 }
 
 export interface DeviceDraft {
@@ -50,6 +60,14 @@ export function createInitialSceneDraft(): SceneDraft {
     dataMode: sceneDataModeOptions[0]?.label ?? '离线数据',
     roadnetFile: null,
     roadnetFileName: '',
+    sumoImportMode: 'package-path',
+    sumoPackagePath: '',
+    sumoPackageFile: null,
+    sumoPackageFileName: '',
+    sumoManifest: null,
+    dataSourceName: '场景数据源',
+    dataSourceEndpoint: '',
+    dataSourceType: 'online',
   }
 }
 

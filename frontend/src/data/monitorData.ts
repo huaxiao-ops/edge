@@ -5,6 +5,7 @@ export type AlgoDomain = 'sense' | 'control'
 export type RoadnetId = string
 export type SupportedRoadnetFormat = 'geojson' | 'sumo' | 'opennet'
 export type RoadnetSourceType = 'builtin' | 'imported'
+export type SceneType = 'intersection' | 'corridor' | 'station' | 'highway' | 'bus_priority' | 'custom'
 export type DeviceCapability =
   | 'camera_stream'
   | 'radar_fusion'
@@ -36,6 +37,45 @@ export interface SceneDevice {
   pointIds?: string[]
 }
 
+export interface SceneDataSource {
+  id?: string
+  sceneId?: number
+  name: string
+  sourceType: 'offline' | 'online'
+  endpoint?: string
+  status?: string
+  config?: Record<string, unknown>
+}
+
+export interface SceneSpatialBinding {
+  id?: string
+  sceneId?: number
+  targetType: 'device' | 'dataSource' | 'signal' | 'busStop' | 'busSegment' | 'detector' | 'custom'
+  targetId: string
+  roadnetElementType: 'lane' | 'junction' | 'edge' | 'stop' | 'area' | 'coordinate'
+  roadnetElementId?: string
+  label?: string
+  position?: Record<string, unknown>
+  coverageArea?: Record<string, unknown>
+  transform?: Record<string, unknown>
+}
+
+export interface AdapterReadinessIssue {
+  key: string
+  level: string
+  message: string
+}
+
+export interface AdapterReadiness {
+  roadnetReady: boolean
+  deviceReady: boolean
+  dataReady: boolean
+  bindingReady: boolean
+  sensorReady: boolean
+  controllerReady: boolean
+  issues: AdapterReadinessIssue[]
+}
+
 export interface SceneRecord {
   id: number
   name: string
@@ -45,7 +85,14 @@ export interface SceneRecord {
   roadnetSourceType: RoadnetSourceType
   roadnetFileName: string | null
   dataMode: string
+  sceneType?: SceneType
+  description?: string
+  status?: string
+  tags?: string[]
   devices: SceneDevice[]
+  dataSources?: SceneDataSource[]
+  spatialBindings?: SceneSpatialBinding[]
+  semanticObjects?: Record<string, unknown>
 }
 
 export interface TaskRecord {
@@ -272,7 +319,7 @@ export const sceneRoadnetSourceOptions: OptionItem[] = [
 
 export const sceneRoadnetFormatOptions: OptionItem[] = [
   { value: 'geojson', label: 'GeoJSON 路网' },
-  { value: 'sumo', label: 'SUMO 路网 (.net.xml)' },
+  { value: 'sumo', label: 'SUMO 包 / 路网' },
   { value: 'opennet', label: 'OpenNet 路网 (.json)' },
 ]
 

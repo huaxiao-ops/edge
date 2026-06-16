@@ -13,6 +13,7 @@ import {
   updateWorkspaceTask,
 } from '../lib/workspaceApi'
 import { fetchPerceptionTaskResults, startPerceptionTask, stopPerceptionTask } from '../lib/perceptionApi'
+import { fetchSceneContext, importSumoPackage, inspectSumoPackage, type SceneContext } from '../lib/adapterApi'
 import {
   algoEntries,
   controlTaskTypeOptions,
@@ -33,11 +34,13 @@ import {
   senseTaskParamPresetOptions,
   senseTaskSceneBindingOptions,
   senseTaskTypeOptions,
+  type AdapterReadiness,
   type AlgoDomain,
   type PerceptionResultFrame,
   type PerceptionTaskSnapshot,
   type RoadnetId,
   type SceneDevice,
+  type SceneDataSource,
   type SceneRecord,
   type SideKey,
   type TaskRecord,
@@ -107,6 +110,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   const perceptionFrames = ref<Record<number, PerceptionResultFrame>>({})
   const perceptionErrors = ref<Record<number, string>>({})
   const perceptionCursors = ref<Record<number, number | null>>({})
+  const sceneContexts = ref<Record<number, SceneContext>>({})
+  const sceneContextLoading = ref<Record<number, boolean>>({})
+  const sceneContextErrors = ref<Record<number, string>>({})
   const sceneDraft = ref(createInitialSceneDraft())
   const tempDevices = ref<SceneDevice[]>([])
   const deviceDraft = ref<DeviceDraft>(createInitialDeviceDraft())
@@ -208,6 +214,11 @@ export const useMonitorStore = defineStore('monitor', () => {
       activeFocusPointId: activeSenseHotspotId.value,
     }),
   )
+  const activeSceneContext = computed(() => {
+    const sceneId = activeScene.value?.id
+    return sceneId ? sceneContexts.value[sceneId] ?? null : null
+  })
+  const activeAdapterReadiness = computed<AdapterReadiness | null>(() => activeSceneContext.value?.readiness ?? null)
   const activeSenseTaskBinding = computed(() => {
     const task = activeSenseTask.value
     const scene = task ? getTaskScene(task) : activeScene.value
@@ -251,6 +262,14 @@ export const useMonitorStore = defineStore('monitor', () => {
   const canSaveScene = computed(() => {
     if (sceneDraft.value.roadnetSourceType === 'builtin') {
       return !!sceneDraft.value.builtinRoadnetId
+    }
+    if (sceneDraft.value.roadnetFormat === 'sumo') {
+      if (sceneDraft.value.sumoImportMode === 'package-path') {
+        return !!sceneDraft.value.sumoPackagePath.trim()
+      }
+      if (sceneDraft.value.sumoImportMode === 'package-zip') {
+        return !!sceneDraft.value.sumoPackageFile
+      }
     }
     return !!sceneDraft.value.roadnetFile
   })
@@ -356,6 +375,7 @@ export const useMonitorStore = defineStore('monitor', () => {
           roadnetFormat: builtin?.format ?? sceneDraft.value.roadnetFormat,
           roadnetFile: null,
           roadnetFileName: '',
+          sumoManifest: null,
         }
       }
     }
@@ -375,6 +395,15 @@ export const useMonitorStore = defineStore('monitor', () => {
         ...sceneDraft.value,
         roadnetFile: null,
         roadnetFileName: '',
+        sumoManifest: null,
+      }
+      if (value === 'sumo') {
+        sceneDraft.value = {
+          ...sceneDraft.value,
+          dataMode: 'SUMO 仿真',
+          dataSourceType: 'offline',
+          dataSourceName: 'SUMO 场景包',
+        }
       }
     }
   }
@@ -390,6 +419,58 @@ export const useMonitorStore = defineStore('monitor', () => {
 
   function clearSceneDraftRoadnetFile() {
     setSceneDraftRoadnetFile(null)
+  }
+
+  function setSceneDraftSumoPackageFile(file: File | null) {
+    sceneDraft.value = {
+      ...sceneDraft.value,
+      sumoPackageFile: file,
+      sumoPackageFileName: file?.name ?? '',
+      sumoManifest: null,
+    }
+    modalError.value = ''
+  }
+
+  function clearSceneDraftSumoPackageFile() {
+    setSceneDraftSumoPackageFile(null)
+  }
+
+  function updateSceneDraftSumoImportMode(value: SceneDraft['sumoImportMode']) {
+    sceneDraft.value = {
+      ...sceneDraft.value,
+      sumoImportMode: value,
+      sumoManifest: null,
+    }
+    modalError.value = ''
+  }
+
+  async function inspectSceneDraftSumoPackage() {
+    modalError.value = ''
+    if (sceneDraft.value.roadnetFormat !== 'sumo') return null
+
+    try {
+      if (sceneDraft.value.sumoImportMode === 'package-path' && !sceneDraft.value.sumoPackagePath.trim()) {
+        throw new Error('请填写 SUMO 包服务器路径。')
+      }
+      if (sceneDraft.value.sumoImportMode === 'package-zip' && !sceneDraft.value.sumoPackageFile) {
+        throw new Error('请选择 SUMO zip 文件。')
+      }
+      const manifest =
+        sceneDraft.value.sumoImportMode === 'package-zip'
+          ? await inspectSumoPackage({ packageZip: sceneDraft.value.sumoPackageFile ?? undefined })
+          : await inspectSumoPackage({ packagePath: sceneDraft.value.sumoPackagePath })
+      sceneDraft.value = {
+        ...sceneDraft.value,
+        sumoManifest: manifest,
+        name: sceneDraft.value.name || manifest.name,
+      }
+      showNotice('SUMO 包已解析')
+      return manifest
+    } catch (error) {
+      modalError.value = error instanceof Error ? error.message : 'SUMO 包解析失败。'
+      showNotice(modalError.value, 'error')
+      return null
+    }
   }
 
   function updateDeviceDraft<K extends keyof DeviceDraft>(key: K, value: DeviceDraft[K]) {
@@ -468,6 +549,25 @@ export const useMonitorStore = defineStore('monitor', () => {
       controlTasks: controlTasks.value,
       roadnetAssets: roadnetAssets.value,
     }
+  }
+
+  function buildSceneDataSources(sceneId: number): SceneDataSource[] {
+    const name = sceneDraft.value.dataSourceName.trim()
+    const endpoint = sceneDraft.value.dataSourceEndpoint.trim()
+    if (!name && !endpoint) return []
+    return [
+      {
+        id: `${sceneId}-source-1`,
+        sceneId,
+        name: name || '场景数据源',
+        sourceType: sceneDraft.value.dataSourceType,
+        endpoint,
+        status: endpoint ? 'ready' : 'pending',
+        config: {
+          mode: sceneDraft.value.dataMode,
+        },
+      },
+    ]
   }
 
   function sanitizeWorkspaceScenes(source: SceneRecord[]) {
@@ -550,6 +650,9 @@ export const useMonitorStore = defineStore('monitor', () => {
           roadnetFileName: null,
           dataMode: sceneDraft.value.dataMode,
           devices: [...tempDevices.value],
+          dataSources: buildSceneDataSources(nextId),
+          spatialBindings: [],
+          semanticObjects: {},
         }
 
         if (workspaceMode.value === 'local') {
@@ -568,6 +671,26 @@ export const useMonitorStore = defineStore('monitor', () => {
         closeModal()
         await ensureRoadnetLoaded(newScene.roadnetId)
         showNotice('场景已接入')
+        return true
+      }
+
+      if (sceneDraft.value.roadnetFormat === 'sumo' && sceneDraft.value.sumoImportMode !== 'net-file') {
+        const response = await importSumoPackage({
+          scene: {
+            name,
+            dataMode: 'SUMO 仿真',
+            sceneType: 'bus_priority',
+            devices: [...tempDevices.value],
+            dataSources: buildSceneDataSources(nextId),
+          },
+          packagePath:
+            sceneDraft.value.sumoImportMode === 'package-path' ? sceneDraft.value.sumoPackagePath.trim() : undefined,
+          packageZip: sceneDraft.value.sumoImportMode === 'package-zip' ? sceneDraft.value.sumoPackageFile ?? undefined : undefined,
+        })
+        applyWorkspaceSnapshot(response.workspace)
+        setActiveScene(response.scene.id)
+        closeModal()
+        showNotice('SUMO 场景已接入')
         return true
       }
 
@@ -592,6 +715,9 @@ export const useMonitorStore = defineStore('monitor', () => {
         roadnetFileName: sceneDraft.value.roadnetFile.name,
         dataMode: sceneDraft.value.dataMode,
         devices: [...tempDevices.value],
+        dataSources: buildSceneDataSources(nextId),
+        spatialBindings: [],
+        semanticObjects: {},
       }
 
       if (workspaceMode.value === 'local') {
@@ -819,6 +945,7 @@ export const useMonitorStore = defineStore('monitor', () => {
 
       const workspace = await updateWorkspaceScene(sceneId, { devices: normalizedDevices })
       applyWorkspaceSnapshot(workspace)
+      void refreshSceneContext(sceneId)
       return true
     } catch (error) {
       modalError.value = error instanceof Error ? error.message : '设备列表保存失败。'
@@ -826,6 +953,36 @@ export const useMonitorStore = defineStore('monitor', () => {
       return false
     } finally {
       workspaceSaving.value = false
+    }
+  }
+
+  async function refreshSceneContext(sceneId: number) {
+    sceneContextLoading.value = {
+      ...sceneContextLoading.value,
+      [sceneId]: true,
+    }
+
+    try {
+      const context = await fetchSceneContext(sceneId)
+      sceneContexts.value = {
+        ...sceneContexts.value,
+        [sceneId]: context,
+      }
+      const nextErrors = { ...sceneContextErrors.value }
+      delete nextErrors[sceneId]
+      sceneContextErrors.value = nextErrors
+      return context
+    } catch (error) {
+      sceneContextErrors.value = {
+        ...sceneContextErrors.value,
+        [sceneId]: error instanceof Error ? error.message : '场景接入上下文读取失败。',
+      }
+      return null
+    } finally {
+      sceneContextLoading.value = {
+        ...sceneContextLoading.value,
+        [sceneId]: false,
+      }
     }
   }
 
@@ -1184,6 +1341,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     (scene) => {
       if (scene) {
         void ensureRoadnetLoaded(scene.roadnetId)
+        if (workspaceMode.value === 'remote') {
+          void refreshSceneContext(scene.id)
+        }
       }
     },
     { immediate: true },
@@ -1204,6 +1364,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     regionPulse,
     roadnetAssets,
     roadnetLoading,
+    sceneContexts,
+    sceneContextLoading,
+    sceneContextErrors,
     workspaceReady,
     workspaceSaving,
     workspaceError,
@@ -1229,6 +1392,8 @@ export const useMonitorStore = defineStore('monitor', () => {
     activeSenseHotspot,
     activeSenseTask,
     activeSceneRuntimeContext,
+    activeSceneContext,
+    activeAdapterReadiness,
     activeSenseTaskBinding,
     activePerceptionSnapshot,
     activePerceptionFrame,
@@ -1265,6 +1430,10 @@ export const useMonitorStore = defineStore('monitor', () => {
     updateSceneDraft,
     setSceneDraftRoadnetFile,
     clearSceneDraftRoadnetFile,
+    setSceneDraftSumoPackageFile,
+    clearSceneDraftSumoPackageFile,
+    updateSceneDraftSumoImportMode,
+    inspectSceneDraftSumoPackage,
     updateDeviceDraft,
     updateTaskDraft,
     addTempDevice,
@@ -1277,6 +1446,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     updateSceneDevice,
     removeSceneDevice,
     updateSceneDevices,
+    refreshSceneContext,
     removeTask,
     setTaskStatus,
     getSenseTaskBinding,

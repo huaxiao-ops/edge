@@ -10,6 +10,7 @@ const store = useMonitorStore()
 const { activeModal, controlDraft, deviceDraft, modalError, sceneDraft, senseDraft, tempDevices } =
   storeToRefs(store)
 const roadnetFileInputRef = ref<HTMLInputElement | null>(null)
+const sumoPackageInputRef = ref<HTMLInputElement | null>(null)
 const selectedTempDeviceIndex = ref(0)
 const checkingDeviceIndexes = ref<Record<number, boolean>>({})
 const offlineDataName = ref('离线数据')
@@ -105,6 +106,28 @@ const sceneDeviceDataOptions = [
   { value: 'offline', label: '离线数据' },
   { value: 'online', label: '在线数据' },
 ]
+const sceneDataSourceSummary = computed(() => {
+  const name = sceneDraft.value.dataSourceName.trim() || '场景数据源'
+  const endpoint = sceneDraft.value.dataSourceEndpoint.trim()
+  const type = sceneDraft.value.dataSourceType === 'online' ? '在线数据' : '离线数据'
+  return endpoint ? `${type} · ${name}` : `${type} · 未配置地址`
+})
+const sumoPrimaryScenario = computed(() => {
+  const manifest = sceneDraft.value.sumoManifest
+  return manifest?.scenarios.find((item) => item.id === manifest.primaryScenarioId) ?? manifest?.scenarios[0] ?? null
+})
+const sumoManifestSummary = computed(() => {
+  const manifest = sceneDraft.value.sumoManifest
+  if (!manifest) return '未解析 SUMO 包'
+  const stats = manifest.roadnetStats
+  return `${manifest.scenarioCount} 个配置 · ${stats.laneCount ?? 0} 条车道 · ${stats.junctionCount ?? 0} 个路口 · ${manifest.resultTables.length} 张结果表`
+})
+const canInspectSumo = computed(() => {
+  if (sceneDraft.value.roadnetFormat !== 'sumo') return false
+  if (sceneDraft.value.sumoImportMode === 'package-path') return !!sceneDraft.value.sumoPackagePath.trim()
+  if (sceneDraft.value.sumoImportMode === 'package-zip') return !!sceneDraft.value.sumoPackageFile
+  return false
+})
 
 const canSaveSense = computed(() => !!senseDraft.value.typeName)
 const canSaveControl = computed(() => !!controlDraft.value.typeName)
@@ -173,6 +196,12 @@ function onRoadnetFileChange(event: Event) {
   store.setSceneDraftRoadnetFile(file)
 }
 
+function onSumoPackageFileChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0] ?? null
+  store.setSceneDraftSumoPackageFile(file)
+}
+
 function clearSelectedFile() {
   if (roadnetFileInputRef.value) {
     roadnetFileInputRef.value.value = ''
@@ -182,6 +211,22 @@ function clearSelectedFile() {
 
 function pickRoadnetFile() {
   roadnetFileInputRef.value?.click()
+}
+
+function clearSumoPackageFile() {
+  if (sumoPackageInputRef.value) {
+    sumoPackageInputRef.value.value = ''
+  }
+  store.clearSceneDraftSumoPackageFile()
+}
+
+function pickSumoPackageFile() {
+  sumoPackageInputRef.value?.click()
+}
+
+function inspectSumoPackageDraft() {
+  if (!canInspectSumo.value) return
+  void store.inspectSceneDraftSumoPackage()
 }
 
 function inferDeviceDataMode(value: string | undefined) {
@@ -440,6 +485,97 @@ async function save() {
                   </select>
                 </label>
 
+                <template v-else-if="sceneDraft.roadnetFormat === 'sumo'">
+                  <label class="scene-form-row">
+                    <span>接入方式</span>
+                    <select
+                      :value="sceneDraft.sumoImportMode"
+                      class="scene-form-control"
+                      @change="
+                        store.updateSceneDraftSumoImportMode(
+                          ($event.target as HTMLSelectElement).value as typeof sceneDraft.sumoImportMode,
+                        )
+                      "
+                    >
+                      <option value="package-path">服务器目录</option>
+                      <option value="package-zip">上传 zip</option>
+                      <option value="net-file">单 net.xml</option>
+                    </select>
+                  </label>
+
+                  <label v-if="sceneDraft.sumoImportMode === 'package-path'" class="scene-form-row">
+                    <span>包路径</span>
+                    <input
+                      v-model="sceneDraft.sumoPackagePath"
+                      class="scene-form-control"
+                      type="text"
+                      placeholder="D:\Research\... 或 /data/ClawTLC/..."
+                    />
+                  </label>
+
+                  <div v-else-if="sceneDraft.sumoImportMode === 'package-zip'" class="scene-form-row">
+                    <span>zip 文件</span>
+                    <div class="scene-file-picker">
+                      <button class="scene-form-control scene-file-btn" type="button" @click="pickSumoPackageFile">
+                        {{ sceneDraft.sumoPackageFileName || '选择 SUMO zip' }}
+                      </button>
+                      <button
+                        v-if="sceneDraft.sumoPackageFileName"
+                        class="scene-mini-btn ghost"
+                        type="button"
+                        @click="clearSumoPackageFile"
+                      >
+                        清空
+                      </button>
+                    </div>
+                  </div>
+
+                  <div v-else class="scene-form-row">
+                    <span>net.xml</span>
+                    <div class="scene-file-picker">
+                      <button class="scene-form-control scene-file-btn" type="button" @click="pickRoadnetFile">
+                        {{ sceneDraft.roadnetFileName || '选择 .net.xml' }}
+                      </button>
+                      <button
+                        v-if="sceneDraft.roadnetFileName"
+                        class="scene-mini-btn ghost"
+                        type="button"
+                        @click="clearSelectedFile"
+                      >
+                        清空
+                      </button>
+                    </div>
+                  </div>
+
+                  <div v-if="sceneDraft.sumoImportMode !== 'net-file'" class="sumo-inspect-card">
+                    <div>
+                      <strong>{{ sumoManifestSummary }}</strong>
+                      <span v-if="sumoPrimaryScenario">
+                        {{ sumoPrimaryScenario.name }} · {{ sumoPrimaryScenario.time.begin }}-{{ sumoPrimaryScenario.time.end || '结束' }}s
+                      </span>
+                      <span v-else>解析后自动生成场景路网、数据源和 TraCI 契约</span>
+                    </div>
+                    <button class="scene-mini-btn success" type="button" :disabled="!canInspectSumo" @click="inspectSumoPackageDraft">
+                      解析
+                    </button>
+                  </div>
+
+                  <div v-if="sceneDraft.sumoManifest" class="sumo-metric-grid">
+                    <div>
+                      <span>信号灯</span>
+                      <strong>{{ sceneDraft.sumoManifest.roadnetStats.trafficLightCount ?? 0 }}</strong>
+                    </div>
+                    <div>
+                      <span>公交站</span>
+                      <strong>{{ sceneDraft.sumoManifest.busStopCount ?? 0 }}</strong>
+                    </div>
+                    <div>
+                      <span>检测器</span>
+                      <strong>{{ sceneDraft.sumoManifest.additionalStats.detectorCount ?? 0 }}</strong>
+                    </div>
+                  </div>
+                </template>
+
                 <div v-else class="scene-form-row">
                   <span>文件位置</span>
                   <div class="scene-file-picker">
@@ -464,18 +600,57 @@ async function save() {
                   :accept="store.availableRoadnetAccept"
                   @change="onRoadnetFileChange"
                 />
+                <input
+                  ref="sumoPackageInputRef"
+                  class="scene-hidden-file"
+                  type="file"
+                  accept=".zip,application/zip,application/x-zip-compressed"
+                  @change="onSumoPackageFileChange"
+                />
               </section>
 
               <section class="scene-form-section">
-                <div class="scene-form-section-title">管理设备</div>
+                <div class="scene-form-section-title">场景数据源</div>
+                <label class="scene-form-row">
+                  <span>数据类型</span>
+                  <select v-model="sceneDraft.dataSourceType" class="scene-form-control">
+                    <option value="online">在线数据</option>
+                    <option value="offline">离线数据</option>
+                  </select>
+                </label>
+                <label class="scene-form-row">
+                  <span>数据名称</span>
+                  <input v-model="sceneDraft.dataSourceName" class="scene-form-control" type="text" placeholder="请输入数据源名称" />
+                </label>
+                <label class="scene-form-row">
+                  <span>数据地址</span>
+                  <input
+                    v-model="sceneDraft.dataSourceEndpoint"
+                    class="scene-form-control"
+                    type="text"
+                    placeholder="流地址 / 文件路径 / SUMO 输出目录"
+                  />
+                </label>
+                <div class="scene-adapter-summary">{{ sceneDataSourceSummary }}</div>
+              </section>
+
+              <section class="scene-form-section">
+                <div class="scene-form-section-title">场景设备配置</div>
                 <div class="scene-form-row">
-                  <span>设备管理</span>
+                  <span>设备列表</span>
                   <div class="task-config-entry">
                     <strong>{{ sceneDeviceSummary }}</strong>
                     <button class="scene-subtle-btn" type="button" @click="openSceneDeviceListPopup">
                       新增设备
                     </button>
                   </div>
+                </div>
+              </section>
+
+              <section class="scene-form-section">
+                <div class="scene-form-section-title">空间绑定</div>
+                <div class="scene-adapter-summary">
+                  保存场景后可在场景详情中把设备、数据源、信号机、站点或区段绑定到路网元素。
                 </div>
               </section>
             </div>

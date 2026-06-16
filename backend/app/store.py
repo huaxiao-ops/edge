@@ -43,6 +43,14 @@ def safe_id(value: str) -> str:
     return text.strip("-") or "item"
 
 
+def _is_relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 class PlatformStore:
     def __init__(self, db_path: Path, static_root: Path, upload_root: Path) -> None:
         self.db_path = db_path
@@ -76,6 +84,11 @@ class PlatformStore:
                     roadnet_source_type TEXT NOT NULL,
                     roadnet_file_name TEXT,
                     data_mode TEXT NOT NULL,
+                    scene_type TEXT NOT NULL DEFAULT 'intersection',
+                    description TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'ready',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    semantic_objects_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -110,6 +123,20 @@ class PlatformStore:
                     endpoint TEXT,
                     status TEXT NOT NULL,
                     config_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS spatial_bindings (
+                    id TEXT PRIMARY KEY,
+                    scene_id INTEGER NOT NULL REFERENCES scenes(id) ON DELETE CASCADE,
+                    target_type TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    roadnet_element_type TEXT NOT NULL,
+                    roadnet_element_id TEXT,
+                    label TEXT,
+                    position_json TEXT NOT NULL DEFAULT '{}',
+                    coverage_area_json TEXT NOT NULL DEFAULT '{}',
+                    transform_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -166,6 +193,16 @@ class PlatformStore:
                 );
                 """
             )
+            self._ensure_column(conn, "scenes", "scene_type", "TEXT NOT NULL DEFAULT 'intersection'")
+            self._ensure_column(conn, "scenes", "description", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "scenes", "status", "TEXT NOT NULL DEFAULT 'ready'")
+            self._ensure_column(conn, "scenes", "tags_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._ensure_column(conn, "scenes", "semantic_objects_json", "TEXT NOT NULL DEFAULT '{}'")
+
+    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
+        if column not in columns:
+            conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, definition))
 
     def seed_if_empty(self) -> None:
         with self.connect() as conn:
@@ -274,10 +311,18 @@ class PlatformStore:
             roadnet_id = row["roadnet_id"]
             rest = conn.execute("SELECT COUNT(*) AS count FROM scenes WHERE roadnet_id = ?", (roadnet_id,)).fetchone()["count"]
             if not rest:
+                asset_row = conn.execute(
+                    "SELECT upload_meta_json FROM roadnet_assets WHERE roadnet_id = ?",
+                    (roadnet_id,),
+                ).fetchone()
+                upload_meta = json_loads(asset_row["upload_meta_json"], {}) if asset_row else {}
                 conn.execute("DELETE FROM roadnet_assets WHERE roadnet_id = ?", (roadnet_id,))
                 upload_dir = self.upload_root / roadnet_id
                 if upload_dir.exists():
                     shutil.rmtree(str(upload_dir), ignore_errors=True)
+                package_root = Path(str((upload_meta or {}).get("packageRoot") or ""))
+                if package_root.exists() and _is_relative_to(package_root.resolve(), self.upload_root.resolve()):
+                    shutil.rmtree(str(package_root), ignore_errors=True)
 
     def add_device(self, scene_id: int, device: Dict[str, Any]) -> Dict[str, Any]:
         if not self.get_scene(scene_id):
@@ -306,6 +351,78 @@ class PlatformStore:
             conn.execute("DELETE FROM devices WHERE scene_id = ? AND id = ?", (scene_id, device_id))
             if conn.total_changes == before:
                 raise ValueError("设备不存在。")
+
+    def add_data_source(self, scene_id: int, source: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.get_scene(scene_id):
+            raise ValueError("场景不存在。")
+        source["id"] = self.unique_data_source_id(scene_id, str(source.get("id") or source.get("name") or "data"))
+        with self.connect() as conn:
+            self._insert_data_source(conn, scene_id, source)
+        return self.get_data_source(scene_id, source["id"]) or source
+
+    def update_data_source(self, scene_id: int, source_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+        current = self.get_data_source(scene_id, source_id)
+        if not current:
+            raise ValueError("数据源不存在。")
+        merged = {**current, **patch, "id": source_id, "sceneId": scene_id}
+        with self.connect() as conn:
+            self._insert_data_source(conn, scene_id, merged)
+        return self.get_data_source(scene_id, source_id) or merged
+
+    def delete_data_source(self, scene_id: int, source_id: str) -> None:
+        with self.connect() as conn:
+            before = conn.total_changes
+            conn.execute("DELETE FROM data_sources WHERE scene_id = ? AND id = ?", (scene_id, source_id))
+            if conn.total_changes == before:
+                raise ValueError("数据源不存在。")
+
+    def get_data_source(self, scene_id: int, source_id: str) -> Optional[Dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM data_sources WHERE scene_id = ? AND id = ?",
+                (scene_id, source_id),
+            ).fetchone()
+            return self._data_source_from_row(row) if row else None
+
+    def list_spatial_bindings(self, scene_id: int) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM spatial_bindings WHERE scene_id = ? ORDER BY created_at, id",
+                (scene_id,),
+            ).fetchall()
+            return [self._spatial_binding_from_row(row) for row in rows]
+
+    def add_spatial_binding(self, scene_id: int, binding: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.get_scene(scene_id):
+            raise ValueError("场景不存在。")
+        binding["id"] = self.unique_spatial_binding_id(scene_id, str(binding.get("id") or binding.get("label") or "binding"))
+        with self.connect() as conn:
+            self._insert_spatial_binding(conn, scene_id, binding)
+        return self.get_spatial_binding(scene_id, binding["id"]) or binding
+
+    def update_spatial_binding(self, scene_id: int, binding_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+        current = self.get_spatial_binding(scene_id, binding_id)
+        if not current:
+            raise ValueError("空间绑定不存在。")
+        merged = {**current, **patch, "id": binding_id, "sceneId": scene_id}
+        with self.connect() as conn:
+            self._insert_spatial_binding(conn, scene_id, merged)
+        return self.get_spatial_binding(scene_id, binding_id) or merged
+
+    def delete_spatial_binding(self, scene_id: int, binding_id: str) -> None:
+        with self.connect() as conn:
+            before = conn.total_changes
+            conn.execute("DELETE FROM spatial_bindings WHERE scene_id = ? AND id = ?", (scene_id, binding_id))
+            if conn.total_changes == before:
+                raise ValueError("空间绑定不存在。")
+
+    def get_spatial_binding(self, scene_id: int, binding_id: str) -> Optional[Dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM spatial_bindings WHERE scene_id = ? AND id = ?",
+                (scene_id, binding_id),
+            ).fetchone()
+            return self._spatial_binding_from_row(row) if row else None
 
     def list_sensor_tasks(self) -> List[Dict[str, Any]]:
         return self._list_tasks("sensor_tasks")
@@ -474,6 +591,19 @@ class PlatformStore:
             rows = conn.execute("SELECT roadnet_id, asset_json FROM roadnet_assets").fetchall()
         return {row["roadnet_id"]: json_loads(row["asset_json"], {}) for row in rows}
 
+    def get_roadnet_asset(self, roadnet_id: str) -> Optional[Dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT asset_json FROM roadnet_assets WHERE roadnet_id = ?",
+                (roadnet_id,),
+            ).fetchone()
+        if row:
+            return json_loads(row["asset_json"], {})
+        path = self.static_root / "roadnets" / ("%s.json" % roadnet_id)
+        if path.exists():
+            return json_loads(path.read_text(encoding="utf-8"), {})
+        return None
+
     def roadnet_uploads(self) -> Dict[str, Any]:
         with self.connect() as conn:
             rows = conn.execute("SELECT roadnet_id, upload_meta_json FROM roadnet_assets").fetchall()
@@ -500,6 +630,34 @@ class PlatformStore:
             existing = {
                 row["id"]
                 for row in conn.execute("SELECT id FROM devices WHERE scene_id = ?", (scene_id,)).fetchall()
+            }
+        if base not in existing:
+            return base
+        index = 2
+        while "%s-%s" % (base, index) in existing:
+            index += 1
+        return "%s-%s" % (base, index)
+
+    def unique_data_source_id(self, scene_id: int, candidate: str) -> str:
+        base = safe_id(candidate) if candidate else "data-source"
+        with self.connect() as conn:
+            existing = {
+                row["id"]
+                for row in conn.execute("SELECT id FROM data_sources WHERE scene_id = ?", (scene_id,)).fetchall()
+            }
+        if base not in existing:
+            return base
+        index = 2
+        while "%s-%s" % (base, index) in existing:
+            index += 1
+        return "%s-%s" % (base, index)
+
+    def unique_spatial_binding_id(self, scene_id: int, candidate: str) -> str:
+        base = safe_id(candidate) if candidate else "binding"
+        with self.connect() as conn:
+            existing = {
+                row["id"]
+                for row in conn.execute("SELECT id FROM spatial_bindings WHERE scene_id = ?", (scene_id,)).fetchall()
             }
         if base not in existing:
             return base
@@ -535,8 +693,11 @@ class PlatformStore:
         statement = "INSERT OR REPLACE" if replace else "INSERT"
         conn.execute(
             """
-            %s INTO scenes(id, name, roadnet_id, roadnet_format, roadnet_fmt, roadnet_source_type, roadnet_file_name, data_mode, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM scenes WHERE id = ?), ?), ?)
+            %s INTO scenes(
+                id, name, roadnet_id, roadnet_format, roadnet_fmt, roadnet_source_type, roadnet_file_name,
+                data_mode, scene_type, description, status, tags_json, semantic_objects_json, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM scenes WHERE id = ?), ?), ?)
             """
             % statement,
             (
@@ -548,6 +709,11 @@ class PlatformStore:
                 scene.get("roadnetSourceType") or "builtin",
                 scene.get("roadnetFileName"),
                 scene.get("dataMode") or "在线感知",
+                scene.get("sceneType") or "intersection",
+                scene.get("description") or "",
+                scene.get("status") or "ready",
+                json_dumps(scene.get("tags") or []),
+                json_dumps(scene.get("semanticObjects") or {}),
                 int(scene["id"]),
                 ts,
                 ts,
@@ -559,6 +725,9 @@ class PlatformStore:
         conn.execute("DELETE FROM data_sources WHERE scene_id = ?", (int(scene["id"]),))
         for source in scene.get("dataSources") or []:
             self._insert_data_source(conn, int(scene["id"]), source)
+        conn.execute("DELETE FROM spatial_bindings WHERE scene_id = ?", (int(scene["id"]),))
+        for binding in scene.get("spatialBindings") or []:
+            self._insert_spatial_binding(conn, int(scene["id"]), binding)
 
     def _insert_device(self, conn: sqlite3.Connection, scene_id: int, device: Dict[str, Any], replace: bool = True) -> None:
         ts = now_iso()
@@ -611,6 +780,35 @@ class PlatformStore:
             ),
         )
 
+    def _insert_spatial_binding(self, conn: sqlite3.Connection, scene_id: int, binding: Dict[str, Any]) -> None:
+        ts = now_iso()
+        binding_id = str(binding.get("id") or "%s-binding-%s" % (scene_id, safe_id(binding.get("label") or "item"))).strip()
+        # Spatial bindings are the Adapter bridge between scene attributes and roadnet coordinates.
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO spatial_bindings(
+                id, scene_id, target_type, target_id, roadnet_element_type, roadnet_element_id,
+                label, position_json, coverage_area_json, transform_json, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM spatial_bindings WHERE id = ?), ?), ?)
+            """,
+            (
+                binding_id,
+                scene_id,
+                binding.get("targetType") or "custom",
+                binding.get("targetId") or "",
+                binding.get("roadnetElementType") or "coordinate",
+                binding.get("roadnetElementId") or "",
+                binding.get("label") or "",
+                json_dumps(binding.get("position") or {}),
+                json_dumps(binding.get("coverageArea") or {}),
+                json_dumps(binding.get("transform") or {}),
+                binding_id,
+                ts,
+                ts,
+            ),
+        )
+
     def _insert_task(self, conn: sqlite3.Connection, table: str, task: Dict[str, Any], replace: bool = True) -> None:
         ts = now_iso()
         statement = "INSERT OR REPLACE" if replace else "INSERT"
@@ -653,8 +851,14 @@ class PlatformStore:
             "roadnetSourceType": row["roadnet_source_type"],
             "roadnetFileName": row["roadnet_file_name"],
             "dataMode": row["data_mode"],
+            "sceneType": row["scene_type"],
+            "description": row["description"],
+            "status": row["status"],
+            "tags": json_loads(row["tags_json"], []),
             "devices": devices,
             "dataSources": data_sources,
+            "spatialBindings": self.list_spatial_bindings(scene_id),
+            "semanticObjects": json_loads(row["semantic_objects_json"], {}),
         }
 
     def _device_from_row(self, row: sqlite3.Row) -> Dict[str, Any]:
@@ -681,6 +885,20 @@ class PlatformStore:
             "endpoint": row["endpoint"] or "",
             "status": row["status"],
             "config": json_loads(row["config_json"], {}),
+        }
+
+    def _spatial_binding_from_row(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "sceneId": row["scene_id"],
+            "targetType": row["target_type"],
+            "targetId": row["target_id"],
+            "roadnetElementType": row["roadnet_element_type"],
+            "roadnetElementId": row["roadnet_element_id"] or "",
+            "label": row["label"] or "",
+            "position": json_loads(row["position_json"], {}),
+            "coverageArea": json_loads(row["coverage_area_json"], {}),
+            "transform": json_loads(row["transform_json"], {}),
         }
 
     def _list_tasks(self, table: str) -> List[Dict[str, Any]]:
