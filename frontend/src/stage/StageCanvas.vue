@@ -16,12 +16,9 @@ import {
 } from '../lib/sceneMap'
 import { useMonitorStore } from '../stores/monitor'
 import { clamp, fillArea, findNearestPoint, pointOnRoad, traceLine, traceRings } from './geometry'
-import { getSumoDisplayNetwork } from './sumoDisplay'
 import {
   drawMarkerPin,
   drawRoadnetLineFeatures,
-  drawSchematicRoad,
-  drawSchematicTick,
   drawStageBackground,
 } from './stageRender'
 
@@ -62,13 +59,6 @@ function getFallbackPath() {
 
 function getPrimaryPath() {
   const asset = store.activeRoadnet
-  if (isSumoScene.value && asset) {
-    const backbone = getSumoDisplayNetwork(asset).backbone
-    if (backbone.length > 1) {
-      return backbone
-    }
-  }
-
   if (asset?.focusPoints?.length && asset.focusPoints.length > 1) {
     const focusPoints = [...asset.focusPoints]
     const xSpan = Math.max(...focusPoints.map((point) => point.x)) - Math.min(...focusPoints.map((point) => point.x))
@@ -106,30 +96,25 @@ function drawFallbackStageMap(ctx: CanvasRenderingContext2D, time: number) {
   })
 }
 
-function drawSumoRoadnetStageMap(ctx: CanvasRenderingContext2D, asset: RoadnetSceneAsset, time: number) {
-  drawStageBackground(ctx, asset.viewport.width, asset.viewport.height, time, 'sumo')
-  const network = getSumoDisplayNetwork(asset)
-  network.segments.forEach((segment) => drawSchematicRoad(ctx, segment.points, segment.kind))
-  network.ticks.forEach((tick) => drawSchematicTick(ctx, tick))
-}
-
 function drawRoadnetStageMap(ctx: CanvasRenderingContext2D, asset: RoadnetSceneAsset, time: number) {
-  if (isSumoScene.value) {
-    drawSumoRoadnetStageMap(ctx, asset, time)
-    return
-  }
-
-  drawStageBackground(ctx, asset.viewport.width, asset.viewport.height, time)
+  // SUMO scenes must keep the parsed lane geometry; schematic reconstruction distorts the imported topology.
+  drawStageBackground(ctx, asset.viewport.width, asset.viewport.height, time, isSumoScene.value ? 'sumo' : 'default')
   asset.laneAreas.forEach((area, index) => {
     fillArea(ctx, area.rings, {
-      fillStyle: index % 2 === 0 ? 'rgba(18,56,94,.56)' : 'rgba(12,40,70,.46)',
-      strokeStyle: 'rgba(88,196,255,.3)',
-      lineWidth: 1.6,
-      globalAlpha: 0.48,
+      fillStyle: isSumoScene.value
+        ? index % 2 === 0
+          ? 'rgba(20,74,116,.34)'
+          : 'rgba(12,50,88,.28)'
+        : index % 2 === 0
+          ? 'rgba(18,56,94,.56)'
+          : 'rgba(12,40,70,.46)',
+      strokeStyle: isSumoScene.value ? 'rgba(96,205,255,.22)' : 'rgba(88,196,255,.3)',
+      lineWidth: isSumoScene.value ? 0.9 : 1.6,
+      globalAlpha: isSumoScene.value ? 0.32 : 0.48,
     })
   })
 
-  drawRoadnetLineFeatures(ctx, asset.laneLines)
+  drawRoadnetLineFeatures(ctx, asset.laneLines, isSumoScene.value ? 'sumo' : 'default')
 
   if (props.mode !== 'scene') {
     ctx.save()

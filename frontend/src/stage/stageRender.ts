@@ -1,23 +1,26 @@
-import type { RoadnetSceneAsset, StagePointTuple } from '../lib/sceneMap'
-import { strokeLine, traceLine } from './geometry'
-import type { SchematicSegment, SchematicTick } from './sumoDisplay'
+import type { RoadnetSceneAsset } from '../lib/sceneMap'
+import { strokeLine } from './geometry'
 
-export function drawRoadnetLineFeatures(ctx: CanvasRenderingContext2D, lines: RoadnetSceneAsset['laneLines']) {
+export function drawRoadnetLineFeatures(
+  ctx: CanvasRenderingContext2D,
+  lines: RoadnetSceneAsset['laneLines'],
+  variant: 'default' | 'sumo' = 'default',
+) {
   lines.forEach((line) => {
     if (line.kind === 'center_line') {
       strokeLine(ctx, line.points, {
-        strokeStyle: 'rgba(166,241,255,.94)',
-        lineWidth: 2.8,
+        strokeStyle: variant === 'sumo' ? 'rgba(166,232,255,.62)' : 'rgba(166,241,255,.94)',
+        lineWidth: variant === 'sumo' ? 1.25 : 2.8,
       })
     } else if (line.kind.startsWith('boundary')) {
       strokeLine(ctx, line.points, {
-        strokeStyle: 'rgba(98,182,255,.82)',
-        lineWidth: 2,
+        strokeStyle: variant === 'sumo' ? 'rgba(82,176,236,.42)' : 'rgba(98,182,255,.82)',
+        lineWidth: variant === 'sumo' ? 0.9 : 2,
       })
     } else {
       strokeLine(ctx, line.points, {
-        strokeStyle: 'rgba(52,146,255,.5)',
-        lineWidth: 1.8,
+        strokeStyle: variant === 'sumo' ? 'rgba(52,146,255,.34)' : 'rgba(52,146,255,.5)',
+        lineWidth: variant === 'sumo' ? 0.8 : 1.8,
       })
     }
   })
@@ -126,60 +129,4 @@ export function drawStageBackground(
     ctx.stroke()
   }
   ctx.restore()
-}
-
-export function drawSchematicStroke(
-  ctx: CanvasRenderingContext2D,
-  points: StagePointTuple[],
-  style: {
-    color: string
-    width: number
-    shadowColor?: string
-    shadowBlur?: number
-    alpha?: number
-  },
-) {
-  if (points.length < 2) return
-  ctx.save()
-  traceLine(ctx, points)
-  ctx.strokeStyle = style.color
-  ctx.lineWidth = style.width
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-  ctx.globalAlpha = style.alpha ?? 1
-  if (style.shadowColor) {
-    ctx.shadowColor = style.shadowColor
-    ctx.shadowBlur = style.shadowBlur ?? 16
-  }
-  ctx.stroke()
-  ctx.restore()
-}
-
-export function drawSchematicRoad(ctx: CanvasRenderingContext2D, points: StagePointTuple[], kind: SchematicSegment['kind']) {
-  const isTrunk = kind === 'trunk'
-  drawSchematicStroke(ctx, points, {
-    color: isTrunk ? 'rgba(18,110,188,.4)' : 'rgba(16,96,170,.32)',
-    width: isTrunk ? 9.5 : 7.2,
-    shadowColor: isTrunk ? 'rgba(34,178,255,.18)' : 'rgba(34,168,255,.12)',
-    shadowBlur: isTrunk ? 24 : 18,
-  })
-  drawSchematicStroke(ctx, points, {
-    color: isTrunk ? 'rgba(104,214,255,.96)' : 'rgba(88,202,255,.84)',
-    width: isTrunk ? 4.2 : 3.1,
-  })
-  drawSchematicStroke(ctx, points, {
-    color: isTrunk ? 'rgba(232,248,255,.92)' : 'rgba(214,242,255,.86)',
-    width: isTrunk ? 1.5 : 1.15,
-  })
-}
-
-export function drawSchematicTick(ctx: CanvasRenderingContext2D, tick: SchematicTick) {
-  drawSchematicStroke(ctx, [tick.start, tick.end], {
-    color: 'rgba(82,198,248,.78)',
-    width: 2.2,
-  })
-  drawSchematicStroke(ctx, [tick.start, tick.end], {
-    color: 'rgba(232,247,255,.9)',
-    width: 0.92,
-  })
 }
