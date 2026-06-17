@@ -893,6 +893,7 @@ class PlatformStore:
         if str(device.get("id")) != "sumo-traci" and device.get("proto") != "TraCI":
             return device
         normalized = dict(device)
+        legacy_status = str(normalized.get("status") or "")
         normalized.update(
             {
                 "type": "TraCI 接口",
@@ -900,7 +901,9 @@ class PlatformStore:
                 "vendor": "Eclipse",
                 "proto": "TraCI",
                 "dataConfig": "场景接入契约",
-                "status": "接口已定义" if normalized.get("status") in {"已加载", "待连接", ""} else normalized.get("status"),
+                "status": "接口已定义"
+                if legacy_status in {"", "pending", "已加载", "待连接", "未连接", "异常"}
+                else legacy_status,
                 "role": "感知与控制接入接口",
             }
         )
@@ -913,6 +916,13 @@ class PlatformStore:
 
     def _normalize_sumo_data_source(self, source: Dict[str, Any]) -> Dict[str, Any]:
         normalized = dict(source)
+        config = dict(normalized.get("config") or {})
+        if normalized.get("name") == "SUMO 场景包" or config.get("mode") in {"SUMO 仿真", "sumo"}:
+            normalized["name"] = "场景文件"
+            config["mode"] = "场景文件接入"
+            normalized["config"] = config
+            if normalized.get("status") in {"", "pending", "待接入"}:
+                normalized["status"] = "ready"
         if normalized.get("id") == "sumo-package":
             normalized["name"] = "场景文件"
         if normalized.get("id") == "sumo-results":
@@ -976,7 +986,20 @@ class PlatformStore:
                     "config": {"hidden": True, "tableCount": len(sumo_context.get("resultTables") or [])},
                 }
             )
-        scene["dataSources"] = [self._normalize_sumo_data_source(source) for source in data_sources]
+        normalized_sources = [self._normalize_sumo_data_source(source) for source in data_sources]
+        has_canonical_package = any(source.get("id") == "sumo-package" for source in normalized_sources)
+        if has_canonical_package:
+            for source in normalized_sources:
+                config = dict(source.get("config") or {})
+                is_legacy_package = (
+                    source.get("id") != "sumo-package"
+                    and source.get("name") == "场景文件"
+                    and config.get("mode") == "场景文件接入"
+                )
+                if is_legacy_package:
+                    config["hidden"] = True
+                    source["config"] = config
+        scene["dataSources"] = normalized_sources
 
     def _device_from_row(self, row: sqlite3.Row) -> Dict[str, Any]:
         return {
