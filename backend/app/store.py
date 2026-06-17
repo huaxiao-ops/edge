@@ -886,6 +886,7 @@ class PlatformStore:
         normalized["dataSources"] = [
             self._normalize_sumo_data_source(source) for source in normalized.get("dataSources", [])
         ]
+        self._ensure_sumo_context_defaults(normalized)
         return normalized
 
     def _normalize_sumo_device(self, device: Dict[str, Any]) -> Dict[str, Any]:
@@ -920,6 +921,62 @@ class PlatformStore:
             config["hidden"] = True
             normalized["config"] = config
         return normalized
+
+    def _ensure_sumo_context_defaults(self, scene: Dict[str, Any]) -> None:
+        semantic_objects = scene.get("semanticObjects") or {}
+        sumo_context = semantic_objects.get("sumo") if isinstance(semantic_objects, dict) else None
+        if not isinstance(sumo_context, dict):
+            return
+
+        devices = list(scene.get("devices") or [])
+        has_traci = any(device.get("proto") == "TraCI" or device.get("id") == "sumo-traci" for device in devices)
+        if not has_traci:
+            traci_contract = sumo_context.get("traciContract") if isinstance(sumo_context.get("traciContract"), dict) else {}
+            devices.append(
+                self._normalize_sumo_device(
+                    {
+                        "id": "sumo-traci",
+                        "type": "TraCI 接口",
+                        "name": "TraCI 场景接口",
+                        "vendor": "Eclipse",
+                        "proto": "TraCI",
+                        "endpoint": traci_contract.get("sumocfgPath") or "",
+                        "dataConfig": "场景接入契约",
+                        "status": "接口已定义",
+                        "capabilities": ["data_replay", "vehicle_probe", "signal_control"],
+                        "role": "感知与控制接入接口",
+                    }
+                )
+            )
+            scene["devices"] = devices
+
+        data_sources = list(scene.get("dataSources") or [])
+        source_ids = {source.get("id") for source in data_sources}
+        manifest = sumo_context.get("manifest") if isinstance(sumo_context.get("manifest"), dict) else {}
+        package_root = str(manifest.get("packageRoot") or "").strip()
+        if "sumo-package" not in source_ids and package_root:
+            data_sources.append(
+                {
+                    "id": "sumo-package",
+                    "name": "场景文件",
+                    "sourceType": "offline",
+                    "endpoint": package_root,
+                    "status": "ready",
+                    "config": {},
+                }
+            )
+        if "sumo-results" not in source_ids and sumo_context.get("resultTables"):
+            data_sources.append(
+                {
+                    "id": "sumo-results",
+                    "name": "场景结果数据",
+                    "sourceType": "offline",
+                    "endpoint": package_root,
+                    "status": "ready",
+                    "config": {"hidden": True, "tableCount": len(sumo_context.get("resultTables") or [])},
+                }
+            )
+        scene["dataSources"] = [self._normalize_sumo_data_source(source) for source in data_sources]
 
     def _device_from_row(self, row: sqlite3.Row) -> Dict[str, Any]:
         return {
