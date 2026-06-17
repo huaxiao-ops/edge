@@ -842,7 +842,7 @@ class PlatformStore:
             self._data_source_from_row(source)
             for source in conn.execute("SELECT * FROM data_sources WHERE scene_id = ? ORDER BY created_at, id", (scene_id,))
         ]
-        return {
+        scene = {
             "id": scene_id,
             "name": row["name"],
             "roadnetId": row["roadnet_id"],
@@ -860,6 +860,66 @@ class PlatformStore:
             "spatialBindings": self.list_spatial_bindings(scene_id),
             "semanticObjects": json_loads(row["semantic_objects_json"], {}),
         }
+        return self._normalize_scene_for_response(scene)
+
+    def _normalize_scene_for_response(self, scene: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep imported SUMO files as ordinary Adapter scenes in the public workspace shape."""
+        if scene.get("roadnetFormat") != "sumo":
+            return scene
+
+        normalized = dict(scene)
+        if str(normalized.get("roadnetFmt") or "").startswith("SUMO"):
+            normalized["roadnetFmt"] = "场景文件路网"
+        if normalized.get("dataMode") in {"SUMO 仿真", "sumo"}:
+            normalized["dataMode"] = "离线场景数据"
+        if normalized.get("description") == "SUMO 场景自动接入":
+            normalized["description"] = "场景文件自动接入"
+
+        tags = [tag for tag in normalized.get("tags", []) if tag != "sumo"]
+        if "scene-file" not in tags:
+            tags.append("scene-file")
+        if "traci" not in tags:
+            tags.append("traci")
+        normalized["tags"] = tags
+
+        normalized["devices"] = [self._normalize_sumo_device(device) for device in normalized.get("devices", [])]
+        normalized["dataSources"] = [
+            self._normalize_sumo_data_source(source) for source in normalized.get("dataSources", [])
+        ]
+        return normalized
+
+    def _normalize_sumo_device(self, device: Dict[str, Any]) -> Dict[str, Any]:
+        if str(device.get("id")) != "sumo-traci" and device.get("proto") != "TraCI":
+            return device
+        normalized = dict(device)
+        normalized.update(
+            {
+                "type": "TraCI 接口",
+                "name": "TraCI 场景接口",
+                "vendor": "Eclipse",
+                "proto": "TraCI",
+                "dataConfig": "场景接入契约",
+                "status": "接口已定义" if normalized.get("status") in {"已加载", "待连接", ""} else normalized.get("status"),
+                "role": "感知与控制接入接口",
+            }
+        )
+        capabilities = list(normalized.get("capabilities") or [])
+        for capability in ["data_replay", "vehicle_probe", "signal_control"]:
+            if capability not in capabilities:
+                capabilities.append(capability)
+        normalized["capabilities"] = capabilities
+        return normalized
+
+    def _normalize_sumo_data_source(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        normalized = dict(source)
+        if normalized.get("id") == "sumo-package":
+            normalized["name"] = "场景文件"
+        if normalized.get("id") == "sumo-results":
+            normalized["name"] = "场景结果数据"
+            config = dict(normalized.get("config") or {})
+            config["hidden"] = True
+            normalized["config"] = config
+        return normalized
 
     def _device_from_row(self, row: sqlite3.Row) -> Dict[str, Any]:
         return {

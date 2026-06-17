@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 from .sumo_adapter import SumoPackageService
 
 
-CONNECTED_DEVICE_STATUSES = {"已连接", "已加载", "回放中", "在线"}
+CONNECTED_DEVICE_STATUSES = {"已连接", "已加载", "回放中", "在线", "接口已定义"}
 SENSOR_CAPABILITIES = {"camera_stream", "radar_fusion", "drone_stream", "rsu_v2x", "edge_compute", "data_replay"}
 
 

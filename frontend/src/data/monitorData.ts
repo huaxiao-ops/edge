@@ -326,7 +326,7 @@ export const sceneRoadnetFormatOptions: OptionItem[] = [
 export const sceneDataModeOptions: OptionItem[] = [
   { value: 'offline', label: '离线数据' },
   { value: 'online', label: '在线感知' },
-  { value: 'sumo', label: 'SUMO 仿真' },
+  { value: 'scene-file', label: '场景文件接入' },
   { value: 'replay', label: '车路协同回放' },
 ]
 
@@ -338,6 +338,7 @@ export const sceneDeviceTypeOptions: OptionItem[] = [
   { value: 'rsu', label: 'RSU' },
   { value: 'obu', label: 'OBU' },
   { value: 'mec', label: 'MEC' },
+  { value: 'traci', label: 'TraCI 接口' },
 ]
 
 export const sceneDeviceVendorOptions: OptionItem[] = [
@@ -346,6 +347,7 @@ export const sceneDeviceVendorOptions: OptionItem[] = [
   { value: 'dahua', label: '大华' },
   { value: 'robosense', label: 'RoboSense' },
   { value: 'openclaw', label: 'OpenClaw' },
+  { value: 'eclipse', label: 'Eclipse' },
   { value: 'custom', label: '国产工控' },
 ]
 
@@ -356,6 +358,7 @@ export const sceneDeviceProtoOptions: OptionItem[] = [
   { value: 'private', label: '私有协议' },
   { value: 'rtsp', label: 'RTSP' },
   { value: 'mavlink', label: 'MAVLink' },
+  { value: 'traci', label: 'TraCI' },
 ]
 
 export const sceneFormatGuides: Record<SupportedRoadnetFormat, SceneFormatGuide> = {
@@ -427,7 +430,7 @@ export const senseTaskDataSourceOptions: OptionItem[] = [
   { value: 'fusion', label: '雷达融合流' },
   { value: 'drone', label: '无人机流' },
   { value: 'replay', label: '回放数据' },
-  { value: 'sumo', label: 'SUMO 数据' },
+  { value: 'scene-file', label: '场景文件数据' },
 ]
 
 export const controlTaskTypeOptions: OptionItem[] = [

@@ -53,39 +53,7 @@ const deviceRows = computed(() =>
 
 const dataSourceRows = computed(() => activeSceneContext.value?.dataSources ?? activeScene.value?.dataSources ?? [])
 const spatialBindingRows = computed(() => activeSceneContext.value?.spatialBindings ?? activeScene.value?.spatialBindings ?? [])
-const sumoContext = computed(() => {
-  const semantic = activeSceneContext.value?.semanticObjects ?? activeScene.value?.semanticObjects ?? {}
-  const sumo = semantic.sumo
-  return sumo && typeof sumo === 'object' ? (sumo as Record<string, any>) : null
-})
-const sumoManifest = computed(() => {
-  const manifest = sumoContext.value?.manifest
-  return manifest && typeof manifest === 'object' ? (manifest as Record<string, any>) : null
-})
-const sumoPrimaryScenario = computed(() => {
-  const manifest = sumoManifest.value
-  const scenarios = Array.isArray(manifest?.scenarios) ? manifest.scenarios : []
-  return scenarios.find((item: any) => item.id === manifest?.primaryScenarioId) ?? scenarios[0] ?? null
-})
-const sumoResultTables = computed(() => {
-  const tables = sumoContext.value?.resultTables
-  return Array.isArray(tables) ? tables.slice(0, 8) : []
-})
-const sumoMetricCards = computed(() => {
-  const manifest = sumoManifest.value
-  const stats = manifest?.roadnetStats ?? {}
-  const additional = manifest?.additionalStats ?? {}
-  const route = manifest?.routeStats ?? {}
-  if (!manifest) return []
-  return [
-    { label: '车道', value: stats.laneCount ?? 0 },
-    { label: '路口', value: stats.junctionCount ?? 0 },
-    { label: '信号灯', value: stats.trafficLightCount ?? 0 },
-    { label: '车辆', value: route.vehicleCount ?? 0 },
-    { label: '公交站', value: additional.busStopCount ?? 0 },
-    { label: '检测器', value: additional.detectorCount ?? 0 },
-  ]
-})
+const visibleDataSourceRows = computed(() => dataSourceRows.value.filter((source) => !source.config?.hidden))
 const readinessItems = computed(() => {
   const readiness = activeAdapterReadiness.value
   if (!readiness) return []
@@ -256,7 +224,7 @@ function getCapabilityLabel(capability: DeviceCapability) {
     signal_control: '信号',
     edge_compute: '边缘',
     vehicle_probe: '车端',
-    data_replay: '回放',
+    data_replay: '数据',
   }
   return labels[capability] ?? capability
 }
@@ -394,51 +362,16 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
       <div class="section-card scene-device-main-card">
         <div class="section-title scene-section-title-row">
           <span>场景数据源</span>
-          <small>{{ dataSourceRows.length }} 项</small>
+          <small>{{ visibleDataSourceRows.length }} 项</small>
         </div>
-        <div v-if="dataSourceRows.length" class="adapter-asset-list">
-          <article v-for="source in dataSourceRows" :key="source.id ?? source.name" class="adapter-asset-card">
+        <div v-if="visibleDataSourceRows.length" class="adapter-asset-list">
+          <article v-for="source in visibleDataSourceRows" :key="source.id ?? source.name" class="adapter-asset-card">
             <strong>{{ source.name }}</strong>
             <span>{{ source.sourceType === 'online' ? '在线数据' : '离线数据' }} · {{ source.status ?? 'ready' }}</span>
             <small>{{ source.endpoint || '未配置地址' }}</small>
           </article>
         </div>
         <div v-else class="scene-panel-empty">暂无数据源</div>
-      </div>
-
-      <div v-if="sumoManifest" class="section-card scene-device-main-card">
-        <div class="section-title scene-section-title-row">
-          <span>SUMO 场景属性</span>
-          <small>{{ sumoManifest.scenarioCount ?? 0 }} 个配置</small>
-        </div>
-        <div class="sumo-scene-summary">
-          <strong>{{ sumoPrimaryScenario?.name ?? sumoManifest.name }}</strong>
-          <span>{{ sumoPrimaryScenario?.sumocfg || sumoPrimaryScenario?.netFile }}</span>
-        </div>
-        <div class="sumo-metric-grid scene-sumo-metrics">
-          <div v-for="item in sumoMetricCards" :key="item.label">
-            <span>{{ item.label }}</span>
-            <strong>{{ item.value }}</strong>
-          </div>
-        </div>
-        <div class="sumo-contract-row">
-          <span>TraCI</span>
-          <strong>{{ sumoContext?.traciContract?.status === 'not_connected' ? '接口已定义' : sumoContext?.traciContract?.status }}</strong>
-        </div>
-      </div>
-
-      <div v-if="sumoResultTables.length" class="section-card scene-device-main-card">
-        <div class="section-title scene-section-title-row">
-          <span>SUMO 结果表</span>
-          <small>{{ sumoResultTables.length }} 项</small>
-        </div>
-        <div class="adapter-asset-list">
-          <article v-for="table in sumoResultTables" :key="table.path" class="adapter-asset-card">
-            <strong>{{ table.name }}</strong>
-            <span>{{ table.type === 'csv' ? 'CSV' : '文档' }} · {{ table.rows ?? '-' }} 行</span>
-            <small>{{ table.path }}</small>
-          </article>
-        </div>
       </div>
 
       <div class="section-card scene-device-main-card">

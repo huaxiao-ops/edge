@@ -36,7 +36,7 @@
 | POST | `/api/adapter/sumo-packages/inspect` | implemented | 扫描 SUMO 包，不创建场景 |
 | POST | `/api/adapter/sumo-packages/import` | implemented | 导入 SUMO 包并注册为场景 |
 | GET | `/api/adapter/scenes/:id/sumo/context` | implemented | 获取场景 SUMO 上下文与 TraCI 契约 |
-| GET | `/api/adapter/scenes/:id/sumo/results` | implemented | 获取 SUMO 结果表预览和摘要 |
+| GET | `/api/adapter/scenes/:id/sumo/results` | implemented | 获取场景结果数据预览和摘要 |
 | POST | `/api/devices/check` | implemented | 检查设备 endpoint |
 | POST | `/api/adapter/roadnets/import` | planned | 单独导入路网资产 |
 | POST | `/api/adapter/roadnets/convert` | planned | 单独执行路网转换 |
@@ -440,7 +440,7 @@ Request:
 ```json
 {
   "dataSource": {
-    "name": "SUMO 仿真输出",
+    "name": "场景结果数据",
     "sourceType": "offline",
     "endpoint": "/data/sumo/result",
     "status": "ready",
@@ -458,9 +458,9 @@ Response:
 {
   "ok": true,
   "dataSource": {
-    "id": "sumo-仿真输出",
+    "id": "scene-result-data",
     "sceneId": 3,
-    "name": "SUMO 仿真输出",
+    "name": "场景结果数据",
     "sourceType": "offline",
     "endpoint": "/data/sumo/result",
     "status": "ready",
@@ -579,7 +579,7 @@ Response:
 
 ## SUMO Package Import
 
-SUMO 包接入是 Adapter 能力，不是预设场景。平台接收目录或 zip，扫描 `.sumocfg`、`.net.xml`、`.rou.xml`、`.add.xml` 和结果表，自动生成 `SceneContext`。本轮 SUMO 作为黑盒算法源：平台展示输入、路网、语义对象和结果，不嵌入 `sumo-gui`，也不在 Web 进程里启动 TraCI。
+SUMO 包接入是 Adapter 支持的一种场景文件格式，不是预设场景或专题页面。平台接收目录或 zip，扫描 `.sumocfg`、`.net.xml`、`.rou.xml`、`.add.xml` 和结果表，自动生成 `SceneContext`。导入成功后前端按普通场景展示路网、设备、数据源、空间绑定和 TraCI 接口；结果表作为内部数据源保留，供后续 Sensor / Controller 消费。
 
 ### Inspect SUMO Package
 
@@ -638,7 +638,7 @@ JSON request:
 {
   "packagePath": "/data/ClawTLC/sumo-packages/bus-priority-v2",
   "scene": {
-    "name": "公交优先 SUMO 验证场景"
+    "name": "公交优先场景"
   }
 }
 ```
@@ -650,9 +650,10 @@ Response:
   "ok": true,
   "scene": {
     "id": 6,
-    "name": "公交优先 SUMO 验证场景",
+    "name": "公交优先场景",
     "roadnetFormat": "sumo",
-    "dataMode": "SUMO 仿真"
+    "roadnetFmt": "场景文件路网",
+    "dataMode": "离线场景数据"
   },
   "manifest": {},
   "workspace": {}
@@ -664,8 +665,8 @@ Response:
 | 字段 | 内容 |
 | --- | --- |
 | `RoadnetAsset` | 从 `.net.xml` 生成的可视化路网 |
-| `Scene.devices` | `SUMO TraCI 仿真接口`，能力包含 `data_replay`、`vehicle_probe`、`signal_control` |
-| `Scene.dataSources` | SUMO 场景包和结果表 |
+| `Scene.devices` | `TraCI 场景接口`，能力包含 `data_replay`、`vehicle_probe`、`signal_control` |
+| `Scene.dataSources` | 场景文件和隐藏的场景结果数据 |
 | `Scene.spatialBindings` | 公交站、检测器、信号机与 lane/junction 的绑定 |
 | `Scene.semanticObjects.sumo` | manifest、主配置、结果索引、TraCI 契约 |
 
@@ -706,7 +707,7 @@ Response:
 
 `status: not_connected` 表示本轮只定义 TraCI 契约；真实 runner 后续由 Sensor / Controller 接入，不在 Adapter 中伪造运行成功。
 
-### SUMO Results
+### Scene Result Data
 
 `GET /api/adapter/scenes/:id/sumo/results`
 

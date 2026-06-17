@@ -95,13 +95,13 @@ class SumoPackageService:
             "name": str(scene_patch.get("name") or manifest["name"]),
             "roadnetId": roadnet_id,
             "roadnetFormat": "sumo",
-            "roadnetFmt": "SUMO 场景包",
+            "roadnetFmt": "场景文件路网",
             "roadnetSourceType": "imported",
             "roadnetFileName": Path(scenario["sumocfg"]).name,
-            "dataMode": "SUMO 仿真",
+            "dataMode": str(scene_patch.get("dataMode") or "离线场景数据"),
             "sceneType": "bus_priority" if manifest["busStopCount"] else "custom",
-            "description": str(scene_patch.get("description") or "SUMO 场景自动接入"),
-            "tags": ["sumo", "traci"],
+            "description": str(scene_patch.get("description") or "场景文件自动接入"),
+            "tags": ["scene-file", "traci"],
             "devices": build_sumo_devices(root, scenario) + list(scene_patch.get("devices") or []),
             "dataSources": build_sumo_data_sources(root, manifest, scenario, result_tables)
             + list(scene_patch.get("dataSources") or []),
@@ -503,15 +503,15 @@ def build_sumo_devices(root: Path, scenario: Dict[str, Any]) -> List[Dict[str, A
     return [
         {
             "id": "sumo-traci",
-            "type": "SUMO TraCI",
-            "name": "SUMO TraCI 仿真接口",
-            "vendor": "Eclipse SUMO",
+            "type": "TraCI 接口",
+            "name": "TraCI 场景接口",
+            "vendor": "Eclipse",
             "proto": "TraCI",
             "endpoint": sumocfg,
-            "dataConfig": "SUMO 黑盒运行契约",
-            "status": "已加载",
+            "dataConfig": "场景接入契约",
+            "status": "接口已定义",
             "capabilities": ["data_replay", "vehicle_probe", "signal_control"],
-            "role": "仿真感知与控制接口",
+            "role": "感知与控制接入接口",
         }
     ]
 
@@ -520,7 +520,7 @@ def build_sumo_data_sources(root: Path, manifest: Dict[str, Any], scenario: Dict
     return [
         {
             "id": "sumo-package",
-            "name": "SUMO 场景包",
+            "name": "场景文件",
             "sourceType": "offline",
             "endpoint": str(root),
             "status": "ready",
@@ -534,11 +534,12 @@ def build_sumo_data_sources(root: Path, manifest: Dict[str, Any], scenario: Dict
         },
         {
             "id": "sumo-results",
-            "name": "SUMO 结果表",
+            "name": "场景结果数据",
             "sourceType": "offline",
             "endpoint": str(root),
             "status": "ready" if results["tables"] else "pending",
             "config": {
+                "hidden": True,
                 "tableCount": len(results["tables"]),
                 "files": [table["path"] for table in results["tables"]],
                 "manifestResultCount": len(manifest.get("resultTables") or []),
@@ -698,7 +699,7 @@ def summarize_result_tables(tables: List[Dict[str, Any]]) -> Dict[str, Any]:
 def build_manifest_warnings(scenarios: List[Dict[str, Any]], result_tables: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     warnings = []
     if not result_tables:
-        warnings.append({"key": "results", "message": "未发现 SUMO 结果表。"})
+        warnings.append({"key": "results", "message": "未发现场景结果数据。"})
     if not any(item.get("sumocfg") for item in scenarios):
         warnings.append({"key": "sumocfg", "message": "未发现 .sumocfg，仅按路网文件接入。"})
     return warnings
@@ -807,7 +808,7 @@ def is_relative_to(path: Path, root: Path) -> bool:
 
 def normalize_package_name(name: str) -> str:
     text = str(name or "").replace("_", " ").replace("-", " ").strip()
-    return text or "SUMO 场景包"
+    return text or "场景文件"
 
 
 def scenario_name(path: Path) -> str:

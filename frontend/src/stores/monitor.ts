@@ -400,9 +400,9 @@ export const useMonitorStore = defineStore('monitor', () => {
       if (value === 'sumo') {
         sceneDraft.value = {
           ...sceneDraft.value,
-          dataMode: 'SUMO 仿真',
+          dataMode: 'offline',
           dataSourceType: 'offline',
-          dataSourceName: 'SUMO 场景包',
+          dataSourceName: '场景文件',
         }
       }
     }
@@ -464,7 +464,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         sumoManifest: manifest,
         name: sceneDraft.value.name || manifest.name,
       }
-      showNotice('SUMO 包已解析')
+      showNotice('场景文件已解析')
       return manifest
     } catch (error) {
       modalError.value = error instanceof Error ? error.message : 'SUMO 包解析失败。'
@@ -678,7 +678,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         const response = await importSumoPackage({
           scene: {
             name,
-            dataMode: 'SUMO 仿真',
+            dataMode: '离线场景数据',
             sceneType: 'bus_priority',
             devices: [...tempDevices.value],
             dataSources: buildSceneDataSources(nextId),
@@ -690,7 +690,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         applyWorkspaceSnapshot(response.workspace)
         setActiveScene(response.scene.id)
         closeModal()
-        showNotice('SUMO 场景已接入')
+        showNotice('场景已接入')
         return true
       }
 
