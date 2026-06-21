@@ -1,6 +1,6 @@
 # ClawTLC Platform Architecture And Schema
 
-本文记录当前 `clawtlc-platform` 的部署位置、代码目录、系统架构、核心链路和 SQLite 库表设计。当前版本以 `main@8d28761` 为基线。
+本文记录当前 `clawtlc-platform` 的部署位置、代码目录、系统架构、核心链路和 SQLite 库表设计。当前版本以本文所在 `main` 提交为准；部署目录可用 `git log -1 --oneline` 确认。
 
 ## Deployment
 
@@ -10,7 +10,7 @@
 | 服务器代码目录 | `/data/ClawTLC/clawtlc-platform` |
 | Git remote | `/data/ClawTLC/clawtlc-platform.git` |
 | 当前分支 | `main` |
-| 当前提交 | `8d28761 Document platform architecture and schema` |
+| 当前提交 | 以服务器代码目录 `git log -1 --oneline` 为准 |
 | Backend API | `0.0.0.0:5010` |
 | Frontend static | `0.0.0.0:5011` |
 | Frontend dist | `/data/ClawTLC/clawtlc-platform/frontend/dist` |
