@@ -1,6 +1,6 @@
 # ClawTLC Platform Architecture And Schema
 
-本文记录当前 `clawtlc-platform` 的部署位置、代码目录、系统架构、核心链路和 SQLite 库表设计。当前版本以 `main@969c42d` 为基线。
+本文记录当前 `clawtlc-platform` 的部署位置、代码目录、系统架构、核心链路和 SQLite 库表设计。当前版本以 `main@8d28761` 为基线。
 
 ## Deployment
 
@@ -10,7 +10,7 @@
 | 服务器代码目录 | `/data/ClawTLC/clawtlc-platform` |
 | Git remote | `/data/ClawTLC/clawtlc-platform.git` |
 | 当前分支 | `main` |
-| 当前提交 | `969c42d Polish sensor page adapter UI layout` |
+| 当前提交 | `8d28761 Document platform architecture and schema` |
 | Backend API | `0.0.0.0:5010` |
 | Frontend static | `0.0.0.0:5011` |
 | Frontend dist | `/data/ClawTLC/clawtlc-platform/frontend/dist` |
@@ -498,4 +498,3 @@ The current implementation intentionally keeps Flask + SQLite as the incremental
 - Split `*_json` columns into child tables only when query/index requirements justify it.
 - Replace in-process Computer worker with Redis/Celery while preserving `computer_jobs` state transitions.
 - Keep `ResultStore` and `Command Outbox` as first-class modules instead of embedding result/ACK state inside page UI state.
-
