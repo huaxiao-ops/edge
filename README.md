@@ -34,3 +34,13 @@ npm install
 $env:VITE_MONITOR_API_BASE='http://127.0.0.1:5010'
 npm run dev -- --host 127.0.0.1 --port 5011
 ```
+## Backend Smoke
+
+```powershell
+cd backend
+python -m compileall app tests
+python tests\smoke_view_models.py
+```
+
+`smoke_view_models.py` uses a temporary SQLite instance and validates the Adapter, Sensor, Controller, and Computer page view models plus the Adapter/Sensor/Controller draft view models.
+

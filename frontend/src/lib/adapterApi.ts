@@ -1,11 +1,17 @@
 import type {
   AdapterReadiness,
+  RoadnetId,
+  RoadnetSourceType,
   SceneDataSource,
+  SceneDevice,
   SceneRecord,
+  SupportedRoadnetFormat,
   SceneSpatialBinding,
 } from '../data/monitorData'
 import type { RoadnetSceneAsset } from './sceneMap'
 import type { MonitorWorkspaceSnapshot } from './workspaceApi'
+import type { WorkspaceBuiltinSceneDraft } from './workspaceApi'
+import type { WorkspaceImportedSceneDraft } from './workspaceApi'
 import { getMonitorApiBaseUrl } from './workspaceApi'
 
 export interface SceneContext {
@@ -18,6 +24,48 @@ export interface SceneContext {
   readiness: AdapterReadiness
 }
 
+export interface AdapterScenePageView {
+  query: string
+  totalSceneCount: number
+  filteredSceneCount: number
+  emptyText: string
+  activeSceneId: number | null
+  stage: {
+    title: string
+    subtitle: string
+    footerItems: string[]
+  }
+  scenes: Array<{
+    id: number
+    index: number
+    name: string
+    detail: string
+    roadnetSourceType?: RoadnetSourceType
+    roadnetFmt?: string
+    dataMode?: string
+  }>
+  activeScene: {
+    id: number
+    title: string
+    summary: string
+    roadnetDetails: Array<{ label: string; value: string }>
+    deviceRows: Array<
+      SceneDevice & {
+        index: number
+        status: string
+        endpointLabel: string
+        dataLabel: string
+        capabilityLabel: string
+      }
+    >
+    dataSources: SceneDataSource[]
+    spatialBindings: SceneSpatialBinding[]
+    readiness: AdapterReadiness
+    readinessItems: Array<{ key: string; label: string; ready: boolean }>
+    readyMessage: string
+  } | null
+}
+
 interface AdapterEnvelope {
   ok: boolean
   error?: string
@@ -27,8 +75,195 @@ interface ContextEnvelope extends AdapterEnvelope {
   context: SceneContext
 }
 
+interface AdapterScenePageViewEnvelope extends AdapterEnvelope {
+  view: AdapterScenePageView
+}
+
 interface ReadinessEnvelope extends AdapterEnvelope {
   readiness: AdapterReadiness
+}
+
+interface RoadnetAssetEnvelope extends AdapterEnvelope {
+  asset: RoadnetSceneAsset
+}
+
+export interface AdapterSceneDraftValidation {
+  canSave: boolean
+  issue: string
+  issues: Array<{ key: string; level: 'error' | 'warning'; message: string }>
+  roadnetAccept: string
+  normalized: {
+    roadnetSourceType: RoadnetSourceType
+    roadnetFormat: SupportedRoadnetFormat
+    sumoImportMode: 'package-path' | 'package-zip' | 'net-file'
+    dataSourceName: string
+    dataSourceType: SceneDataSource['sourceType']
+  }
+}
+
+export interface AdapterSceneDraft {
+  name: string
+  roadnetSourceType: RoadnetSourceType
+  builtinRoadnetId: RoadnetId
+  roadnetFormat: SupportedRoadnetFormat
+  dataMode: string
+  roadnetFileName: string
+  sumoImportMode: 'package-path' | 'package-zip' | 'net-file'
+  sumoPackagePath: string
+  sumoPackageFileName: string
+  dataSourceName: string
+  dataSourceEndpoint: string
+  dataSourceType: SceneDataSource['sourceType']
+  roadnetAccept: Record<SupportedRoadnetFormat, string>
+  sumoImportModeOptions: Array<{ value: string; label: string }>
+  validation: AdapterSceneDraftValidation
+}
+
+export interface AdapterSceneDraftView {
+  draft: AdapterSceneDraft & AdapterSceneDraftCheckInput
+  validation: AdapterSceneDraftValidation
+  summary: {
+    roadnet: string
+    dataSource: string
+    device: string
+    check: string
+  }
+  counts: {
+    deviceCount: number
+    warningCount: number
+    errorCount: number
+  }
+  canSave: boolean
+}
+
+export interface AdapterSceneDraftCheckInput {
+  name?: string
+  roadnetSourceType: RoadnetSourceType
+  builtinRoadnetId: RoadnetId
+  roadnetFormat: SupportedRoadnetFormat
+  roadnetFileName?: string
+  roadnetFileSelected?: boolean
+  sumoImportMode: 'package-path' | 'package-zip' | 'net-file'
+  sumoPackagePath?: string
+  sumoPackageFileName?: string
+  sumoPackageFileSelected?: boolean
+  dataSourceName?: string
+  dataSourceEndpoint?: string
+  dataSourceType?: SceneDataSource['sourceType']
+  dataMode?: string
+  devices?: Partial<SceneDevice>[]
+}
+
+interface SceneDraftEnvelope extends AdapterEnvelope {
+  draft: AdapterSceneDraft
+}
+
+interface SceneDraftValidationEnvelope extends AdapterEnvelope {
+  validation: AdapterSceneDraftValidation
+}
+
+interface SceneDraftViewEnvelope extends AdapterEnvelope {
+  view: AdapterSceneDraftView
+}
+
+interface AdapterBaseSceneCreatePlan {
+  validation: AdapterSceneDraftValidation
+  requiresRoadnetFile: boolean
+  requiresSumoPackagePath: boolean
+  requiresSumoPackageZip: boolean
+}
+
+export type AdapterSceneCreatePlan =
+  | (AdapterBaseSceneCreatePlan & {
+      mode: 'builtin'
+      scene: WorkspaceBuiltinSceneDraft & {
+        roadnetSourceType?: RoadnetSourceType
+      }
+    })
+  | (AdapterBaseSceneCreatePlan & {
+      mode: 'sumo-package'
+      scene: WorkspaceImportedSceneDraft & {
+        roadnetSourceType?: RoadnetSourceType
+      }
+      packagePath?: string
+    })
+  | (AdapterBaseSceneCreatePlan & {
+      mode: 'imported-roadnet'
+      scene: WorkspaceImportedSceneDraft & {
+        roadnetId: string
+        roadnetSourceType?: RoadnetSourceType
+        roadnetFileName?: string | null
+      }
+    })
+
+export interface AdapterSceneCreatePlanLegacyShape {
+  mode: 'builtin' | 'sumo-package' | 'imported-roadnet'
+  scene: WorkspaceImportedSceneDraft & {
+    roadnetId?: string
+    roadnetSourceType?: RoadnetSourceType
+    roadnetFileName?: string | null
+  }
+  packagePath?: string
+  validation: AdapterSceneDraftValidation
+  requiresRoadnetFile: boolean
+  requiresSumoPackagePath: boolean
+  requiresSumoPackageZip: boolean
+}
+
+interface SceneCreatePlanEnvelope extends AdapterEnvelope {
+  plan: AdapterSceneCreatePlan
+}
+
+interface SceneCreateEnvelope extends AdapterEnvelope {
+  mode: AdapterSceneCreatePlan['mode']
+  plan: AdapterSceneCreatePlan
+  scene: SceneRecord
+  context?: SceneContext & { sumo?: Record<string, unknown> }
+  manifest?: SumoPackageManifest
+  workspace: MonitorWorkspaceSnapshot
+}
+
+export interface SpatialBindingCandidate {
+  type: string
+  id: string
+  label: string
+  detail: string
+  source: string
+  bindingDraft?: Partial<SceneSpatialBinding>
+}
+
+export interface SpatialBindingCandidates {
+  sceneId: number
+  targets: SpatialBindingCandidate[]
+  roadnetElements: SpatialBindingCandidate[]
+}
+
+interface SpatialBindingCandidatesEnvelope extends AdapterEnvelope {
+  candidates: SpatialBindingCandidates
+}
+
+interface DeviceEnvelope extends AdapterEnvelope {
+  device: SceneDevice
+}
+
+export interface AdapterDeviceCheckResult {
+  ok: boolean
+  status: string
+  message: string
+  detail?: Record<string, unknown>
+}
+
+interface DeviceCheckEnvelope extends AdapterEnvelope {
+  device: SceneDevice
+  check: AdapterDeviceCheckResult
+}
+
+interface DataSourceEnvelope extends AdapterEnvelope {
+  dataSource: SceneDataSource
+}
+
+interface SpatialBindingEnvelope extends AdapterEnvelope {
+  spatialBinding: SceneSpatialBinding
 }
 
 export interface SumoPackageManifest {
@@ -105,6 +340,19 @@ interface SumoResultsEnvelope extends AdapterEnvelope {
   results: SumoResultsPayload
 }
 
+export interface AdapterSumoDraftInspectResult {
+  manifest: SumoPackageManifest
+  plan: AdapterSceneCreatePlan
+  summary: {
+    label: string
+    primaryScenario?: SumoScenarioManifest
+    metrics: Array<{ key: string; label: string; value: number | string }>
+    warnings: Array<{ key: string; message: string }>
+  }
+}
+
+interface SumoDraftInspectEnvelope extends AdapterEnvelope, AdapterSumoDraftInspectResult {}
+
 function getAdapterApiUrl(path: string) {
   return `${getMonitorApiBaseUrl()}${path}`
 }
@@ -129,9 +377,276 @@ export async function fetchSceneContext(sceneId: number) {
   return payload.context
 }
 
+export async function fetchAdapterScenePageView(input: { activeSceneId?: number | null; query?: string } = {}) {
+  const params = new URLSearchParams()
+  if (typeof input.activeSceneId === 'number') {
+    params.set('activeSceneId', String(input.activeSceneId))
+  }
+  if (input.query?.trim()) {
+    params.set('query', input.query.trim())
+  }
+  const suffix = params.toString() ? `?${params}` : ''
+  const payload = await requestAdapter<AdapterScenePageViewEnvelope>(`/api/adapter/page/view${suffix}`)
+  return payload.view
+}
+
 export async function fetchSceneReadiness(sceneId: number) {
   const payload = await requestAdapter<ReadinessEnvelope>(`/api/adapter/scenes/${sceneId}/readiness`)
   return payload.readiness
+}
+
+export async function fetchAdapterSceneDraft() {
+  const payload = await requestAdapter<SceneDraftEnvelope>('/api/adapter/scenes/draft')
+  return payload.draft
+}
+
+export async function checkAdapterSceneDraft(draft: AdapterSceneDraftCheckInput) {
+  const payload = await requestAdapter<SceneDraftValidationEnvelope>('/api/adapter/scenes/draft/check', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ draft }),
+  })
+  return payload.validation
+}
+
+export async function fetchAdapterSceneDraftView(draft: AdapterSceneDraftCheckInput & { deviceDraft?: Partial<SceneDevice> }) {
+  const payload = await requestAdapter<SceneDraftViewEnvelope>('/api/adapter/scenes/draft/view', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ draft }),
+  })
+  return payload.view
+}
+
+export async function fetchAdapterSceneCreatePlan(draft: AdapterSceneDraftCheckInput) {
+  const payload = await requestAdapter<SceneCreatePlanEnvelope>('/api/adapter/scenes/create-plan', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ draft }),
+  })
+  return payload.plan
+}
+
+export async function createAdapterSceneFromDraft(input: {
+  draft: AdapterSceneDraftCheckInput
+  roadnetFile?: File | null
+  sumoPackageZip?: File | null
+}) {
+  if (input.roadnetFile || input.sumoPackageZip) {
+    const formData = new FormData()
+    formData.append('draft', JSON.stringify(input.draft))
+    if (input.roadnetFile) {
+      formData.append('roadnetFile', input.roadnetFile)
+    }
+    if (input.sumoPackageZip) {
+      formData.append('sumoPackageZip', input.sumoPackageZip)
+    }
+    return requestAdapter<SceneCreateEnvelope>('/api/adapter/scenes/create', {
+      method: 'POST',
+      body: formData,
+    })
+  }
+
+  return requestAdapter<SceneCreateEnvelope>('/api/adapter/scenes/create', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ draft: input.draft }),
+  })
+}
+
+export async function inspectAdapterSceneDraftSumo(input: {
+  draft: AdapterSceneDraftCheckInput
+  sumoPackageZip?: File | null
+}) {
+  if (input.sumoPackageZip) {
+    const formData = new FormData()
+    formData.append('draft', JSON.stringify(input.draft))
+    formData.append('sumoPackageZip', input.sumoPackageZip)
+    return requestAdapter<SumoDraftInspectEnvelope>('/api/adapter/scenes/sumo/inspect-draft', {
+      method: 'POST',
+      body: formData,
+    })
+  }
+
+  return requestAdapter<SumoDraftInspectEnvelope>('/api/adapter/scenes/sumo/inspect-draft', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ draft: input.draft }),
+  })
+}
+
+export async function fetchSpatialBindingCandidates(sceneId: number) {
+  const payload = await requestAdapter<SpatialBindingCandidatesEnvelope>(
+    `/api/adapter/scenes/${sceneId}/binding-candidates`,
+  )
+  return payload.candidates
+}
+
+export async function convertRoadnetAsset(input: {
+  file: File
+  roadnetId: RoadnetId
+  name: string
+  format: SupportedRoadnetFormat
+}) {
+  const formData = new FormData()
+  formData.append('roadnetFile', input.file)
+  formData.append('roadnetId', input.roadnetId)
+  formData.append('name', input.name)
+  formData.append('format', input.format)
+  const payload = await requestAdapter<RoadnetAssetEnvelope>('/api/adapter/roadnets/convert', {
+    method: 'POST',
+    body: formData,
+  })
+  return payload.asset
+}
+
+export async function addAdapterSceneDevice(sceneId: number, device: Partial<SceneDevice>) {
+  const payload = await requestAdapter<DeviceEnvelope>(`/api/scenes/${sceneId}/devices`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ device }),
+  })
+  return payload.device
+}
+
+export async function updateAdapterSceneDevice(sceneId: number, deviceId: string, device: Partial<SceneDevice>) {
+  const payload = await requestAdapter<DeviceEnvelope>(
+    `/api/scenes/${sceneId}/devices/${encodeURIComponent(deviceId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ device }),
+    },
+  )
+  return payload.device
+}
+
+export async function checkAdapterDeviceDraft(device: Partial<SceneDevice>) {
+  const payload = await requestAdapter<DeviceCheckEnvelope>('/api/adapter/devices/check', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ device }),
+  })
+  return {
+    device: payload.device,
+    check: payload.check,
+  }
+}
+
+export async function normalizeAdapterDeviceDraft(device: Partial<SceneDevice>) {
+  const payload = await requestAdapter<DeviceEnvelope>('/api/adapter/devices/normalize', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ device }),
+  })
+  return payload.device
+}
+
+export async function checkAdapterSceneDevice(sceneId: number, deviceId: string) {
+  const payload = await requestAdapter<DeviceCheckEnvelope>(
+    `/api/adapter/scenes/${sceneId}/devices/${encodeURIComponent(deviceId)}/check`,
+    {
+      method: 'POST',
+    },
+  )
+  return {
+    device: payload.device,
+    check: payload.check,
+  }
+}
+
+export async function deleteAdapterSceneDevice(sceneId: number, deviceId: string) {
+  await requestAdapter<AdapterEnvelope>(`/api/scenes/${sceneId}/devices/${encodeURIComponent(deviceId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function addAdapterDataSource(sceneId: number, dataSource: Partial<SceneDataSource>) {
+  const payload = await requestAdapter<DataSourceEnvelope>(`/api/adapter/scenes/${sceneId}/data-sources`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ dataSource }),
+  })
+  return payload.dataSource
+}
+
+export async function updateAdapterDataSource(
+  sceneId: number,
+  sourceId: string,
+  dataSource: Partial<SceneDataSource>,
+) {
+  const payload = await requestAdapter<DataSourceEnvelope>(
+    `/api/adapter/scenes/${sceneId}/data-sources/${encodeURIComponent(sourceId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ dataSource }),
+    },
+  )
+  return payload.dataSource
+}
+
+export async function deleteAdapterDataSource(sceneId: number, sourceId: string) {
+  await requestAdapter<AdapterEnvelope>(`/api/adapter/scenes/${sceneId}/data-sources/${encodeURIComponent(sourceId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function addAdapterSpatialBinding(sceneId: number, spatialBinding: Partial<SceneSpatialBinding>) {
+  const payload = await requestAdapter<SpatialBindingEnvelope>(`/api/adapter/scenes/${sceneId}/spatial-bindings`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ spatialBinding }),
+  })
+  return payload.spatialBinding
+}
+
+export async function updateAdapterSpatialBinding(
+  sceneId: number,
+  bindingId: string,
+  spatialBinding: Partial<SceneSpatialBinding>,
+) {
+  const payload = await requestAdapter<SpatialBindingEnvelope>(
+    `/api/adapter/scenes/${sceneId}/spatial-bindings/${encodeURIComponent(bindingId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ spatialBinding }),
+    },
+  )
+  return payload.spatialBinding
+}
+
+export async function deleteAdapterSpatialBinding(sceneId: number, bindingId: string) {
+  await requestAdapter<AdapterEnvelope>(`/api/adapter/scenes/${sceneId}/spatial-bindings/${encodeURIComponent(bindingId)}`, {
+    method: 'DELETE',
+  })
 }
 
 export async function inspectSumoPackage(input: { packagePath?: string; packageZip?: File }) {
@@ -156,7 +671,7 @@ export async function inspectSumoPackage(input: { packagePath?: string; packageZ
 }
 
 export async function importSumoPackage(input: {
-  scene: Partial<SceneRecord>
+  scene: WorkspaceImportedSceneDraft
   packagePath?: string
   packageZip?: File
 }) {

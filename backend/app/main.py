@@ -5,6 +5,7 @@ from pathlib import Path
 
 from flask import Flask
 
+from .computer_worker import ComputerJobWorker
 from .routes import create_api_blueprint
 from .store import PlatformStore
 
@@ -20,6 +21,8 @@ def create_app() -> Flask:
     app = Flask(__name__)
     store = PlatformStore(db_path=db_path, static_root=static_root, upload_root=upload_root)
     app.config["PLATFORM_STORE"] = store
+    worker = _maybe_start_computer_worker(store)
+    app.config["COMPUTER_WORKER"] = worker
     app.register_blueprint(create_api_blueprint(store))
 
     @app.after_request
@@ -34,3 +37,14 @@ def create_app() -> Flask:
         return {"ok": True, "service": "clawtlc-platform-api"}
 
     return app
+
+
+def _maybe_start_computer_worker(store: PlatformStore):
+    enabled = os.environ.get("CLAWTLC_COMPUTER_WORKER", "").strip().lower() in {"1", "true", "yes", "on"}
+    if not enabled:
+        return None
+    interval = float(os.environ.get("CLAWTLC_COMPUTER_WORKER_INTERVAL", "1.0") or 1.0)
+    limit = int(os.environ.get("CLAWTLC_COMPUTER_WORKER_LIMIT", "5") or 5)
+    worker = ComputerJobWorker(store, interval_seconds=interval, batch_limit=limit)
+    worker.start()
+    return worker

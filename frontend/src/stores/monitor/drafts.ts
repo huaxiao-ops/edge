@@ -1,17 +1,6 @@
-import {
-  sceneDataModeOptions,
-  sceneDeviceProtoOptions,
-  sceneDeviceTypeOptions,
-  sceneDeviceVendorOptions,
-  sceneRoadnetOptions,
-  senseTaskDataSourceOptions,
-  senseTaskParamPresetOptions,
-  type RoadnetId,
-  type RoadnetSourceType,
-  type SceneDataSource,
-  type SupportedRoadnetFormat,
-} from '../../data/monitorData'
-import type { SumoPackageManifest } from '../../lib/adapterApi'
+import type { RoadnetId, RoadnetSourceType, SceneDataSource, SupportedRoadnetFormat } from '../../data/monitorData'
+import type { AdapterSumoDraftInspectResult, SumoPackageManifest } from '../../lib/adapterApi'
+import type { PlatformConfig } from '../../lib/configApi'
 
 export interface SceneDraft {
   name: string
@@ -26,6 +15,7 @@ export interface SceneDraft {
   sumoPackageFile: File | null
   sumoPackageFileName: string
   sumoManifest: SumoPackageManifest | null
+  sumoSummary: AdapterSumoDraftInspectResult['summary'] | null
   dataSourceName: string
   dataSourceEndpoint: string
   dataSourceType: SceneDataSource['sourceType']
@@ -46,18 +36,21 @@ export interface TaskDraft {
   sceneBinding: 'current' | 'select'
   sceneId: number | null
   paramPreset: string
+  parameterValues: Record<string, number>
   dataSource: string
   deviceIds: string[]
+  controlTargetId: string
+  controlTargetType: string
 }
 
-export function createInitialSceneDraft(): SceneDraft {
-  const builtin = sceneRoadnetOptions[0]
+export function createInitialSceneDraft(config: PlatformConfig): SceneDraft {
+  const builtin = config.sceneRoadnetOptions[0]
   return {
     name: '',
     roadnetSourceType: 'builtin',
     builtinRoadnetId: builtin?.key ?? 'gaosubei',
     roadnetFormat: builtin?.format ?? 'geojson',
-    dataMode: sceneDataModeOptions[0]?.label ?? '离线数据',
+    dataMode: config.sceneDataModeOptions[0]?.label ?? '离线数据',
     roadnetFile: null,
     roadnetFileName: '',
     sumoImportMode: 'package-path',
@@ -65,31 +58,35 @@ export function createInitialSceneDraft(): SceneDraft {
     sumoPackageFile: null,
     sumoPackageFileName: '',
     sumoManifest: null,
+    sumoSummary: null,
     dataSourceName: '场景数据源',
     dataSourceEndpoint: '',
     dataSourceType: 'online',
   }
 }
 
-export function createInitialDeviceDraft(): DeviceDraft {
+export function createInitialDeviceDraft(config: PlatformConfig): DeviceDraft {
   return {
-    type: sceneDeviceTypeOptions[0]?.label ?? '路侧摄像头',
+    type: config.sceneDeviceTypeOptions[0]?.label ?? '路侧摄像头',
     name: '',
-    vendor: sceneDeviceVendorOptions[0]?.label ?? '海信',
-    proto: sceneDeviceProtoOptions[0]?.label ?? 'V2X',
+    vendor: config.sceneDeviceVendorOptions[0]?.label ?? '海信',
+    proto: config.sceneDeviceProtoOptions[0]?.label ?? 'V2X',
     endpoint: '',
     dataConfig: '',
   }
 }
 
-export function createInitialTaskDraft(sceneId: number | null = null): TaskDraft {
+export function createInitialTaskDraft(config: PlatformConfig, sceneId: number | null = null): TaskDraft {
   return {
     typeName: '',
     algoKey: '',
     sceneBinding: 'current',
     sceneId,
-    paramPreset: senseTaskParamPresetOptions[0]?.label ?? '标准阈值',
-    dataSource: senseTaskDataSourceOptions[0]?.label ?? '路侧摄像头流',
+    paramPreset: config.senseTaskParamPresetOptions[0]?.label ?? '标准阈值',
+    parameterValues: {},
+    dataSource: config.senseTaskDataSourceOptions[0]?.label ?? '路侧摄像头流',
     deviceIds: [],
+    controlTargetId: '',
+    controlTargetType: '',
   }
 }

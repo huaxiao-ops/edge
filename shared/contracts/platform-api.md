@@ -22,8 +22,10 @@
 | --- | --- | --- | --- |
 | `Adapter` | 场景、路网、数据源、设备接入 | 场景增删改查、路网导入、设备增删改查、连接检查 | `adapter-api.md` |
 | `Sensor` | 感知任务与感知结果 | 任务增删改查、运行/停止、结果帧、双视图结果 | `sensor-api.md` |
-| `Controller` | 控制任务与控制指令 | 任务对象和兼容保存已存在，专用控制接口预留 | `controller-api.md` |
-| `Computer` | 算法注册、能力说明、推理入口 | 算法库列表已存在，推理接口作为占位桥接 | `computer-api.md` |
+| `Controller` | 控制任务与控制指令 | 控制任务、Command Outbox、ACK、审计 | `controller-api.md` |
+| `Computer` | 算法注册、Runner Job、ResultStore 写入 | 算法、runner、worker、job 状态机 | `computer-api.md` |
+| `Object Hub` | typed platform entities | Scene/DataSource/Device/Task/Job/Result/Command 统一注册视图 | 本文 |
+| `ResultStore` | 结果索引与 artifact URL | 感知结果、控制结果、后续仿真结果统一索引 | 本文 |
 
 ## Response Envelope
 
@@ -71,7 +73,55 @@
 - `Content-Type`: JSON 接口使用 `application/json`；路网导入使用 `multipart/form-data`。
 - 资源 URL：以 `/perception/`、`/media/`、`/roadnets/` 开头的路径由后端静态服务解析。
 - 删除语义：删除场景会级联删除其设备、感知任务、控制任务；若该路网未被其他场景引用，会清理路网资产记录。
-- 算法语义：`Computer` 负责算法注册与能力说明；`Sensor` 负责将任务运行结果组织成统一结果帧。
+- 算法语义：`Sensor` / `Controller` 只提交任务意图；`Computer` 创建/推进 Runner Job；Runner 调算法或设备适配器；结果写入 `ResultStore` 或 `Command Outbox`；前端读取后端 view model。
+
+## Object Hub
+
+`GET /api/object-hub?sceneId=`
+
+返回平台统一对象注册视图。所有核心实体均使用稳定 shape：
+
+```ts
+interface HubEntity {
+  id: string
+  type: string
+  version: string
+  name: string
+  config: Record<string, unknown>
+  bindings: Record<string, unknown>
+  status: string
+  createdAt?: string | number | null
+  updatedAt?: string | number | null
+}
+```
+
+`entities` 当前包含：`Scene`、`DataSource`、`Device`、`AdapterInstance`、`SensorInstance`、`ControllerInstance`、`ComputeResource`、`Algorithm`、`RunnerJob`、`ResultRecord`、`Command`、`AckRecord`。
+
+## ResultStore
+
+`GET /api/result-store/records?sceneId=&taskId=&jobId=&kind=&limit=`
+
+`GET /api/result-store/records/:resultId`
+
+`ResultRecord` 是感知、控制、仿真等 runner 输出的统一索引：
+
+```ts
+interface ResultRecord {
+  resultId: string
+  kind: 'perception' | 'control' | string
+  sceneId?: number | null
+  taskId?: number | null
+  jobId?: string
+  status: string
+  summary: string
+  artifactUrl: string
+  artifactPath: string
+  metadata: Record<string, unknown>
+  createdAt: number
+  updatedAt: number
+  expiresAt?: number | null
+}
+```
 
 ## Enumerations
 
@@ -331,6 +381,8 @@ interface PerceptionResultFrame {
 | Adapter | DELETE | `/api/scenes/:id` | implemented |
 | Adapter | POST | `/api/scenes/:id/devices` | implemented |
 | Adapter | PATCH | `/api/scenes/:id/devices/:deviceId` | implemented |
+| Adapter | POST | `/api/adapter/devices/check` | implemented |
+| Adapter | POST | `/api/adapter/scenes/:id/devices/:deviceId/check` | implemented |
 | Adapter | DELETE | `/api/scenes/:id/devices/:deviceId` | implemented |
 | Adapter | POST | `/api/devices/check` | implemented |
 | Sensor | GET | `/api/sensor/tasks` | implemented |

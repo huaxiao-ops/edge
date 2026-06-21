@@ -91,6 +91,12 @@ class SumoPackageService:
             "resultSummary": result_tables["summary"],
             "traciContract": build_traci_contract(root, scenario),
         }
+        data_sources = build_sumo_data_sources(root, manifest, scenario, result_tables)
+        draft_source = self._data_source_from_draft(scene_patch, len(data_sources) + 1)
+        if draft_source:
+            data_sources.append(draft_source)
+        data_sources += list(scene_patch.get("dataSources") or [])
+
         scene = {
             "name": str(scene_patch.get("name") or manifest["name"]),
             "roadnetId": roadnet_id,
@@ -103,8 +109,7 @@ class SumoPackageService:
             "description": str(scene_patch.get("description") or "场景文件自动接入"),
             "tags": ["scene-file", "traci"],
             "devices": build_sumo_devices(root, scenario) + list(scene_patch.get("devices") or []),
-            "dataSources": build_sumo_data_sources(root, manifest, scenario, result_tables)
-            + list(scene_patch.get("dataSources") or []),
+            "dataSources": data_sources,
             "spatialBindings": build_sumo_spatial_bindings(root, scenario, asset),
             "semanticObjects": {
                 "sumo": sumo_context,
@@ -134,6 +139,21 @@ class SumoPackageService:
             "sumo": sumo_context,
         }
         return {"scene": context["scene"], "context": context, "manifest": manifest}
+
+    def _data_source_from_draft(self, scene_patch: Dict[str, Any], index: int) -> Optional[Dict[str, Any]]:
+        draft = scene_patch.get("dataSourceDraft") if isinstance(scene_patch.get("dataSourceDraft"), dict) else {}
+        name = str(draft.get("name") or "").strip()
+        endpoint = str(draft.get("endpoint") or "").strip()
+        if not name and not endpoint:
+            return None
+        return {
+            "id": "sumo-extra-source-%s" % index,
+            "name": name or "场景数据源",
+            "sourceType": draft.get("sourceType") or "offline",
+            "endpoint": endpoint,
+            "status": "ready" if endpoint else "pending",
+            "config": {"mode": str(scene_patch.get("dataMode") or "离线场景数据")},
+        }
 
     def results_for_scene(self, scene_id: int) -> Dict[str, Any]:
         scene = self.store.get_scene(scene_id)

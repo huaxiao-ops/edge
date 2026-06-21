@@ -62,7 +62,7 @@ ALGORITHMS: List[Dict[str, Any]] = [
         "output": "相位时长方案",
         "metric": "延误降低率",
         "status": "defined",
-        "implementation": "not_connected",
+        "implementation": "result_provider",
     },
 ]
 
@@ -77,6 +77,24 @@ SCENES: List[Dict[str, Any]] = [
         "roadnetSourceType": "builtin",
         "roadnetFileName": None,
         "dataMode": "在线感知",
+        "dataSources": [
+            {
+                "id": "gaosubei-uav-stream",
+                "name": "无人机流",
+                "sourceType": "online",
+                "endpoint": "media/uav-flow/uav-camera.jpg",
+                "status": "ready",
+                "config": {"mediaGroup": "uav-flow", "frameFile": "uav-platform-frames.json"},
+            },
+            {
+                "id": "gaosubei-radar-fusion-stream",
+                "name": "雷达融合流",
+                "sourceType": "online",
+                "endpoint": "media/platform-flow/camera-feed.mp4",
+                "status": "ready",
+                "config": {"mediaGroup": "platform-flow", "frameFile": "platform-flow-frames.json"},
+            },
+        ],
         "devices": [
             {
                 "type": "RSU",
@@ -144,6 +162,24 @@ SCENES: List[Dict[str, Any]] = [
         "roadnetSourceType": "builtin",
         "roadnetFileName": None,
         "dataMode": "在线感知",
+        "dataSources": [
+            {
+                "id": "jiading-radar-fusion-stream",
+                "name": "雷达融合流",
+                "sourceType": "online",
+                "endpoint": "media/platform-flow/camera-feed.mp4",
+                "status": "ready",
+                "config": {"mediaGroup": "platform-flow", "frameFile": "platform-flow-frames.json"},
+            },
+            {
+                "id": "jiading-uav-stream",
+                "name": "无人机流",
+                "sourceType": "online",
+                "endpoint": "media/uav-flow/uav-camera.jpg",
+                "status": "ready",
+                "config": {"mediaGroup": "uav-flow", "frameFile": "uav-platform-frames.json"},
+            },
+        ],
         "devices": [
             {
                 "type": "信号优先主机",
@@ -211,6 +247,16 @@ SCENES: List[Dict[str, Any]] = [
         "roadnetSourceType": "builtin",
         "roadnetFileName": None,
         "dataMode": "在线感知",
+        "dataSources": [
+            {
+                "id": "roadside-camera-stream",
+                "name": "路侧摄像头流",
+                "sourceType": "online",
+                "endpoint": "media/roadside-flow/roadside-camera.jpg",
+                "status": "ready",
+                "config": {"mediaGroup": "roadside-flow", "frameFile": "roadside-video-frames.json"},
+            }
+        ],
         "devices": [
             {
                 "type": "路侧摄像头",

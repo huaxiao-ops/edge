@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { LiveSignalEvent, LiveSignalFrame } from '../../data/liveSignalData'
-import type { ControlEffectCandidate, ControlTaskFeature } from './controlEffectData'
+import type { ControlEffectCandidate, ControlTaskFeature, LiveSignalEvent, LiveSignalFrame } from '../../lib/controlApi'
 
 defineProps<{
   feature: ControlTaskFeature
@@ -19,11 +18,6 @@ defineEmits<{
   setFrame: [index: number]
 }>()
 
-function getCandidateToneLabel(tone: ControlEffectCandidate['tone']) {
-  if (tone === 'good') return '已反馈'
-  if (tone === 'warn') return '需复核'
-  return '观测'
-}
 </script>
 
 <template>
@@ -98,7 +92,7 @@ function getCandidateToneLabel(tone: ControlEffectCandidate['tone']) {
             <td>{{ candidate.feedback }}</td>
             <td>
               <span class="control-candidate-tone" :class="candidate.tone">
-                {{ getCandidateToneLabel(candidate.tone) }}
+                {{ candidate.toneLabel }}
               </span>
               <small>{{ candidate.result }}</small>
             </td>

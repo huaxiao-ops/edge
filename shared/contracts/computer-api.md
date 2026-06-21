@@ -1,19 +1,30 @@
 # Computer API v1
 
-`Computer` 负责算法库、算法能力、计算资源和推理入口。当前第一阶段保留算法 tab 和算法注册表，推理接口只作为接入边界；未接入的算法会明确返回 `501`，不会在接口层伪装成功。
+`Computer` 负责算法库、算法能力、计算资源、runner 注册表和后台计算任务。当前实现已支持算法注册/更新、runner 清单、job 落库、HTTP runner 适配、同步 `run` 兼容入口，以及更接近 worker/orchestrator 的 `tick` 分步推进入口。
 
 ## Endpoint Summary
 
 | 方法 | 路径 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/api/algorithms` | implemented | 获取算法列表 |
+| GET | `/api/algorithms` / `/api/computer/algorithms` | implemented | 获取算法列表 |
 | GET | `/api/perception/algorithms` | compatibility | 感知算法列表兼容路径 |
 | POST | `/api/algorithms/:key/infer` | implemented | 算法推理入口，占位接入 |
-| POST | `/api/algorithms` | planned | 注册算法 |
-| PATCH | `/api/algorithms/:key` | planned | 更新算法配置 |
+| POST | `/api/algorithms` / `/api/computer/algorithms` | implemented | 注册算法 |
+| PATCH | `/api/algorithms/:key` / `/api/computer/algorithms/:key` | implemented | 更新算法配置 |
 | DELETE | `/api/algorithms/:key` | planned | 下线算法 |
-| GET | `/api/computer/resources` | planned | 计算资源列表 |
-| POST | `/api/computer/jobs` | planned | 创建后台计算任务 |
+| GET | `/api/computer/resources` | implemented | 计算资源列表 |
+| GET | `/api/computer/worker` | implemented | 后端 worker 状态 |
+| GET | `/api/computer/page/view` | implemented | 获取算法页展示模型，支持 `query` 过滤 |
+| GET | `/api/runners` / `/api/computer/runners` | implemented | runner 清单 |
+| POST | `/api/computer/jobs` | implemented | 创建后台计算任务 |
+| GET | `/api/computer/jobs` | implemented | 查询后台计算任务 |
+| GET | `/api/computer/jobs/:jobId` | implemented | 查询任务详情 |
+| GET | `/api/computer/jobs/:jobId/result` | implemented | 查询任务结果 envelope |
+| POST | `/api/computer/jobs/:jobId/tick` | implemented | 单个任务分步推进 queued/running/succeeded/failed |
+| POST | `/api/computer/jobs/tick` | implemented | 批量推进 queued/running jobs |
+| POST | `/api/computer/jobs/:jobId/cancel` | implemented | 将未终态任务标记为 cancelled |
+| POST | `/api/computer/jobs/:jobId/timeout` | implemented | 将未终态任务标记为 timeout |
+| POST | `/api/computer/jobs/:jobId/run` | compatibility | 兼容同步推进到完成 |
 
 ## AlgorithmSpec
 
@@ -77,7 +88,13 @@ Response:
 }
 ```
 
-前端算法 tab 当前只需要展示算法库。若算法 `implementation=not_connected`，界面应显示“待接入”或“接口已预留”，不要提供会误导用户的成功运行状态。
+前端算法 tab 当前只需要通过平台 store 展示算法库、runner、worker 和 job 状态。若算法 `implementation=not_connected`，界面应显示“待接入”或“接口已预留”，不要提供会误导用户的成功运行状态。
+
+## Computer Page View
+
+`GET /api/computer/page/view?limit=&query=`
+
+后端聚合算法注册表、资源、runner、job 和 worker 状态，返回算法页展示模型，包括 stage badges/footer、状态摘要、metric chips、worker 文案、算法/资源/runner/job 展示行和过滤计数。前端算法页应优先渲染该 view，避免自行统计在线资源、活跃任务、worker label、搜索过滤和展示文案。
 
 ## Infer Algorithm
 
@@ -143,11 +160,11 @@ Response shape for connected algorithms:
 
 当前 v1 的 `Sensor` 任务结果由感知结果数据结构承载，`infer` 主要用于后续外部算法接入的固定边界。
 
-## Planned Algorithm Registration
+## Algorithm Registration
 
 `POST /api/algorithms`
 
-Planned request:
+Request:
 
 ```json
 {
@@ -169,7 +186,7 @@ Planned request:
 }
 ```
 
-Planned response:
+Response:
 
 ```json
 {
@@ -178,22 +195,20 @@ Planned response:
 }
 ```
 
-## Planned HTTP Algorithm Adapter
+## HTTP Algorithm Adapter
 
-当 `implementation=http_service` 时，平台调用：
+当 `implementation=http`、`http_adapter`、`external_http`，或 `implementation` 本身是 `http(s)://...` URL 时，平台调用：
 
-`POST {baseUrl}{endpoint}`
+`POST {params.endpoint}` 或 `POST {implementation}`
 
 Request body:
 
 ```json
 {
-  "task": {},
-  "scene": {},
-  "devices": [],
-  "algorithmKey": "custom-event-detect",
-  "cursor": 0,
-  "parameters": {}
+  "jobId": "job-1781438400000",
+  "runnerKey": "custom-event-detect",
+  "algorithm": {},
+  "params": {}
 }
 ```
 
@@ -202,24 +217,15 @@ Expected response:
 ```json
 {
   "ok": true,
-  "frame": {
-    "taskId": 4,
-    "frameId": "frame-0001",
-    "timestamp": 1781438400000,
-    "status": "running",
-    "media": {
-      "cameraUrl": "/perception/custom-camera.jpg",
-      "bevUrl": "/perception/custom-bev.jpg"
-    },
-    "layers": [],
-    "summary": {
-      "source": "交通事件感知",
-      "frame": "0001",
-      "objectCount": 0,
-      "eventCount": 1,
-      "message": "检测到事件"
-    }
-  }
+  "summary": "HTTP runner 执行完成。",
+  "artifacts": [],
+  "progress": { "current": 1, "total": 1 },
+  "command": {
+    "type": "green-extension",
+    "targetPhase": 3,
+    "requestedSeconds": 8
+  },
+  "policy": {}
 }
 ```
 
@@ -232,9 +238,9 @@ Failure response:
 }
 ```
 
-平台适配器应把外部响应统一转换成 `PerceptionResultFrame` 或 `ControlResultFrame`。
+平台会把外部响应保存到 job `result.response`，并把 `command` / `policy` 提升到结果顶层，供 Controller 生成 typed `ControlCommand`。
 
-## Planned Compute Resource
+## Compute Resource
 
 ```ts
 interface ComputeResource {
@@ -253,28 +259,121 @@ interface ComputeResource {
 }
 ```
 
-Planned endpoint:
-
 `GET /api/computer/resources`
 
-## Planned Job Object
+## Worker Runtime
+
+轻量内置 worker 默认关闭。启用后，Flask app 会启动后台线程定时调用 `tick_computer_jobs()`，把 `queued/running` jobs 往前推进。后续迁到独立 worker 或 Celery/Redis 时，应复用同一套 job 状态机和 trace 语义。
+
+配置：
+
+```bash
+CLAWTLC_COMPUTER_WORKER=1
+CLAWTLC_COMPUTER_WORKER_INTERVAL=1.0
+CLAWTLC_COMPUTER_WORKER_LIMIT=5
+```
+
+状态查询：
+
+`GET /api/computer/worker`
+
+Response:
+
+```json
+{
+  "ok": true,
+  "worker": {
+    "enabled": true,
+    "running": true,
+    "intervalSeconds": 1.0,
+    "batchLimit": 5,
+    "lastTick": {
+      "count": 1,
+      "advanced": []
+    },
+    "lastError": ""
+  }
+}
+```
+
+## Job Object
 
 ```ts
 interface ComputeJob {
   id: string
+  jobId: string
+  runnerKey: string
   algorithmKey: string
-  resourceId: string
-  status: 'queued' | 'running' | 'done' | 'failed'
-  input: Record<string, unknown>
-  output?: Record<string, unknown>
-  error?: string
-  createdAt: string
-  updatedAt: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timeout'
+  algorithm: AlgorithmSpec
+  params: Record<string, unknown>
+  result: Record<string, unknown>
+  trace: Array<{
+    time: number
+    actor: string
+    action: string
+    detail: string
+  }>
+  message: string
+  createdAt: number
+  updatedAt: number
+  stoppedAt?: number | null
 }
 ```
 
-Planned endpoint:
+### Create Job
 
 `POST /api/computer/jobs`
 
-用于耗时算法，不应直接占用 Flask Web 进程。
+Request:
+
+```json
+{
+  "algorithmKey": "radar-fusion-detect",
+  "params": {
+    "sceneId": 1,
+    "endpoint": "http://127.0.0.1:5999/infer"
+  }
+}
+```
+
+### Tick Job
+
+`POST /api/computer/jobs/:jobId/tick`
+
+`tick` 是 worker/orchestrator 友好的推进接口：
+
+1. `queued -> running`：runner 领取任务，写入 `claim-job` trace。
+2. `running -> succeeded/failed`：执行 runner，写入 `finish-job` 或 `fail-job` trace。
+3. `cancel/timeout`：外部 orchestrator 或人工运维可把未终态 job 标记为 `cancelled` / `timeout`。
+4. `succeeded/failed/cancelled/timeout`：幂等返回当前 job。
+
+批量推进：
+
+`POST /api/computer/jobs/tick`
+
+Request:
+
+```json
+{
+  "limit": 10
+}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "count": 2,
+  "advanced": []
+}
+```
+
+前端页面只应通过平台 store 创建 job 并读取 `/api/computer/jobs`、`/api/computer/worker` 展示状态；推进由后端 worker/orchestrator 执行。`POST /api/computer/jobs/:jobId/run` 仍保留为兼容入口，会在一次请求中推进到完成，后续真实 worker 接入时应优先复用 `tick` 状态机。
+
+## Runner ResultStore Contract
+
+- Sensor 不直接执行算法；`POST /api/sensor/tasks/:id/start` 创建 Computer job，Perception Runner 调 `PerceptionEngine`，并把结果索引写入 `ResultStore`。
+- Perception job 成功终态为 `succeeded`，其 `result.resultStore` 包含 `resultId`、`sceneId`、`taskId`、`jobId`、`status`、`artifactUrl`。
+- Controller job 成功后生成 typed `ControlCommand`，命令与 ACK 同步写入 `ResultStore(kind=control)`，供 Controller view 和审计查询复用。

@@ -4,8 +4,8 @@ import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
 import StageCanvas from '../../stage/StageCanvas.vue'
 import { useMonitorStore } from '../../stores/monitor'
-import type { DeviceCapability, SceneDevice } from '../../data/monitorData'
-import { checkDeviceConnection } from '../../lib/deviceApi'
+import type { DeviceCapability, SceneDataSource, SceneDevice, SceneSpatialBinding } from '../../data/monitorData'
+import type { SpatialBindingCandidate } from '../../lib/adapterApi'
 
 const store = useMonitorStore()
 const {
@@ -14,6 +14,8 @@ const {
   activeScene,
   activeSceneContext,
   activeSceneRuntimeContext,
+  adapterScenePageView,
+  activeSpatialBindingCandidates,
   filteredControlTasks,
   filteredScenes,
   filteredSenseTasks,
@@ -24,8 +26,32 @@ const editingDeviceIndex = ref<number | null>(null)
 const deviceEditorOpen = ref(false)
 const deviceDraft = ref<SceneDevice>(createDeviceDraft())
 const checkingDeviceIndex = ref<number | null>(null)
+const editingDataSourceId = ref<string | null>(null)
+const dataSourceEditorOpen = ref(false)
+const dataSourceDraft = ref<SceneDataSource>(createDataSourceDraft())
+const editingSpatialBindingId = ref<string | null>(null)
+const spatialBindingEditorOpen = ref(false)
+const spatialBindingDraft = ref<SceneSpatialBinding>(createSpatialBindingDraft())
+const useBackendScenePageView = computed(() => store.workspaceMode === 'remote')
+const sceneStageView = computed(() => adapterScenePageView.value.stage)
+const sceneCards = computed(() =>
+  useBackendScenePageView.value
+    ? adapterScenePageView.value.scenes
+    : filteredScenes.value.map((scene, index) => ({
+        id: scene.id,
+        index: index + 1,
+        name: scene.name,
+        detail: scene.roadnetSourceType === 'imported' ? scene.roadnetFileName ?? '导入路网' : scene.dataMode,
+      })),
+)
+const hasSceneCards = computed(() => sceneCards.value.length > 0)
+const sceneEmptyText = computed(() =>
+  useBackendScenePageView.value ? adapterScenePageView.value.emptyText || '暂无场景' : '无匹配场景',
+)
+const activeSceneView = computed(() => (useBackendScenePageView.value ? adapterScenePageView.value.activeScene : null))
 
 const roadnetDetails = computed(() => {
+  if (activeSceneView.value?.roadnetDetails) return activeSceneView.value.roadnetDetails
   if (!activeScene.value) return []
   const stats = activeRoadnet.value?.stats
   return [
@@ -41,6 +67,7 @@ const roadnetDetails = computed(() => {
 })
 
 const deviceRows = computed(() =>
+  activeSceneView.value?.deviceRows ??
   activeSceneRuntimeContext.value.devices.map((device, index) => ({
     ...device,
     index: index + 1,
@@ -51,10 +78,46 @@ const deviceRows = computed(() =>
   })),
 )
 
-const dataSourceRows = computed(() => activeSceneContext.value?.dataSources ?? activeScene.value?.dataSources ?? [])
-const spatialBindingRows = computed(() => activeSceneContext.value?.spatialBindings ?? activeScene.value?.spatialBindings ?? [])
+const dataSourceRows = computed(() => activeSceneView.value?.dataSources ?? activeSceneContext.value?.dataSources ?? activeScene.value?.dataSources ?? [])
+const spatialBindingRows = computed(() => activeSceneView.value?.spatialBindings ?? activeSceneContext.value?.spatialBindings ?? activeScene.value?.spatialBindings ?? [])
+const targetCandidates = computed(() => activeSpatialBindingCandidates.value?.targets ?? [])
+const roadnetElementCandidates = computed(() => activeSpatialBindingCandidates.value?.roadnetElements ?? [])
+const selectedTargetCandidate = computed(() =>
+  findCandidate(targetCandidates.value, spatialBindingDraft.value.targetType, spatialBindingDraft.value.targetId),
+)
+const selectedRoadnetElementCandidate = computed(() =>
+  findCandidate(
+    roadnetElementCandidates.value,
+    spatialBindingDraft.value.roadnetElementType,
+    spatialBindingDraft.value.roadnetElementId,
+  ),
+)
+const targetCandidateKey = computed({
+  get: () => makeCandidateKey(spatialBindingDraft.value.targetType, spatialBindingDraft.value.targetId),
+  set: (value: string) => {
+    const candidate = findCandidateByKey(targetCandidates.value, value)
+    if (!candidate) return
+    spatialBindingDraft.value = {
+      ...spatialBindingDraft.value,
+      ...candidate.bindingDraft,
+      label: spatialBindingDraft.value.label || candidate.bindingDraft?.label || candidate.label,
+    }
+  },
+})
+const roadnetElementCandidateKey = computed({
+  get: () => makeCandidateKey(spatialBindingDraft.value.roadnetElementType, spatialBindingDraft.value.roadnetElementId),
+  set: (value: string) => {
+    const candidate = findCandidateByKey(roadnetElementCandidates.value, value)
+    if (!candidate) return
+    spatialBindingDraft.value = {
+      ...spatialBindingDraft.value,
+      ...candidate.bindingDraft,
+    }
+  },
+})
 const visibleDataSourceRows = computed(() => dataSourceRows.value.filter((source) => !source.config?.hidden))
 const readinessItems = computed(() => {
+  if (activeSceneView.value?.readinessItems) return activeSceneView.value.readinessItems
   const readiness = activeAdapterReadiness.value
   if (!readiness) return []
   return [
@@ -79,6 +142,8 @@ watch(
   () => activeScene.value?.id,
   () => {
     cancelDeviceEdit()
+    cancelDataSourceEdit()
+    cancelSpatialBindingEdit()
   },
 )
 
@@ -115,6 +180,151 @@ function cancelDeviceEdit() {
   editingDeviceIndex.value = null
   deviceEditorOpen.value = false
   deviceDraft.value = createDeviceDraft()
+}
+
+function createDataSourceDraft(source?: Partial<SceneDataSource>): SceneDataSource {
+  return {
+    id: source?.id ?? '',
+    sceneId: source?.sceneId ?? activeScene.value?.id ?? 0,
+    name: source?.name ?? '',
+    sourceType: source?.sourceType ?? 'online',
+    endpoint: source?.endpoint ?? '',
+    status: source?.status ?? '',
+    config: source?.config ?? {},
+  }
+}
+
+function openAddDataSource() {
+  editingDataSourceId.value = null
+  dataSourceDraft.value = createDataSourceDraft()
+  dataSourceEditorOpen.value = true
+}
+
+function openEditDataSource(source: SceneDataSource) {
+  editingDataSourceId.value = source.id ?? null
+  dataSourceDraft.value = createDataSourceDraft(source)
+  dataSourceEditorOpen.value = true
+}
+
+function cancelDataSourceEdit() {
+  editingDataSourceId.value = null
+  dataSourceEditorOpen.value = false
+  dataSourceDraft.value = createDataSourceDraft()
+}
+
+async function saveDataSourceEdit() {
+  if (!activeScene.value || !dataSourceDraft.value.name.trim()) return
+  const source = createDataSourceDraft({
+    ...dataSourceDraft.value,
+    name: dataSourceDraft.value.name.trim(),
+  })
+  const sourceId = editingDataSourceId.value
+  const ok = sourceId
+    ? await store.updateSceneDataSource(activeScene.value.id, sourceId, source)
+    : await store.addSceneDataSource(activeScene.value.id, source)
+  if (ok) {
+    store.showNotice(sourceId ? '数据源已保存' : '数据源已添加')
+    cancelDataSourceEdit()
+  }
+}
+
+async function deleteDataSource(source: SceneDataSource) {
+  if (!activeScene.value || !source.id) return
+  if (!window.confirm(`删除数据源「${source.name}」？`)) return
+  const ok = await store.removeSceneDataSource(activeScene.value.id, source.id)
+  if (ok) {
+    store.showNotice('数据源已删除')
+    cancelDataSourceEdit()
+  }
+}
+
+function createSpatialBindingDraft(binding?: Partial<SceneSpatialBinding>): SceneSpatialBinding {
+  return {
+    id: binding?.id ?? '',
+    sceneId: binding?.sceneId ?? activeScene.value?.id ?? 0,
+    targetType: binding?.targetType ?? 'device',
+    targetId: binding?.targetId ?? '',
+    roadnetElementType: binding?.roadnetElementType ?? 'coordinate',
+    roadnetElementId: binding?.roadnetElementId ?? '',
+    label: binding?.label ?? '',
+    position: binding?.position ?? {},
+    coverageArea: binding?.coverageArea ?? {},
+    transform: binding?.transform ?? {},
+  }
+}
+
+function makeCandidateKey(type?: string, id?: string) {
+  return `${type ?? ''}::${id ?? ''}`
+}
+
+function findCandidate(candidates: SpatialBindingCandidate[], type?: string, id?: string) {
+  const key = makeCandidateKey(type, id)
+  return candidates.find((candidate) => makeCandidateKey(candidate.type, candidate.id) === key) ?? null
+}
+
+function findCandidateByKey(candidates: SpatialBindingCandidate[], key: string) {
+  return candidates.find((candidate) => makeCandidateKey(candidate.type, candidate.id) === key) ?? null
+}
+
+function formatCandidateOption(candidate: SpatialBindingCandidate) {
+  return [candidate.label || candidate.id, candidate.type, candidate.detail].filter(Boolean).join(' · ')
+}
+
+function applyDefaultSpatialBindingCandidates() {
+  const target = targetCandidates.value[0]
+  const roadnetElement = roadnetElementCandidates.value[0]
+  spatialBindingDraft.value = {
+    ...spatialBindingDraft.value,
+    ...(target?.bindingDraft ?? {}),
+    ...(roadnetElement?.bindingDraft ?? {}),
+    label: spatialBindingDraft.value.label || target?.bindingDraft?.label || target?.label || '',
+  }
+}
+
+function openAddSpatialBinding() {
+  editingSpatialBindingId.value = null
+  spatialBindingDraft.value = createSpatialBindingDraft()
+  applyDefaultSpatialBindingCandidates()
+  spatialBindingEditorOpen.value = true
+}
+
+function openEditSpatialBinding(binding: SceneSpatialBinding) {
+  editingSpatialBindingId.value = binding.id ?? null
+  spatialBindingDraft.value = createSpatialBindingDraft(binding)
+  spatialBindingEditorOpen.value = true
+}
+
+function cancelSpatialBindingEdit() {
+  editingSpatialBindingId.value = null
+  spatialBindingEditorOpen.value = false
+  spatialBindingDraft.value = createSpatialBindingDraft()
+}
+
+async function saveSpatialBindingEdit() {
+  if (!activeScene.value || !spatialBindingDraft.value.targetId.trim()) return
+  const binding = createSpatialBindingDraft({
+    ...spatialBindingDraft.value,
+    targetId: spatialBindingDraft.value.targetId.trim(),
+    label: spatialBindingDraft.value.label?.trim() || spatialBindingDraft.value.targetId.trim(),
+  })
+  const bindingId = editingSpatialBindingId.value
+  const ok = bindingId
+    ? await store.updateSceneSpatialBinding(activeScene.value.id, bindingId, binding)
+    : await store.addSceneSpatialBinding(activeScene.value.id, binding)
+  if (ok) {
+    store.showNotice(bindingId ? '空间绑定已保存' : '空间绑定已添加')
+    cancelSpatialBindingEdit()
+  }
+}
+
+async function deleteSpatialBinding(binding: SceneSpatialBinding) {
+  if (!activeScene.value || !binding.id) return
+  if (!window.confirm(`删除空间绑定「${binding.label || binding.targetId}」？`)) return
+  const ok = await store.removeSceneSpatialBinding(activeScene.value.id, binding.id)
+  if (ok) {
+    store.showNotice('空间绑定已删除')
+    cancelSpatialBindingEdit()
+  }
 }
 
 async function saveDeviceEdit() {
@@ -158,19 +368,9 @@ async function checkDevice(index: number) {
 
   checkingDeviceIndex.value = index
   try {
-    const result = await checkDeviceConnection(endpoint, device.proto)
-    const ok = await store.updateSceneDevice(activeScene.value.id, index, {
-      ...device,
-      status: result.status,
-    })
-    if (ok) {
-      store.showNotice(result.message, result.ok ? 'success' : 'error')
-    }
+    const result = await store.checkSceneDevice(activeScene.value.id, index)
+    if (result) store.showNotice(result.check.message, result.check.ok ? 'success' : 'error')
   } catch (error) {
-    await store.updateSceneDevice(activeScene.value.id, index, {
-      ...device,
-      status: '异常',
-    })
     store.showNotice(error instanceof Error ? error.message : '设备检查失败', 'error')
   } finally {
     checkingDeviceIndex.value = null
@@ -240,19 +440,18 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
       <div class="monitor-stage">
         <StageCanvas mode="scene" />
         <div class="stage-caption stage-caption-scene">
-          <strong>{{ activeScene?.name ?? '场景路网' }}</strong>
-          <span>
-            {{
-              activeScene
-                ? `${activeScene.roadnetSourceType === 'imported' ? '导入路网' : '已有路网'} · ${activeScene.roadnetFmt} · ${activeScene.dataMode}`
-                : '选择场景后查看路网与设备挂接'
-            }}
-          </span>
+          <strong>{{ useBackendScenePageView ? sceneStageView.title : activeScene?.name ?? '场景路网' }}</strong>
+          <span>{{ useBackendScenePageView ? sceneStageView.subtitle : activeScene ? `${activeScene.roadnetSourceType === 'imported' ? '导入路网' : '已有路网'} · ${activeScene.roadnetFmt} · ${activeScene.dataMode}` : '选择场景后查看路网与设备挂接' }}</span>
         </div>
         <div class="stage-footer">
-          <span>场景 {{ filteredScenes.length }}</span>
-          <span>设备 {{ activeScene?.devices.length ?? 0 }}</span>
-          <span>任务 {{ filteredSenseTasks.length + filteredControlTasks.length }}</span>
+          <template v-if="useBackendScenePageView">
+            <span v-for="item in sceneStageView.footerItems" :key="item">{{ item }}</span>
+          </template>
+          <template v-else>
+            <span>场景 {{ filteredScenes.length }}</span>
+            <span>设备 {{ activeScene?.devices.length ?? 0 }}</span>
+            <span>任务 {{ filteredSenseTasks.length + filteredControlTasks.length }}</span>
+          </template>
         </div>
       </div>
     </template>
@@ -263,29 +462,29 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
           <span>场景列表</span>
           <button class="scene-panel-add" type="button" @click="store.openModal('scene')">新增场景</button>
         </div>
-        <div v-if="filteredScenes.length" class="scene-panel-list">
-          <article v-for="(scene, index) in filteredScenes" :key="scene.id" class="scene-panel-item">
+        <div v-if="hasSceneCards" class="scene-panel-list">
+          <article v-for="scene in sceneCards" :key="scene.id" class="scene-panel-item">
             <button
               class="scene-panel-main"
               type="button"
               :class="{ active: activeScene?.id === scene.id }"
               @click="store.setActiveScene(scene.id)"
             >
-              <span>场景{{ index + 1 }}</span>
+              <span>场景{{ scene.index }}</span>
               <strong>{{ scene.name }}</strong>
             </button>
             <button class="scene-panel-delete" type="button" @click="deleteScene(scene.id, scene.name)">删除</button>
-            <small>{{ scene.roadnetSourceType === 'imported' ? scene.roadnetFileName ?? '导入路网' : scene.dataMode }}</small>
+            <small>{{ scene.detail }}</small>
           </article>
         </div>
-        <div v-else class="scene-panel-empty">无匹配场景</div>
+        <div v-else class="scene-panel-empty">{{ sceneEmptyText }}</div>
       </div>
     </template>
 
     <template #right>
       <div class="section-card scene-compact-card">
-        <strong>{{ activeScene?.name ?? '场景详情' }}</strong>
-        <span>{{ activeScene?.roadnetFmt ?? '-' }} · {{ activeScene?.dataMode ?? '-' }} · {{ deviceRows.length }} 台设备</span>
+        <strong>{{ activeSceneView?.title ?? activeScene?.name ?? '场景详情' }}</strong>
+        <span>{{ activeSceneView?.summary ?? `${activeScene?.roadnetFmt ?? '-'} · ${activeScene?.dataMode ?? '-'} · ${deviceRows.length} 台设备` }}</span>
       </div>
 
       <div class="section-card scene-device-main-card">
@@ -352,7 +551,7 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
           </span>
         </div>
         <div v-else-if="!activeContextError" class="adapter-issue-list ok">
-          <span>场景接入上下文已就绪</span>
+          <span>{{ activeSceneView?.readyMessage || '场景接入上下文已就绪' }}</span>
         </div>
         <div v-if="activeContextError" class="adapter-issue-list fail">
           <span>{{ activeContextError }}</span>
@@ -362,31 +561,137 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
       <div class="section-card scene-device-main-card">
         <div class="section-title scene-section-title-row">
           <span>场景数据源</span>
-          <small>{{ visibleDataSourceRows.length }} 项</small>
+          <button class="scene-subtle-btn" type="button" @click="openAddDataSource">添加数据源</button>
         </div>
         <div v-if="visibleDataSourceRows.length" class="adapter-asset-list">
           <article v-for="source in visibleDataSourceRows" :key="source.id ?? source.name" class="adapter-asset-card">
             <strong>{{ source.name }}</strong>
             <span>{{ source.sourceType === 'online' ? '在线数据' : '离线数据' }} · {{ source.status ?? 'ready' }}</span>
             <small>{{ source.endpoint || '未配置地址' }}</small>
+            <div class="scene-device-card-actions">
+              <button class="table-link-btn" type="button" @click="openEditDataSource(source)">编辑</button>
+              <button class="table-link-btn danger" type="button" @click="deleteDataSource(source)">删除</button>
+            </div>
           </article>
         </div>
         <div v-else class="scene-panel-empty">暂无数据源</div>
+        <div v-if="dataSourceEditorOpen" class="scene-device-editor">
+          <strong>{{ editingDataSourceId ? '编辑数据源' : '添加数据源' }}</strong>
+          <label class="scene-device-editor-row">
+            <span>名称</span>
+            <input v-model="dataSourceDraft.name" type="text" placeholder="数据源名称" />
+          </label>
+          <label class="scene-device-editor-row">
+            <span>类型</span>
+            <select v-model="dataSourceDraft.sourceType">
+              <option value="online">在线数据</option>
+              <option value="offline">离线数据</option>
+            </select>
+          </label>
+          <label class="scene-device-editor-row">
+            <span>地址</span>
+            <input v-model="dataSourceDraft.endpoint" type="text" placeholder="流地址 / 文件路径 / Topic" />
+          </label>
+          <div class="scene-device-editor-row">
+            <span>状态</span>
+            <strong>{{ dataSourceDraft.status || '由后端判定' }}</strong>
+          </div>
+          <div class="scene-device-editor-actions">
+            <button class="scene-mini-btn ghost" type="button" @click="cancelDataSourceEdit">取消</button>
+            <button
+              class="scene-mini-btn success"
+              type="button"
+              :disabled="!dataSourceDraft.name.trim() || store.workspaceSaving"
+              @click="saveDataSourceEdit"
+            >
+              {{ store.workspaceSaving ? '保存中' : '保存数据源' }}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="section-card scene-device-main-card">
         <div class="section-title scene-section-title-row">
           <span>空间绑定</span>
-          <small>{{ spatialBindingRows.length }} 项</small>
+          <button class="scene-subtle-btn" type="button" @click="openAddSpatialBinding">添加绑定</button>
         </div>
         <div v-if="spatialBindingRows.length" class="adapter-asset-list">
           <article v-for="binding in spatialBindingRows" :key="binding.id ?? binding.targetId" class="adapter-asset-card">
             <strong>{{ binding.label || binding.targetId }}</strong>
             <span>{{ binding.targetType }} -> {{ binding.roadnetElementType }}</span>
             <small>{{ binding.roadnetElementId || '坐标绑定' }}</small>
+            <div class="scene-device-card-actions">
+              <button class="table-link-btn" type="button" @click="openEditSpatialBinding(binding)">编辑</button>
+              <button class="table-link-btn danger" type="button" @click="deleteSpatialBinding(binding)">删除</button>
+            </div>
           </article>
         </div>
         <div v-else class="scene-panel-empty">暂无空间绑定</div>
+        <div v-if="spatialBindingEditorOpen" class="scene-device-editor">
+          <strong>{{ editingSpatialBindingId ? '编辑空间绑定' : '添加空间绑定' }}</strong>
+          <label class="scene-device-editor-row">
+            <span>目标类型</span>
+            <select v-model="spatialBindingDraft.targetType">
+              <option value="device">设备</option>
+              <option value="dataSource">数据源</option>
+              <option value="signal">信号机</option>
+              <option value="busStop">公交站</option>
+              <option value="busSegment">公交区段</option>
+              <option value="detector">检测器</option>
+              <option value="custom">自定义</option>
+            </select>
+          </label>
+          <label class="scene-device-editor-row">
+            <span>目标 ID</span>
+            <select v-if="targetCandidates.length" v-model="targetCandidateKey">
+              <option v-for="candidate in targetCandidates" :key="makeCandidateKey(candidate.type, candidate.id)" :value="makeCandidateKey(candidate.type, candidate.id)">
+                {{ formatCandidateOption(candidate) }}
+              </option>
+            </select>
+            <input v-else v-model="spatialBindingDraft.targetId" type="text" placeholder="设备 / 数据源 / 对象 ID" />
+            <small v-if="selectedTargetCandidate">{{ selectedTargetCandidate.source }}</small>
+          </label>
+          <label class="scene-device-editor-row">
+            <span>路网元素</span>
+            <select v-model="spatialBindingDraft.roadnetElementType">
+              <option value="lane">lane</option>
+              <option value="junction">junction</option>
+              <option value="edge">edge</option>
+              <option value="stop">stop</option>
+              <option value="area">area</option>
+              <option value="coordinate">coordinate</option>
+            </select>
+          </label>
+          <label class="scene-device-editor-row">
+            <span>元素 ID</span>
+            <select v-if="roadnetElementCandidates.length" v-model="roadnetElementCandidateKey">
+              <option
+                v-for="candidate in roadnetElementCandidates"
+                :key="makeCandidateKey(candidate.type, candidate.id)"
+                :value="makeCandidateKey(candidate.type, candidate.id)"
+              >
+                {{ formatCandidateOption(candidate) }}
+              </option>
+            </select>
+            <input v-else v-model="spatialBindingDraft.roadnetElementId" type="text" placeholder="lane / junction / 坐标标签" />
+            <small v-if="selectedRoadnetElementCandidate">{{ selectedRoadnetElementCandidate.source }}</small>
+          </label>
+          <label class="scene-device-editor-row">
+            <span>标签</span>
+            <input v-model="spatialBindingDraft.label" type="text" placeholder="显示名称" />
+          </label>
+          <div class="scene-device-editor-actions">
+            <button class="scene-mini-btn ghost" type="button" @click="cancelSpatialBindingEdit">取消</button>
+            <button
+              class="scene-mini-btn success"
+              type="button"
+              :disabled="!spatialBindingDraft.targetId.trim() || store.workspaceSaving"
+              @click="saveSpatialBindingEdit"
+            >
+              {{ store.workspaceSaving ? '保存中' : '保存绑定' }}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="section-card scene-device-main-card">

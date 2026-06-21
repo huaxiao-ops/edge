@@ -29,11 +29,11 @@
 
 ### API Flow
 
-1. 前端读取路网文件并转换为 `RoadnetAsset`。
-2. 调用 `POST /api/scenes`，使用 `multipart/form-data` 上传 `scene`、`asset`、`roadnetFile`。
-3. 调用 `POST /api/scenes/:id/devices` 添加设备。
-4. 调用 `POST /api/devices/check` 检查设备连接。
-5. 调用 `PATCH /api/scenes/:id/devices/:deviceId` 写回设备状态。
+1. 前端收集场景元数据和原始路网文件。
+2. 调用 `POST /api/scenes`，使用 `multipart/form-data` 上传 `scene`、`roadnetFile`。
+3. Adapter 后端保存原始文件，生成并持久化 `RoadnetAsset`。
+4. 调用 `POST /api/scenes/:id/devices` 添加设备。
+5. 调用 `POST /api/adapter/scenes/:id/devices/:deviceId/check`，由 Adapter 检查设备连接并写回设备状态。
 
 ### UI Expectation
 
@@ -178,7 +178,7 @@
 - `frontend/src/lib/workspaceApi.ts`: 工作区、场景、任务兼容接口。
 - `frontend/src/lib/deviceApi.ts`: 设备连接检查。
 - `frontend/src/lib/perceptionApi.ts`: 感知算法、运行、停止、结果轮询。
-- `frontend/src/lib/roadnetImport.ts`: 前端路网转换。
+- `frontend/src/lib/localRoadnetImport.ts`: local/offline 模式兜底路网解析；远程导入以 Adapter 后端转换为准。
 - `frontend/src/lib/sceneRuntime.ts`: 场景运行态、设备能力、任务可运行判断。
 
 新增功能优先补 API client，再让页面调用 client，不要在组件里直接拼散落的 `fetch`。

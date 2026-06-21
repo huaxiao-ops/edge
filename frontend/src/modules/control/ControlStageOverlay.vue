@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TaskRecord } from '../../data/monitorData'
-import type { ControlTaskFeature, ControlStagePoint } from './controlEffectData'
+import type { ControlStagePoint, ControlTaskFeature } from '../../lib/controlApi'
 
 defineProps<{
   task: TaskRecord | null

@@ -1,14 +1,41 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { algoEntries, senseDeviceCategories, type SupportedRoadnetFormat } from '../../data/monitorData'
-import { checkDeviceConnection } from '../../lib/deviceApi'
-import { getDeviceRuntimeId, inferDeviceCapabilities } from '../../lib/sceneRuntime'
+import type { AlgoEntry, SceneDataSource, SupportedRoadnetFormat } from '../../data/monitorData'
 import { useMonitorStore } from '../../stores/monitor'
 
 const store = useMonitorStore()
-const { activeModal, controlDraft, deviceDraft, modalError, sceneDraft, senseDraft, tempDevices } =
-  storeToRefs(store)
+const {
+  activeModal,
+  adapterSceneDraftView,
+  activeSceneContext,
+  controlDraft,
+  deviceDraft,
+  modalError,
+  sceneDraft,
+  senseDraft,
+  tempDevices,
+  senseDraftView,
+  senseDraftRuntime,
+  senseDraftBinding,
+  senseDraftRuntimeError,
+  senseDraftTaskTypeOptions,
+  senseDraftAlgorithmOptions,
+  senseDraftDataSourceOptions,
+  senseParameterSchema,
+  selectedSenseDraftAlgo,
+  senseParameterPresets,
+  selectedSenseParameterPreset,
+  controlDraftTaskTypeOptions,
+  controlDraftAlgorithmOptions,
+  controlDraftTargetOptions,
+  controlDraftParameterPresets,
+  controlDraftBinding,
+  controlDraftView,
+  controlDraftRuntimeError,
+  sceneDraftValidation,
+  sceneDraftValidationError,
+} = storeToRefs(store)
 const roadnetFileInputRef = ref<HTMLInputElement | null>(null)
 const sumoPackageInputRef = ref<HTMLInputElement | null>(null)
 const selectedTempDeviceIndex = ref(0)
@@ -38,11 +65,37 @@ const titleMap = {
   control: '新增控制任务',
 } as const
 
-const senseAlgoOptions = computed(() => algoEntries.filter((entry) => entry.domain === 'sense'))
-const controlAlgoOptions = computed(() => algoEntries.filter((entry) => entry.domain === 'control'))
+const senseTaskTypeOptions = computed(() =>
+  senseDraftView.value?.options.taskTypes.length
+    ? senseDraftView.value.options.taskTypes
+    : senseDraftTaskTypeOptions.value.length
+      ? senseDraftTaskTypeOptions.value
+      : store.senseTaskTypeOptions,
+)
+const controlTaskTypeOptions = computed(() =>
+  controlDraftView.value?.options.taskTypes.length
+    ? controlDraftView.value.options.taskTypes
+    : controlDraftTaskTypeOptions.value.length
+      ? controlDraftTaskTypeOptions.value
+      : store.controlTaskTypeOptions,
+)
+const senseAlgoOptions = computed<AlgoEntry[]>(() =>
+  senseDraftView.value?.options.algorithms.length
+    ? senseDraftView.value.options.algorithms
+    : senseDraftAlgorithmOptions.value.length
+      ? senseDraftAlgorithmOptions.value
+      : store.algoEntries.filter((entry) => entry.domain === 'sense'),
+)
+const controlAlgoOptions = computed<AlgoEntry[]>(() =>
+  controlDraftView.value?.options.algorithms.length
+    ? controlDraftView.value.options.algorithms
+    : controlDraftAlgorithmOptions.value.length
+      ? controlDraftAlgorithmOptions.value
+      : store.algoEntries.filter((entry) => entry.domain === 'control'),
+)
 
 const selectedSenseAlgo = computed(
-  () => senseAlgoOptions.value.find((entry) => entry.key === senseDraft.value.algoKey) ?? null,
+  () => senseAlgoOptions.value.find((entry) => entry.key === senseDraft.value.algoKey) ?? selectedSenseDraftAlgo.value,
 )
 
 const selectedControlAlgo = computed(
@@ -50,87 +103,189 @@ const selectedControlAlgo = computed(
 )
 
 const sceneDeviceSummary = computed(() => {
+  if (adapterSceneDraftView.value?.summary.device) return adapterSceneDraftView.value.summary.device
   if (tempDevices.value.length) return `已加入 ${tempDevices.value.length} 个设备`
   return deviceDraft.value.name.trim() ? `待加入：${deviceDraft.value.name.trim()}` : '未加入设备'
 })
 
-const senseAlgoSummary = computed(() => selectedSenseAlgo.value?.name ?? '未选择算法')
+const senseAlgoSummary = computed(() => senseDraftView.value?.summary.algorithm ?? selectedSenseAlgo.value?.name ?? '未选择算法')
 const senseDataSummary = computed(() => {
+  if (senseDraftView.value?.summary.data) return senseDraftView.value.summary.data
   const sceneName =
     senseDraft.value.sceneId === null
       ? store.activeScene?.name ?? '当前场景'
-      : store.filteredScenes.find((scene) => scene.id === senseDraft.value.sceneId)?.name ?? '未绑定场景'
+      : store.taskDraftSceneOptions.find((scene) => scene.id === senseDraft.value.sceneId)?.name ?? '未绑定场景'
   return `${senseDraft.value.dataSource || '未选择数据'} · ${sceneName}`
 })
 const selectedSenseScene = computed(() => {
   if (senseDraft.value.sceneBinding === 'select' && typeof senseDraft.value.sceneId === 'number') {
-    return store.filteredScenes.find((scene) => scene.id === senseDraft.value.sceneId) ?? null
+    return store.scenes.find((scene) => scene.id === senseDraft.value.sceneId) ?? null
   }
 
   return store.activeScene
 })
-const senseDeviceGroups = computed(() => {
+const selectedSenseSceneDataSources = computed<SceneDataSource[]>(() => {
   const scene = selectedSenseScene.value
-  const devices = scene?.devices ?? []
-
-  return senseDeviceCategories.map((category) => {
-    const rows = devices
-      .map((device, index) => ({
-        ...device,
-        id: getDeviceRuntimeId(device, index),
-        capabilities: inferDeviceCapabilities(device),
-        status: device.status ?? '待连接',
-      }))
-      .filter((device) =>
-        category.capabilities.some((capability) => device.capabilities.includes(capability)),
-      )
-
-    return {
-      ...category,
-      devices: rows,
-    }
-  })
+  if (!scene) return []
+  if (activeSceneContext.value?.scene.id === scene.id) {
+    return activeSceneContext.value.dataSources ?? []
+  }
+  return scene.dataSources ?? []
 })
-const selectedSenseDeviceSummary = computed(() => {
-  const selectedIds = new Set(senseDraft.value.deviceIds)
-  const counts = senseDeviceGroups.value.map((group) => {
-    const count = group.devices.filter((device) => selectedIds.has(device.id)).length
-    return `${group.label} ${count}`
-  })
-  const total = senseDraft.value.deviceIds.length
-
-  return total ? `${counts.join(' / ')} · 共 ${total} 台` : '未选择设备'
+const senseDataSourceOptions = computed(() => {
+  if (senseDraftView.value?.options.dataSources.length) return senseDraftView.value.options.dataSources
+  if (senseDraftDataSourceOptions.value.length) return senseDraftDataSourceOptions.value
+  const backendSources = selectedSenseSceneDataSources.value
+    .filter((source) => !source.config?.hidden)
+    .map((source) => ({
+      value: source.id || source.name,
+      label: source.name || source.id || '场景数据源',
+      detail: source.endpoint || source.sourceType,
+    }))
+  if (backendSources.length) return backendSources
+  return store.senseTaskDataSourceOptions.map((item) => ({
+    value: item.label,
+    label: item.label,
+    detail: '本地默认',
+  }))
 })
-const controlAlgoSummary = computed(() => selectedControlAlgo.value?.name ?? '未选择算法')
+const senseDeviceGroups = computed(() => {
+  if (senseDraftView.value?.options.deviceGroups.length) return senseDraftView.value.options.deviceGroups
+  const scene = selectedSenseScene.value
+  const runtime = senseDraftRuntime.value ?? (scene ? store.sensorSceneRuntimes[scene.id] : null)
+  return runtime?.deviceGroups ?? []
+})
+const selectedSenseDeviceSummary = computed(
+  () =>
+    senseDraftView.value?.summary.device ??
+    senseDraftBinding.value?.bindingLabel ??
+    senseDraftRuntime.value?.selectedDeviceSummary ??
+    '未选择设备',
+)
+const senseDataSourceCheck = computed(() => senseDraftBinding.value?.dataSourceCheck ?? null)
+const senseDataSourceCheckSummary = computed(() => {
+  const check = senseDataSourceCheck.value
+  if (!check) return '等待后端校验'
+  if (check.issue) return check.issue
+  return senseDraftView.value?.summary.dataSourceCheck ?? `${check.sourceName || senseDraft.value.dataSource} · ${check.detail || '已登记'}`
+})
+const senseDraftCheckSummary = computed(() => {
+  if (store.workspaceMode !== 'remote') return selectedSenseDeviceSummary.value
+  if (senseDraftRuntimeError.value) return senseDraftRuntimeError.value
+  if (!senseDraftBinding.value) return '等待后端校验'
+  return senseDraftView.value?.summary.check ?? senseDraftBinding.value.checkSummary ?? (senseDraftBinding.value.runnable ? '感知输入可运行' : '感知输入不可运行')
+})
+const controlAlgoSummary = computed(() => controlDraftView.value?.summary.algorithm ?? selectedControlAlgo.value?.name ?? '未选择算法')
+const controlParameterPresets = computed(() =>
+  controlDraftView.value?.options.parameterPresets.length
+    ? controlDraftView.value.options.parameterPresets
+    : controlDraftParameterPresets.value.length
+      ? controlDraftParameterPresets.value
+      : store.senseTaskParamPresetOptions.map((item) => ({
+          key: item.value,
+          label: item.label,
+          description: '本地默认模板',
+          defaults: {},
+        })),
+)
+const selectedControlParameterPreset = computed(
+  () => controlParameterPresets.value.find((item) => item.label === controlDraft.value.paramPreset) ?? null,
+)
+const fallbackControlTargetOptions = computed(() => {
+  const scene = store.activeScene
+  if (!scene) return []
+  const context = activeSceneContext.value?.scene.id === scene.id ? activeSceneContext.value : null
+  const spatialTargets = (context?.spatialBindings ?? scene.spatialBindings ?? [])
+    .filter((binding) => ['signal', 'device'].includes(binding.targetType))
+    .map((binding) => ({
+      value: binding.id || binding.targetId,
+      type: 'spatialBinding',
+      label: binding.label || binding.targetId,
+      detail: `${binding.targetType} · ${binding.roadnetElementType}`,
+    }))
+  const deviceTargets = scene.devices
+    .filter((device) => (device.capabilities ?? []).includes('signal_control'))
+    .map((device) => ({
+      value: device.id || device.endpoint || device.name,
+      type: 'device',
+      label: device.name,
+      detail: device.endpoint || device.proto,
+    }))
+  return [...spatialTargets, ...deviceTargets].filter((item) => item.value)
+})
+const controlTargetOptions = computed(() =>
+  controlDraftView.value?.options.targets.length
+    ? controlDraftView.value.options.targets
+    : controlDraftTargetOptions.value.length
+      ? controlDraftTargetOptions.value
+      : fallbackControlTargetOptions.value,
+)
+const controlTargetSummary = computed(() => {
+  if (controlDraftView.value?.summary.target) return controlDraftView.value.summary.target
+  const target = controlDraftBinding.value?.controlTarget
+  if (target) {
+    const label = target.label || target.deviceId || target.targetId
+    const detail = target.deviceId && target.deviceId !== label ? ` · ${target.deviceId}` : ''
+    return `${label}${detail}`
+  }
+  if (!controlDraft.value.controlTargetId) return '自动匹配控制对象'
+  const option = controlTargetOptions.value.find((item) => item.value === controlDraft.value.controlTargetId)
+  return option ? `${option.label} · ${option.detail}` : controlDraft.value.controlTargetId
+})
+const controlTargetCheckSummary = computed(() => {
+  if (controlDraftRuntimeError.value) return controlDraftRuntimeError.value
+  if (!controlDraftBinding.value) return '等待后端校验'
+  return controlDraftView.value?.summary.check ?? controlDraftBinding.value.checkSummary ?? (controlDraftBinding.value.runnable ? '目标可运行' : '目标不可运行')
+})
 const sceneDeviceDataOptions = [
   { value: 'offline', label: '离线数据' },
   { value: 'online', label: '在线数据' },
 ]
 const sceneDataSourceSummary = computed(() => {
+  if (adapterSceneDraftView.value?.summary.dataSource) return adapterSceneDraftView.value.summary.dataSource
   const name = sceneDraft.value.dataSourceName.trim() || '场景数据源'
   const endpoint = sceneDraft.value.dataSourceEndpoint.trim()
   const type = sceneDraft.value.dataSourceType === 'online' ? '在线数据' : '离线数据'
   return endpoint ? `${type} · ${name}` : `${type} · 未配置地址`
 })
+const sceneDraftCheckSummary = computed(() => {
+  if (sceneDraftValidationError.value) return sceneDraftValidationError.value
+  if (adapterSceneDraftView.value?.summary.check) return adapterSceneDraftView.value.summary.check
+  if (!sceneDraftValidation.value) return '等待后端校验'
+  if (sceneDraftValidation.value.issue) return sceneDraftValidation.value.issue
+  return sceneDraftValidation.value.canSave ? '接入配置可保存' : '接入配置不可保存'
+})
 const sumoPrimaryScenario = computed(() => {
-  const manifest = sceneDraft.value.sumoManifest
-  return manifest?.scenarios.find((item) => item.id === manifest.primaryScenarioId) ?? manifest?.scenarios[0] ?? null
+  return sceneDraft.value.sumoSummary?.primaryScenario ?? null
 })
 const sumoManifestSummary = computed(() => {
-  const manifest = sceneDraft.value.sumoManifest
-  if (!manifest) return '未解析 SUMO 包'
-  const stats = manifest.roadnetStats
-  return `${manifest.scenarioCount} 个配置 · ${stats.laneCount ?? 0} 条车道 · ${stats.junctionCount ?? 0} 个路口 · ${manifest.resultTables.length} 张结果表`
+  return sceneDraft.value.sumoSummary?.label ?? '未解析 SUMO 包'
 })
 const canInspectSumo = computed(() => {
   if (sceneDraft.value.roadnetFormat !== 'sumo') return false
-  if (sceneDraft.value.sumoImportMode === 'package-path') return !!sceneDraft.value.sumoPackagePath.trim()
-  if (sceneDraft.value.sumoImportMode === 'package-zip') return !!sceneDraft.value.sumoPackageFile
-  return false
+  if (sceneDraft.value.sumoImportMode === 'net-file') return false
+  if (store.workspaceMode !== 'remote') {
+    if (sceneDraft.value.sumoImportMode === 'package-path') return !!sceneDraft.value.sumoPackagePath.trim()
+    if (sceneDraft.value.sumoImportMode === 'package-zip') return !!sceneDraft.value.sumoPackageFile
+    return false
+  }
+  return !!sceneDraftValidation.value?.canSave
 })
 
-const canSaveSense = computed(() => !!senseDraft.value.typeName)
-const canSaveControl = computed(() => !!controlDraft.value.typeName)
+const canSaveSense = computed(
+  () =>
+    !!senseDraft.value.typeName &&
+    (store.workspaceMode !== 'remote' ||
+      (!senseDraftRuntimeError.value &&
+        (senseDraftView.value?.canSave ?? (!!senseDraftBinding.value && (senseDraftBinding.value.canSave ?? senseDraftBinding.value.runnable))))),
+)
+const canSaveControl = computed(
+  () =>
+    !!controlDraft.value.typeName &&
+    (store.workspaceMode !== 'remote' ||
+      (!controlDraftRuntimeError.value &&
+        (controlDraftView.value?.canSave ?? (!!controlDraftBinding.value && (controlDraftBinding.value.canSave ?? controlDraftBinding.value.runnable))))),
+)
 const saveDisabled = computed(
   () =>
     store.workspaceSaving ||
@@ -183,6 +338,94 @@ watch(
     senseDraft.value.deviceIds = []
   },
 )
+
+watch(
+  selectedSenseScene,
+  (scene) => {
+    applySenseDataSourceDefault()
+    if (scene && store.workspaceMode === 'remote') {
+      void store.refreshSceneContext(scene.id)
+      void store.refreshSensorSceneRuntime(scene.id)
+      void store.refreshSenseDraftView(scene.id)
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  controlTargetOptions,
+  () => {
+    if (controlDraft.value.controlTargetId && controlTargetOptions.value.some((item) => item.value === controlDraft.value.controlTargetId)) {
+      return
+    }
+    const target = controlTargetOptions.value[0]
+    controlDraft.value.controlTargetId = target?.value ?? ''
+    controlDraft.value.controlTargetType = target?.type ?? ''
+  },
+  { immediate: true },
+)
+
+watch(
+  () => controlDraft.value.controlTargetId,
+  (targetId) => {
+    const target = controlTargetOptions.value.find((item) => item.value === targetId)
+    controlDraft.value.controlTargetType = target?.type ?? ''
+  },
+)
+
+watch(
+  senseDataSourceOptions,
+  () => {
+    applySenseDataSourceDefault()
+  },
+)
+
+watch(
+  () => [senseDraft.value.algoKey, senseDraft.value.typeName],
+  () => {
+    const scene = selectedSenseScene.value
+    if (scene && store.workspaceMode === 'remote') {
+      void store.refreshSenseDraftView(scene.id)
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => senseDraft.value.paramPreset,
+  () => {
+    store.applySenseParameterPresetDefaults()
+  },
+)
+
+watch(
+  () => [...senseDraft.value.deviceIds],
+  () => {
+    const scene = selectedSenseScene.value
+    if (scene && store.workspaceMode === 'remote') {
+      void store.refreshSenseDraftView(scene.id)
+    }
+  },
+)
+
+watch(
+  () => senseDraft.value.dataSource,
+  () => {
+    const scene = selectedSenseScene.value
+    if (scene && store.workspaceMode === 'remote') {
+      void store.refreshSenseDraftView(scene.id)
+    }
+  },
+)
+
+function updateSenseParameterValue(key: string, value: string) {
+  store.updateSenseParameterValue(key, value)
+}
+
+function applySenseDataSourceDefault() {
+  if (senseDataSourceOptions.value.some((item) => item.label === senseDraft.value.dataSource)) return
+  senseDraft.value.dataSource = senseDataSourceOptions.value[0]?.label ?? ''
+}
 
 function onOverlayClick(event: MouseEvent) {
   if (event.target === event.currentTarget) {
@@ -266,8 +509,8 @@ function applySelectedDeviceData() {
   }
 }
 
-function addTempDevice() {
-  if (!store.addTempDevice()) return
+async function addTempDevice() {
+  if (!(await store.addTempDevice())) return
   selectedTempDeviceIndex.value = Math.max(tempDevices.value.length - 1, 0)
   scenePopups.value = {
     ...scenePopups.value,
@@ -280,23 +523,11 @@ function removeTempDevice(index: number) {
   selectedTempDeviceIndex.value = Math.max(Math.min(selectedTempDeviceIndex.value, tempDevices.value.length - 1), 0)
 }
 
-function updateTempDeviceStatus(index: number, status: string) {
-  tempDevices.value = tempDevices.value.map((device, itemIndex) =>
-    itemIndex === index
-      ? {
-          ...device,
-          status,
-        }
-      : device,
-  )
-}
-
 async function checkTempDeviceConnection(index: number) {
   const device = tempDevices.value[index]
   if (!device) return
   const endpoint = (device.endpoint ?? '').trim()
   if (!endpoint) {
-    updateTempDeviceStatus(index, '无法验证')
     store.showNotice('请先填写设备地址', 'error')
     return
   }
@@ -305,14 +536,11 @@ async function checkTempDeviceConnection(index: number) {
     ...checkingDeviceIndexes.value,
     [index]: true,
   }
-  updateTempDeviceStatus(index, '检查中')
 
   try {
-    const result = await checkDeviceConnection(endpoint, device.proto)
-    updateTempDeviceStatus(index, result.status)
-    store.showNotice(result.message, result.ok ? 'success' : 'error')
+    const result = await store.checkTempDevice(index)
+    if (result) store.showNotice(result.check.message, result.check.ok ? 'success' : 'error')
   } catch (error) {
-    updateTempDeviceStatus(index, '异常')
     store.showNotice(error instanceof Error ? error.message : '设备检查失败', 'error')
   } finally {
     checkingDeviceIndexes.value = {
@@ -560,18 +788,10 @@ async function save() {
                     </button>
                   </div>
 
-                  <div v-if="sceneDraft.sumoManifest" class="sumo-metric-grid">
-                    <div>
-                      <span>信号灯</span>
-                      <strong>{{ sceneDraft.sumoManifest.roadnetStats.trafficLightCount ?? 0 }}</strong>
-                    </div>
-                    <div>
-                      <span>公交站</span>
-                      <strong>{{ sceneDraft.sumoManifest.busStopCount ?? 0 }}</strong>
-                    </div>
-                    <div>
-                      <span>检测器</span>
-                      <strong>{{ sceneDraft.sumoManifest.additionalStats.detectorCount ?? 0 }}</strong>
+                  <div v-if="sceneDraft.sumoSummary?.metrics?.length" class="sumo-metric-grid">
+                    <div v-for="metric in sceneDraft.sumoSummary.metrics" :key="metric.key">
+                      <span>{{ metric.label }}</span>
+                      <strong>{{ metric.value }}</strong>
                     </div>
                   </div>
                 </template>
@@ -607,6 +827,7 @@ async function save() {
                   accept=".zip,application/zip,application/x-zip-compressed"
                   @change="onSumoPackageFileChange"
                 />
+                <div class="scene-adapter-summary">{{ sceneDraftCheckSummary }}</div>
               </section>
 
               <section class="scene-form-section">
@@ -663,7 +884,7 @@ async function save() {
               <span>任务类型</span>
               <select v-model="senseDraft.typeName" class="sense-modal-control">
                 <option value="">请选择…</option>
-                <option v-for="item in store.senseTaskTypeOptions" :key="item.value" :value="item.label">
+                <option v-for="item in senseTaskTypeOptions" :key="item.value" :value="item.label">
                   {{ item.label }}
                 </option>
               </select>
@@ -700,6 +921,7 @@ async function save() {
                 <button class="scene-subtle-btn" type="button" @click="openTaskPopup('senseDevice')">配置</button>
               </div>
             </label>
+            <div class="scene-adapter-summary">{{ senseDraftCheckSummary }}</div>
           </div>
         </template>
 
@@ -709,7 +931,7 @@ async function save() {
               <span>任务类型</span>
               <select v-model="controlDraft.typeName" class="sense-modal-control">
                 <option value="">请选择…</option>
-                <option v-for="item in store.controlTaskTypeOptions" :key="item.value" :value="item.label">
+                <option v-for="item in controlTaskTypeOptions" :key="item.value" :value="item.label">
                   {{ item.label }}
                 </option>
               </select>
@@ -728,6 +950,14 @@ async function save() {
               <div class="task-config-entry">
                 <strong>{{ controlDraft.paramPreset }}</strong>
                 <button class="scene-subtle-btn" type="button" @click="openTaskPopup('controlParam')">配置</button>
+              </div>
+            </label>
+
+            <label class="sense-modal-row">
+              <span>控制对象</span>
+              <div class="task-config-entry">
+                <strong>{{ controlTargetSummary }}</strong>
+                <button class="scene-subtle-btn" type="button" @click="openTaskPopup('controlParam')">选择</button>
               </div>
             </label>
           </div>
@@ -934,15 +1164,28 @@ async function save() {
       <label class="scene-pop-row">
         <span>参数模板</span>
         <select v-model="senseDraft.paramPreset" class="scene-form-control">
-          <option v-for="item in store.senseTaskParamPresetOptions" :key="item.value" :value="item.label">
+          <option v-for="item in senseParameterPresets" :key="item.key" :value="item.label">
             {{ item.label }}
           </option>
         </select>
       </label>
       <div class="task-pop-summary">
-        <span>采样周期：1s</span>
-        <span>结果回写：可视化窗口</span>
+        <strong>{{ selectedSenseParameterPreset?.label ?? '参数模板' }}</strong>
+        <span v-if="selectedSenseParameterPreset?.description">{{ selectedSenseParameterPreset.description }}</span>
+        <span v-if="!senseParameterSchema">后端参数 schema 暂不可用，使用本地默认模板。</span>
       </div>
+      <label v-for="field in senseParameterSchema?.fields ?? []" :key="field.key" class="scene-pop-row">
+        <span>{{ field.label }}</span>
+        <input
+          class="scene-form-control"
+          type="number"
+          :min="field.min"
+          :max="field.max"
+          :step="field.step"
+          :value="senseDraft.parameterValues[field.key] ?? selectedSenseParameterPreset?.defaults?.[field.key] ?? 0"
+          @input="updateSenseParameterValue(field.key, ($event.target as HTMLInputElement).value)"
+        />
+      </label>
     </section>
 
     <section
@@ -957,20 +1200,24 @@ async function save() {
         <span>数据来源</span>
         <select v-model="senseDraft.dataSource" class="scene-form-control">
           <option value="">请选择</option>
-          <option v-for="item in store.senseTaskDataSourceOptions" :key="item.value" :value="item.label">
-            {{ item.label }}
+          <option v-for="item in senseDataSourceOptions" :key="item.value" :value="item.label">
+            {{ item.detail ? `${item.label} · ${item.detail}` : item.label }}
           </option>
         </select>
       </label>
       <label class="scene-pop-row">
         <span>绑定场景</span>
-        <select v-model="senseDraft.sceneId" class="scene-form-control" @change="senseDraft.sceneBinding = 'select'">
-          <option :value="null">请选择…</option>
-          <option v-for="scene in store.filteredScenes" :key="scene.id" :value="scene.id">
+          <select v-model="senseDraft.sceneId" class="scene-form-control" @change="senseDraft.sceneBinding = 'select'">
+            <option :value="null">请选择…</option>
+          <option v-for="scene in store.taskDraftSceneOptions" :key="scene.id" :value="scene.id">
             {{ scene.name }}
           </option>
         </select>
       </label>
+      <div class="task-pop-summary">
+        <strong>{{ senseDataSourceCheck?.issue ? '数据源不可用' : '数据源就绪' }}</strong>
+        <span>{{ senseDataSourceCheckSummary }}</span>
+      </div>
     </section>
 
     <section
@@ -1046,14 +1293,25 @@ async function save() {
       <label class="scene-pop-row">
         <span>参数模板</span>
         <select v-model="controlDraft.paramPreset" class="scene-form-control">
-          <option v-for="item in store.senseTaskParamPresetOptions" :key="item.value" :value="item.label">
+          <option v-for="item in controlParameterPresets" :key="item.key" :value="item.label">
             {{ item.label }}
           </option>
         </select>
       </label>
+      <label class="scene-pop-row">
+        <span>控制对象</span>
+        <select v-model="controlDraft.controlTargetId" class="scene-form-control">
+          <option value="">自动匹配</option>
+          <option v-for="item in controlTargetOptions" :key="`${item.type}:${item.value}`" :value="item.value">
+            {{ item.label }} · {{ item.detail }}
+          </option>
+        </select>
+      </label>
       <div class="task-pop-summary">
+        <strong>{{ selectedControlParameterPreset?.label ?? '控制参数' }}</strong>
+        <span v-if="selectedControlParameterPreset?.description">{{ selectedControlParameterPreset.description }}</span>
         <span>执行方式：生成后下发</span>
-        <span>反馈来源：信号机回执</span>
+        <span>反馈来源：{{ controlTargetSummary }} · {{ controlTargetCheckSummary }}</span>
       </div>
     </section>
   </div>

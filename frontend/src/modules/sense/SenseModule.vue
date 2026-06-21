@@ -5,7 +5,6 @@ import MonitorShell from '../../components/MonitorShell.vue'
 import StageCanvas from '../../stage/StageCanvas.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import { resolvePerceptionAssetUrl } from '../../lib/perceptionApi'
-import type { DeviceCapability } from '../../data/monitorData'
 
 const store = useMonitorStore()
 const {
@@ -15,13 +14,18 @@ const {
   activeSenseTask,
   activeSceneRuntimeContext,
   activeSenseTaskBinding,
-  activePerceptionFrame,
   activePerceptionError,
-  activePerceptionSnapshot,
+  activeSensorResultView,
   filteredSenseTasks,
+  sensorPageView,
 } = storeToRefs(store)
 
+const useBackendPageView = computed(() => store.workspaceMode === 'remote')
+
 const stageTitle = computed(() => {
+  if (store.workspaceMode === 'remote' && sensorPageView.value.stageTitle) {
+    return sensorPageView.value.stageTitle
+  }
   if (store.collapsed.sense.left) {
     return activeSenseTask.value?.typeName ?? activeScene.value?.name ?? '可视化窗口'
   }
@@ -30,6 +34,9 @@ const stageTitle = computed(() => {
 })
 
 const stageSubtitle = computed(() => {
+  if (store.workspaceMode === 'remote' && sensorPageView.value.stageSubtitle) {
+    return sensorPageView.value.stageSubtitle
+  }
   if (store.collapsed.sense.left) {
     const task = activeSenseTask.value
     if (!task) return '选择任务后查看结果'
@@ -48,144 +55,75 @@ const stageSubtitle = computed(() => {
 })
 
 const footerItems = computed(() => {
+  if (store.workspaceMode === 'remote' && sensorPageView.value.footerItems.length) {
+    return sensorPageView.value.footerItems
+  }
+  const runtime = activeScene.value ? store.sensorSceneRuntimes[activeScene.value.id] : null
   const task = activeSenseTask.value
   if (store.collapsed.sense.left && task) {
     return [
       task.sceneName ?? '未绑定场景',
       task.parameterSummary ?? '参数待配置',
-      activeSenseTaskBinding.value?.runnable
+      !activeSenseTaskBinding.value
+        ? '后端上下文同步中'
+        : activeSenseTaskBinding.value.runnable
         ? `匹配设备 ${activeSenseTaskBinding.value.devices.length}`
         : (activeSenseTaskBinding.value?.issue ?? '设备待匹配'),
     ]
   }
 
+  if (runtime?.footerStats?.length) {
+    return runtime.footerStats.map((item) => `${item.label} ${item.value}`)
+  }
+
   return [
-    `运行任务 ${filteredSenseTasks.value.filter((item) => item.status === 'running').length}`,
+    `运行任务 ${activeSceneRuntimeContext.value.readiness.runningSenseTaskCount}`,
     `设备 ${activeSceneRuntimeContext.value.readiness.connectedDeviceCount}/${activeSceneRuntimeContext.value.readiness.deviceCount}`,
     `可运行 ${activeSceneRuntimeContext.value.readiness.runnableSenseTaskCount}`,
   ]
 })
 
 const senseListSummary = computed(() =>
-  filteredSenseTasks.value.map((task) => {
+  useBackendPageView.value
+    ? sensorPageView.value.tasks
+    : filteredSenseTasks.value.map((task) => {
     const binding = store.getSenseTaskBinding(task)
     return {
       ...task,
       sceneLabel: task.sceneName ?? '未绑定场景',
       paramLabel: task.parameterSummary ?? '参数待配置',
       dataLabel: task.dataSummary ?? '数据待接入',
-      bindingLabel: binding.runnable
-        ? `${binding.devices.length} 台设备 · ${formatCapabilities(binding.requiredCapabilities)}`
-        : binding.issue,
-      runnable: binding.runnable,
+      bindingLabel: binding?.bindingLabel ?? '后端上下文同步中',
+      runnable: binding?.runnable ?? false,
+      statusLabel: binding?.statusLabel ?? getStatusLabel(task.status),
+      actions: binding?.actions ?? [],
     }
   }),
 )
-
-const activeResultMode = computed(() => {
-  const task = activeSenseTask.value
-  if (!task) return 'roadnet'
-  if (task.typeName.includes('事件')) return 'event'
-  if (task.typeName.includes('状态')) return 'state'
-  return 'object'
-})
-
-const resultSceneName = computed(() => activeSenseTask.value?.sceneName ?? activeScene.value?.name ?? '当前场景')
-
-const resultFrame = computed(() => activePerceptionFrame.value)
-
-const resultObjects = computed(() => {
-  const layer = resultFrame.value?.layers.find((item) => item.type === 'objects')
-  return layer?.type === 'objects' ? layer.items : []
-})
-
-const resultEvents = computed(() => {
-  const layer = resultFrame.value?.layers.find((item) => item.type === 'events')
-  return layer?.type === 'events' ? layer.items : []
-})
-
-const resultObjectStats = computed(() => {
-  const labels: Record<string, string> = {
-    vehicle: '机动车',
-    truck: '货车',
-    bus: '公交车',
-    cyclist: '非机动车',
-    pedestrian: '行人',
-  }
-  const counts = new Map<string, number>()
-  resultObjects.value.forEach((item) => {
-    const label = labels[item.type] ?? '目标'
-    counts.set(label, (counts.get(label) ?? 0) + 1)
-  })
-  return [...counts.entries()].map(([label, count]) => `${label} ${count}`)
-})
-
-const resultCameraUrl = computed(() => resolvePerceptionAssetUrl(resultFrame.value?.media.cameraUrl))
-const resultBevUrl = computed(() => resolvePerceptionAssetUrl(resultFrame.value?.media.bevUrl))
-const resultCameraIsVideo = computed(() => resultFrame.value?.media.cameraType === 'video' || isVideoAsset(resultCameraUrl.value))
-const resultBevIsVideo = computed(() => resultFrame.value?.media.bevType === 'video' || isVideoAsset(resultBevUrl.value))
-const isDroneResult = computed(
-  () =>
-    activeSenseTaskBinding.value?.requiredCapabilities.includes('drone_stream') ||
-    activeSenseTask.value?.dataSummary?.includes('无人机'),
+const hasSenseTasks = computed(() => senseListSummary.value.length > 0)
+const senseTaskEmptyText = computed(() =>
+  useBackendPageView.value ? sensorPageView.value.emptyText || '暂无感知任务' : '暂无感知任务',
 )
-const isRoadsideVideoResult = computed(
-  () => activeSenseTask.value?.algoKey === 'roadside-video-detect' || activeSenseTask.value?.dataSummary?.includes('路侧摄像头'),
-)
-const resultCameraTitle = computed(() => {
-  if (isDroneResult.value) return '图像 · 无人机'
-  if (isRoadsideVideoResult.value) return '图像 · 路侧'
-  return '图像'
-})
-const resultPanelTitle = computed(() => 'BEV')
 
-const resultSummary = computed(() => {
-  if (activePerceptionError.value) return activePerceptionError.value
-  if (!activeSenseTask.value) return '选择任务后查看结果'
-  if (!resultFrame.value) return activePerceptionSnapshot.value?.status === 'running' ? '等待感知结果帧' : '任务尚未运行'
-  return resultFrame.value.summary.message
-})
-
-const resultBadges = computed(() => {
-  const task = activeSenseTask.value
-  if (!task) return []
-  return [
-    task.algoName,
-    getFrameSourceLabel(resultFrame.value?.summary.source ?? activePerceptionSnapshot.value?.source),
-    task.parameterSummary ?? '参数待配置',
-    task.dataSummary ?? '数据待接入',
-    resultFrame.value ? `帧 ${resultFrame.value.frameId}` : getStatusLabel(task.status),
-  ]
-})
+const resultView = computed(() => activeSensorResultView.value)
+const activeResultMode = computed(() => resultView.value?.mode ?? 'roadnet')
+const resultSceneName = computed(() => resultView.value?.sceneName ?? activeSenseTask.value?.sceneName ?? activeScene.value?.name ?? '当前场景')
+const resultObjects = computed(() => resultView.value?.objects ?? [])
+const resultEvents = computed(() => resultView.value?.events ?? [])
+const resultObjectStats = computed(() => resultView.value?.objectStats ?? [])
+const resultCameraUrl = computed(() => resolvePerceptionAssetUrl(resultView.value?.media.cameraUrl))
+const resultBevUrl = computed(() => resolvePerceptionAssetUrl(resultView.value?.media.bevUrl))
+const resultCameraIsVideo = computed(() => resultView.value?.media.cameraType === 'video' || isVideoAsset(resultCameraUrl.value))
+const resultBevIsVideo = computed(() => resultView.value?.media.bevType === 'video' || isVideoAsset(resultBevUrl.value))
+const resultCameraTitle = computed(() => resultView.value?.cameraTitle ?? '图像')
+const resultPanelTitle = computed(() => resultView.value?.panelTitle ?? 'BEV')
+const resultSummary = computed(() => activePerceptionError.value || resultView.value?.summary || '选择任务后查看结果')
+const resultBadges = computed(() => resultView.value?.badges ?? [])
 
 function getStatusLabel(status: string) {
   if (status === 'done') return '已完成'
   if (status === 'running') return '运行中'
   return '待运行'
-}
-
-function getFrameSourceLabel(source: string | undefined) {
-  if (source === 'algorithm-service') return '算法服务'
-  if (source === 'none') return '无数据'
-  return '治理回放'
-}
-
-function getCapabilityLabel(capability: DeviceCapability) {
-  const labels: Record<DeviceCapability, string> = {
-    camera_stream: '视频',
-    radar_fusion: '雷达',
-    drone_stream: '无人机',
-    rsu_v2x: 'V2X',
-    signal_control: '信号',
-    edge_compute: '边缘',
-    vehicle_probe: '车端',
-    data_replay: '回放',
-  }
-  return labels[capability] ?? capability
-}
-
-function formatCapabilities(capabilities: DeviceCapability[]) {
-  return capabilities.length ? capabilities.map(getCapabilityLabel).join('/') : '通用输入'
 }
 
 function isVideoAsset(value: string) {
@@ -194,6 +132,10 @@ function isVideoAsset(value: string) {
 
 function runTask(taskId: number) {
   return store.startSenseTask(taskId)
+}
+
+function actionButtonClass(actionKey: string) {
+  return actionKey === 'stop' ? 'sense-task-btn stop' : 'sense-task-btn run'
 }
 
 function stopTask(taskId: number) {
@@ -237,7 +179,7 @@ function deleteTask(taskId: number, name: string) {
 }
 
 watch(
-  filteredSenseTasks,
+  senseListSummary,
   (tasks) => {
     if (!tasks.length) {
       store.setActiveSenseTask(null)
@@ -382,7 +324,7 @@ watch(
           <span>任务列表</span>
           <button class="sense-task-add" type="button" @click="store.openModal('sense')">新增任务</button>
         </div>
-        <div v-if="filteredSenseTasks.length" class="sense-task-list">
+        <div v-if="hasSenseTasks" class="sense-task-list">
           <article v-for="(task, index) in senseListSummary" :key="task.id" class="sense-task-item">
             <span class="sense-task-index">任务{{ index + 1 }}</span>
             <button
@@ -397,27 +339,22 @@ watch(
               {{ task.algoName }}
             </button>
             <button
-              class="sense-task-btn run"
+              v-for="action in task.actions"
+              :key="`${task.id}-${action.key}`"
+              :class="actionButtonClass(action.key)"
               type="button"
-              :disabled="task.status === 'running' || !task.runnable"
-              @click="handleRunTask(task.id, task.sceneId)"
+              :disabled="!action.enabled"
+              :title="action.disabledReason"
+              @click="action.key === 'start' ? handleRunTask(task.id, task.sceneId) : handleStopTask(task.id, task.sceneId)"
             >
-              运行
-            </button>
-            <button
-              class="sense-task-btn stop"
-              type="button"
-              :disabled="task.status !== 'running'"
-              @click="handleStopTask(task.id, task.sceneId)"
-            >
-              停止
+              {{ action.label }}
             </button>
             <button class="sense-task-btn delete" type="button" @click="deleteTask(task.id, task.typeName)">删除</button>
             <button class="sense-task-browse" type="button" @click="browseTask(task.id, task.sceneId)">浏览结果</button>
-            <small>{{ getStatusLabel(task.status) }} · {{ task.sceneLabel }} · {{ task.bindingLabel }}</small>
+            <small>{{ task.statusLabel }} · {{ task.sceneLabel }} · {{ task.bindingLabel }}</small>
           </article>
         </div>
-        <div v-else class="sense-task-empty">暂无感知任务</div>
+        <div v-else class="sense-task-empty">{{ senseTaskEmptyText }}</div>
       </div>
     </template>
   </MonitorShell>

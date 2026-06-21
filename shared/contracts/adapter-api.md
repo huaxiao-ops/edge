@@ -19,13 +19,23 @@
 | --- | --- | --- | --- |
 | GET | `/api/scenes` | implemented | 获取场景列表 |
 | POST | `/api/scenes` | implemented | 创建内置或导入场景 |
+| GET | `/api/adapter/scenes/draft` | implemented | 获取新增场景草稿默认值、路网 accept 与后端校验结果 |
+| POST | `/api/adapter/scenes/draft/check` | implemented | 校验新增场景草稿能否保存 |
+| POST | `/api/adapter/scenes/draft/view` | implemented | 根据当前草稿生成新增场景弹窗展示模型、摘要和保存门禁 |
+| POST | `/api/adapter/scenes/create-plan` | implemented | 把新增场景草稿归一化为后端创建计划 |
+| POST | `/api/adapter/scenes/create` | implemented | 按后端创建计划创建场景并返回 workspace |
+| POST | `/api/adapter/scenes/sumo/inspect-draft` | implemented | 按新增场景草稿解析 SUMO 包 |
 | GET | `/api/scenes/:id` | implemented | 获取单个场景 |
 | PATCH | `/api/scenes/:id` | implemented | 修改场景基础字段 |
 | DELETE | `/api/scenes/:id` | implemented | 删除场景及挂接任务 |
 | GET | `/api/adapter/scenes/:id/context` | implemented | 获取完整 `SceneContext` |
 | GET | `/api/adapter/scenes/:id/readiness` | implemented | 获取场景接入检查 |
+| GET | `/api/adapter/page/view` | implemented | 获取场景页面展示模型 |
 | POST | `/api/scenes/:id/devices` | implemented | 修改 `Scene.devices`，给场景新增设备 |
 | PATCH | `/api/scenes/:id/devices/:deviceId` | implemented | 修改 `Scene.devices` 中的设备 |
+| POST | `/api/adapter/devices/normalize` | implemented | 规范化未保存设备草稿并返回后端推断能力 |
+| POST | `/api/adapter/devices/check` | implemented | 检查未保存设备草稿并返回带状态的 device |
+| POST | `/api/adapter/scenes/:id/devices/:deviceId/check` | implemented | 检查场景设备 endpoint 并写回设备状态 |
 | DELETE | `/api/scenes/:id/devices/:deviceId` | implemented | 删除 `Scene.devices` 中的设备 |
 | POST | `/api/adapter/scenes/:id/data-sources` | implemented | 给场景新增数据源 |
 | PATCH | `/api/adapter/scenes/:id/data-sources/:sourceId` | implemented | 修改场景数据源 |
@@ -39,7 +49,7 @@
 | GET | `/api/adapter/scenes/:id/sumo/results` | implemented | 获取场景结果数据预览和摘要 |
 | POST | `/api/devices/check` | implemented | 检查设备 endpoint |
 | POST | `/api/adapter/roadnets/import` | planned | 单独导入路网资产 |
-| POST | `/api/adapter/roadnets/convert` | planned | 单独执行路网转换 |
+| POST | `/api/adapter/roadnets/convert` | implemented | 单独执行路网转换 |
 
 ## List Scenes
 
@@ -71,11 +81,259 @@ Response:
 }
 ```
 
+## Scene Page View
+
+`GET /api/adapter/page/view?activeSceneId=&query=`
+
+后端生成场景页展示模型，包含舞台标题/页脚、场景列表卡片、当前场景摘要、路网详情、设备行、数据源、空间绑定、readiness 项和空列表文案。远端模式下前端应优先渲染该 view，避免自行拼接场景过滤、设备能力标签、接入检查状态和页面摘要。
+
 ## Create Scene
+
+### Create Scene Draft
+
+`GET /api/adapter/scenes/draft`
+
+后端按平台配置生成新增场景草稿默认值，并返回路网文件 accept、SUMO 接入方式和初始校验结果。前端弹窗应优先读取该接口，不再把路网格式、SUMO 接入方式和保存门禁写死在组件里。
+
+`POST /api/adapter/scenes/draft/view` 接收当前草稿，返回 `validation`、`summary.roadnet`、`summary.dataSource`、`summary.device`、`summary.check`、设备/告警计数和 `canSave`。远端场景弹窗应优先渲染该 view，避免在组件内自行拼接接入摘要和保存门禁。
+
+Response:
+
+```json
+{
+  "ok": true,
+  "draft": {
+    "name": "",
+    "roadnetSourceType": "builtin",
+    "builtinRoadnetId": "gaosubei",
+    "roadnetFormat": "geojson",
+    "dataMode": "离线数据",
+    "sumoImportMode": "package-path",
+    "dataSourceName": "场景数据源",
+    "dataSourceType": "online",
+    "roadnetAccept": {
+      "geojson": ".json,.geojson,application/json",
+      "opennet": ".json,application/json",
+      "sumo": ".net.xml,.xml,application/xml,text/xml"
+    },
+    "sumoImportModeOptions": [
+      { "value": "package-path", "label": "服务器路径" },
+      { "value": "package-zip", "label": "上传 ZIP" },
+      { "value": "net-file", "label": "上传 .net.xml" }
+    ],
+    "validation": {
+      "canSave": true,
+      "issue": "",
+      "issues": [],
+      "roadnetAccept": ".json,.geojson,application/json",
+      "normalized": {
+        "roadnetSourceType": "builtin",
+        "roadnetFormat": "geojson",
+        "sumoImportMode": "package-path",
+        "dataSourceName": "场景数据源",
+        "dataSourceType": "online"
+      }
+    }
+  }
+}
+```
+
+### Check Scene Draft
+
+`POST /api/adapter/scenes/draft/check`
+
+前端提交用户当前输入和文件选择状态，后端返回保存门禁、阻塞原因和规范化摘要。上传文件本体仍由创建接口处理；校验接口只接收 `roadnetFileSelected`、`sumoPackageFileSelected` 和文件名等轻量意图。
+
+Request:
+
+```json
+{
+  "draft": {
+    "roadnetSourceType": "imported",
+    "roadnetFormat": "sumo",
+    "sumoImportMode": "package-path",
+    "sumoPackagePath": "/data/ClawTLC/case-a",
+    "roadnetFileSelected": false,
+    "sumoPackageFileSelected": false,
+    "dataSourceName": "SUMO 场景文件",
+    "dataSourceType": "offline"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "validation": {
+    "canSave": true,
+    "issue": "",
+    "issues": [],
+    "roadnetAccept": ".net.xml,.xml,application/xml,text/xml",
+    "normalized": {
+      "roadnetSourceType": "imported",
+      "roadnetFormat": "sumo",
+      "sumoImportMode": "package-path",
+      "dataSourceName": "SUMO 场景文件",
+      "dataSourceType": "offline"
+    }
+  }
+}
+```
+
+### Build Scene Create Plan
+
+`POST /api/adapter/scenes/create-plan`
+
+后端把新增场景草稿归一化为创建计划。该接口主要用于预览、调试和 UI 摘要；正式创建应使用 `POST /api/adapter/scenes/create`，由后端按同一 plan 完成落库或导入。
+
+Request:
+
+```json
+{
+  "draft": {
+    "name": "嘉定 SUMO 场景",
+    "roadnetSourceType": "imported",
+    "roadnetFormat": "sumo",
+    "sumoImportMode": "package-path",
+    "sumoPackagePath": "/data/ClawTLC/sumo-packages/case-a",
+    "dataMode": "离线场景数据",
+    "dataSourceName": "SUMO 场景文件",
+    "dataSourceType": "offline",
+    "devices": []
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "plan": {
+    "mode": "sumo-package",
+    "scene": {
+      "name": "嘉定 SUMO 场景",
+      "dataMode": "离线场景数据",
+      "roadnetFormat": "sumo",
+      "roadnetSourceType": "imported",
+      "devices": [],
+      "dataSourceDraft": {
+        "name": "SUMO 场景文件",
+        "endpoint": "",
+        "sourceType": "offline"
+      }
+    },
+    "packagePath": "/data/ClawTLC/sumo-packages/case-a",
+    "requiresRoadnetFile": false,
+    "requiresSumoPackagePath": true,
+    "requiresSumoPackageZip": false,
+    "validation": {
+      "canSave": true,
+      "issue": "",
+      "issues": []
+    }
+  }
+}
+```
+
+### Create Scene From Draft
+
+`POST /api/adapter/scenes/create`
+
+统一新增场景入口。前端提交草稿和可选文件，由 Adapter 后端生成 create plan，并按 `builtin`、`sumo-package` 或 `imported-roadnet` 完成创建，最后返回 `scene`、`plan` 和最新 `workspace`。这使新增场景的创建分支、路网 ID、`roadnetFmt`、数据源规范化和 SUMO 导入模式都归 Adapter 所有。
+
+JSON Request，用于内置路网或 SUMO package-path：
+
+```json
+{
+  "draft": {
+    "name": "新建路口场景",
+    "roadnetSourceType": "builtin",
+    "builtinRoadnetId": "gaosubei",
+    "roadnetFormat": "geojson",
+    "dataMode": "在线感知",
+    "dataSourceName": "RTSP",
+    "dataSourceEndpoint": "rtsp://example/live",
+    "dataSourceType": "online",
+    "devices": []
+  }
+}
+```
+
+Multipart Request，用于上传 SUMO zip 或普通路网文件：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `draft` | JSON string | 是 | 新增场景草稿 |
+| `roadnetFile` | file | 普通导入或 SUMO `net-file` 必填 | 路网文件 |
+| `sumoPackageZip` | file | SUMO `package-zip` 必填 | SUMO 包 zip |
+
+Response:
+
+```json
+{
+  "ok": true,
+  "mode": "builtin",
+  "scene": {
+    "id": 5,
+    "name": "新建路口场景",
+    "roadnetId": "gaosubei",
+    "roadnetFormat": "geojson",
+    "roadnetFmt": "GeoJSON 车道线 + 触发区"
+  },
+  "plan": {},
+  "workspace": {}
+}
+```
+
+### Inspect SUMO Draft
+
+`POST /api/adapter/scenes/sumo/inspect-draft`
+
+面向新增场景弹窗的 SUMO 解析入口。前端提交当前场景草稿和可选 `sumoPackageZip`，后端复用 create plan 决定 package-path 或 package-zip，并返回 manifest、plan 和摘要。前端不再自行判断“服务器路径还是 zip”或拼装底层 inspect 请求。
+
+JSON Request:
+
+```json
+{
+  "draft": {
+    "roadnetSourceType": "imported",
+    "roadnetFormat": "sumo",
+    "sumoImportMode": "package-path",
+    "sumoPackagePath": "/data/ClawTLC/sumo-packages/case-a",
+    "dataSourceName": "SUMO 场景文件",
+    "dataSourceType": "offline"
+  }
+}
+```
+
+Multipart Request:
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `draft` | JSON string | 是 | 新增场景草稿 |
+| `sumoPackageZip` | file | `sumoImportMode=package-zip` 时必填 | SUMO 包 zip |
+
+Response:
+
+```json
+{
+  "ok": true,
+  "manifest": {},
+  "plan": {},
+  "summary": {
+    "label": "1 个配置 · 6 条车道 · 3 个路口 · 0 张结果表",
+    "primaryScenario": {},
+    "warnings": []
+  }
+}
+```
 
 ### JSON 创建
 
-用于选择已有路网或由前端已转换好的路网资产创建场景。
+用于选择已有路网创建场景。若需要上传新路网，使用 Multipart 导入创建，由 Adapter 后端生成 `RoadnetAsset`。
 
 `POST /api/scenes`
 
@@ -144,7 +402,7 @@ Response:
 
 ### Multipart 导入创建
 
-用于“新增场景”弹窗一次性提交路网文件、路网转换结果和场景元数据。
+用于“新增场景”弹窗一次性提交路网文件和场景元数据。Adapter 后端负责保存原始文件、转换并持久化 `RoadnetAsset`。
 
 `POST /api/scenes`
 
@@ -153,8 +411,8 @@ Response:
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `scene` | JSON string | 是 | `Scene` 元数据 |
-| `asset` | JSON string | 否 | 前端转换出的 `RoadnetAsset` |
 | `roadnetFile` | file | 是 | 原始路网文件 |
+| `asset` | JSON string | 否 | 旧版兼容字段；新前端不提交，后端会从 `roadnetFile` 生成 |
 
 `scene` 示例：
 
@@ -168,7 +426,7 @@ Response:
 }
 ```
 
-后端会保存原始文件到 `backend/instance/uploads/:roadnetId/`，并把 `asset` 存入 SQLite 的 `roadnet_assets`。
+后端会保存原始文件到 `backend/instance/uploads/:roadnetId/`，从 `roadnetFile` 生成 `RoadnetAsset`，并存入 SQLite 的 `roadnet_assets`。若旧客户端仍提交 `asset`，后端会按兼容路径直接入库。
 
 ## Get Scene
 
@@ -316,6 +574,8 @@ Response:
 
 兼容路径：`POST /api/monitor/devices/check`
 
+该兼容接口只做一次 endpoint 探测，不修改场景设备。
+
 Request:
 
 ```json
@@ -355,6 +615,90 @@ Response failure:
 ```
 
 连接检查当前只做 TCP 探测，不验证 RTSP/GB28181/NTCIP 业务协议握手。
+
+### Normalize Device Draft
+
+`POST /api/adapter/devices/normalize`
+
+该接口用于新增场景弹窗或设备编辑器里的未保存设备草稿。Adapter 统一清洗设备字段，并按 `type/proto/dataConfig/name` 推断 `capabilities`；前端只展示返回结果，不自行维护能力推断规则。
+
+Response:
+
+```json
+{
+  "ok": true,
+  "device": {
+    "name": "东进口摄像头",
+    "status": "待连接",
+    "capabilities": ["camera_stream"]
+  }
+}
+```
+
+### Check Device Draft
+
+`POST /api/adapter/devices/check`
+
+该接口用于新增场景弹窗里的未保存设备草稿。Adapter 会先执行同一套设备规范化，再检查草稿 endpoint，并返回带 `status` 和 `capabilities` 的 `device`；因为设备尚未保存，不写入场景表。
+
+Request:
+
+```json
+{
+  "device": {
+    "type": "路侧摄像头",
+    "name": "东进口摄像头",
+    "proto": "RTSP",
+    "endpoint": "rtsp://10.0.0.12/live/main"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "device": {
+    "name": "东进口摄像头",
+    "status": "已连接"
+  },
+  "check": {
+    "ok": true,
+    "status": "已连接",
+    "message": "设备连接成功。"
+  }
+}
+```
+
+### Check Scene Device
+
+`POST /api/adapter/scenes/:id/devices/:deviceId/check`
+
+兼容路径：`POST /api/scenes/:id/devices/:deviceId/check`
+
+该接口由 Adapter 读取场景内设备 endpoint，执行 TCP 探测，并把 `Device.status` 持久化为 `已连接`、`异常` 或 `待连接`。
+
+Response:
+
+```json
+{
+  "ok": true,
+  "device": {
+    "id": "north-camera",
+    "status": "已连接"
+  },
+  "check": {
+    "ok": true,
+    "status": "已连接",
+    "message": "设备连接成功。",
+    "detail": {
+      "host": "10.0.0.12",
+      "port": 554
+    }
+  }
+}
+```
 
 ## Scene Context
 
@@ -443,7 +787,6 @@ Request:
     "name": "场景结果数据",
     "sourceType": "offline",
     "endpoint": "/data/sumo/result",
-    "status": "ready",
     "config": {
       "format": "tripinfo + fcd",
       "timeRange": "07:30-08:30"
@@ -469,6 +812,8 @@ Response:
 }
 ```
 
+`DataSource.status` 由 Adapter 后端归一化：有 `endpoint` 时为 `ready`，缺少 `endpoint` 时为 `pending`；只有后端或设备适配器应写入 `error` / `disabled` 等异常状态。前端不应手工选择接入状态。
+
 ### Update / Delete Data Source
 
 - `PATCH /api/adapter/scenes/:id/data-sources/:sourceId`
@@ -477,6 +822,50 @@ Response:
 ## Spatial Bindings
 
 空间绑定是 Adapter 把场景属性挂到路网坐标的桥。没有空间绑定时，感知对象、公交站点、信号机和路网之间容易出现位置关系不合理。
+
+### Binding Candidates
+
+`GET /api/adapter/scenes/:id/binding-candidates`
+
+Adapter 从场景设备、数据源、语义对象和路网资产中生成可绑定候选。候选项保留 `type/id/label/detail/source` 供界面展示，同时返回 `bindingDraft`，前端选中候选时直接合并到 `SpatialBinding` 草稿，不自行维护类型映射规则。
+
+Response:
+
+```json
+{
+  "ok": true,
+  "candidates": {
+    "sceneId": 3,
+    "targets": [
+      {
+        "type": "device",
+        "id": "north-camera",
+        "label": "北进口摄像头",
+        "detail": "rtsp://10.0.0.12/live/main",
+        "source": "scene.devices",
+        "bindingDraft": {
+          "targetType": "device",
+          "targetId": "north-camera",
+          "label": "北进口摄像头"
+        }
+      }
+    ],
+    "roadnetElements": [
+      {
+        "type": "lane",
+        "id": "lane-1",
+        "label": "lane-1",
+        "detail": "center_line",
+        "source": "roadnet.laneLines",
+        "bindingDraft": {
+          "roadnetElementType": "lane",
+          "roadnetElementId": "lane-1"
+        }
+      }
+    ]
+  }
+}
+```
 
 ### Add Spatial Binding
 
@@ -744,7 +1133,7 @@ Response:
 | --- | --- | --- |
 | 新增场景 | 路网格式合法 | `Scene` 写入，路网资产可被前端加载 |
 | 新增设备 | 场景存在 | `Device.status` 默认为提交值或 `待连接` |
-| 检查设备 | `endpoint` 非空 | 返回 `已连接` 或 `异常`，前端决定是否写回设备 |
+| 检查设备 | `endpoint` 非空 | Adapter 返回 `已连接` 或 `异常`，并写回 `Device.status`；兼容通用检查接口不落库 |
 | 删除场景 | 场景存在 | 场景、设备、任务、孤立路网资产被清理 |
 
 ## Planned Adapter Extensions
@@ -772,7 +1161,7 @@ Planned response:
 
 `POST /api/adapter/roadnets/convert`
 
-用于后端转换 GeoJSON/SUMO/OpenNet，替代当前前端转换逻辑。
+已实现。用于后端转换 GeoJSON/SUMO/OpenNet，返回可渲染的 `RoadnetAsset`，不创建场景、不持久化上传文件。前端本地解析只保留为 local/offline 模式兜底。
 
 ### Data Source CRUD
 

@@ -2442,6 +2442,28 @@ button.task-card-main {
   color: #f1fbff;
 }
 
+.control-task-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.control-task-issue {
+  flex: 1;
+  min-width: 0;
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.panel-action-btn:disabled,
+.task-delete-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .control-stage-overlay {
   position: absolute;
   top: 26px;

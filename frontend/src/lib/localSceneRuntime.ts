@@ -16,11 +16,20 @@ export interface RuntimeDevice extends SceneDevice {
 export interface SenseTaskRuntimeBinding {
   task: TaskRecord
   scene: SceneRecord | null
+  status: string
+  statusLabel: string
   focusPointId: string | null
   requiredCapabilities: DeviceCapability[]
   devices: RuntimeDevice[]
   runnable: boolean
   issue: string
+  bindingLabel: string
+  actions: Array<{
+    key: 'start' | 'stop'
+    label: string
+    enabled: boolean
+    disabledReason: string
+  }>
 }
 
 export interface SceneRuntimeContext {
@@ -34,16 +43,17 @@ export interface SceneRuntimeContext {
     deviceCount: number
     connectedDeviceCount: number
     runnableSenseTaskCount: number
+    runningSenseTaskCount: number
   }
 }
 
 const connectedStatuses = ['已连接', '回放中', '已加载', '在线']
 
-export function getDeviceRuntimeId(device: SceneDevice, index: number) {
+export function getSceneDeviceId(device: SceneDevice, index: number) {
   return device.id?.trim() || device.endpoint?.trim() || device.name.trim() || `device-${index + 1}`
 }
 
-export function inferDeviceCapabilities(device: SceneDevice): DeviceCapability[] {
+function inferLocalDeviceCapabilities(device: SceneDevice): DeviceCapability[] {
   const explicit = device.capabilities ?? []
   const text = `${device.type} ${device.proto} ${device.dataConfig ?? ''} ${device.name}`.toLowerCase()
   const inferred = new Set<DeviceCapability>(explicit)
@@ -60,20 +70,20 @@ export function inferDeviceCapabilities(device: SceneDevice): DeviceCapability[]
   return [...inferred]
 }
 
-export function isRuntimeDeviceConnected(device: SceneDevice) {
+function isLocalRuntimeDeviceConnected(device: SceneDevice) {
   return connectedStatuses.includes(device.status ?? '')
 }
 
-export function normalizeRuntimeDevices(devices: SceneDevice[]) {
+export function normalizeLocalRuntimeDevices(devices: SceneDevice[]) {
   return devices.map<RuntimeDevice>((device, index) => ({
     ...device,
-    id: getDeviceRuntimeId(device, index),
-    capabilities: inferDeviceCapabilities(device),
-    connected: isRuntimeDeviceConnected(device),
+    id: getSceneDeviceId(device, index),
+    capabilities: inferLocalDeviceCapabilities(device),
+    connected: isLocalRuntimeDeviceConnected(device),
   }))
 }
 
-export function inferTaskRequiredCapabilities(task: TaskRecord): DeviceCapability[] {
+function inferLocalTaskRequiredCapabilities(task: TaskRecord): DeviceCapability[] {
   const text = `${task.typeName} ${task.algoName} ${task.algoKey} ${task.dataSummary ?? ''}`.toLowerCase()
   const required = new Set<DeviceCapability>()
 
@@ -88,14 +98,55 @@ export function inferTaskRequiredCapabilities(task: TaskRecord): DeviceCapabilit
   return [...(task.binding?.inputCapabilities?.length ? task.binding.inputCapabilities : required)]
 }
 
-export function resolveSenseTaskRuntime(
+function getTaskStatusLabel(status: string) {
+  if (status === 'done') return '已完成'
+  if (status === 'running') return '运行中'
+  return '待运行'
+}
+
+function buildSenseTaskActions(status: string, runnable: boolean, issue: string) {
+  return [
+    {
+      key: 'start' as const,
+      label: '运行',
+      enabled: status !== 'running' && runnable,
+      disabledReason: status === 'running' ? '任务运行中。' : !runnable ? issue : '',
+    },
+    {
+      key: 'stop' as const,
+      label: '停止',
+      enabled: status === 'running',
+      disabledReason: status === 'running' ? '' : '任务尚未运行。',
+    },
+  ]
+}
+
+function getCapabilityLabel(capability: DeviceCapability) {
+  const labels: Record<DeviceCapability, string> = {
+    camera_stream: '视频',
+    radar_fusion: '雷达',
+    drone_stream: '无人机',
+    rsu_v2x: 'V2X',
+    signal_control: '信号',
+    edge_compute: '边缘',
+    vehicle_probe: '车端',
+    data_replay: '回放',
+  }
+  return labels[capability] ?? capability
+}
+
+function formatCapabilities(capabilities: DeviceCapability[]) {
+  return capabilities.length ? capabilities.map(getCapabilityLabel).join('/') : '通用输入'
+}
+
+export function resolveLocalSenseTaskRuntime(
   task: TaskRecord,
   scene: SceneRecord | null,
   devices: RuntimeDevice[],
   activeFocusPointId: string | null,
 ): SenseTaskRuntimeBinding {
   const focusPointId = task.binding?.focusPointId ?? activeFocusPointId ?? null
-  const requiredCapabilities = inferTaskRequiredCapabilities(task)
+  const requiredCapabilities = inferLocalTaskRequiredCapabilities(task)
   const explicitDeviceIds = new Set(task.binding?.deviceIds ?? [])
   const matchedByExplicit = explicitDeviceIds.size
     ? devices.filter((device) => explicitDeviceIds.has(device.id) || explicitDeviceIds.has(device.name))
@@ -126,25 +177,29 @@ export function resolveSenseTaskRuntime(
   return {
     task,
     scene,
+    status: task.status,
+    statusLabel: getTaskStatusLabel(task.status),
     focusPointId,
     requiredCapabilities,
     devices: matchedDevices,
     runnable: !issue,
     issue,
+    bindingLabel: !issue ? `${matchedDevices.length} 台设备 · ${formatCapabilities(requiredCapabilities)}` : issue,
+    actions: buildSenseTaskActions(task.status, !issue, issue),
   }
 }
 
-export function buildSceneRuntimeContext(input: {
+export function buildLocalSceneRuntimeContext(input: {
   scene: SceneRecord | null
   roadnet: RoadnetSceneAsset | null
   focusPoints: SenseHotspot[]
   senseTasks: TaskRecord[]
   activeFocusPointId: string | null
 }): SceneRuntimeContext {
-  const devices = normalizeRuntimeDevices(input.scene?.devices ?? [])
+  const devices = normalizeLocalRuntimeDevices(input.scene?.devices ?? [])
   const senseTasks = input.senseTasks
     .filter((task) => !input.scene || task.sceneId === input.scene.id)
-    .map((task) => resolveSenseTaskRuntime(task, input.scene, devices, input.activeFocusPointId))
+    .map((task) => resolveLocalSenseTaskRuntime(task, input.scene, devices, input.activeFocusPointId))
 
   return {
     scene: input.scene,
@@ -157,6 +212,7 @@ export function buildSceneRuntimeContext(input: {
       deviceCount: devices.length,
       connectedDeviceCount: devices.filter((device) => device.connected).length,
       runnableSenseTaskCount: senseTasks.filter((task) => task.runnable).length,
+      runningSenseTaskCount: input.senseTasks.filter((task) => task.status === 'running').length,
     },
   }
 }

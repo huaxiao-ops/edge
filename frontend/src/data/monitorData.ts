@@ -105,16 +105,20 @@ export interface TaskRecord {
   sceneName?: string
   parameterSummary?: string
   dataSummary?: string
-  binding?: SenseBinding
+  binding?: TaskBinding
 }
 
-export interface SenseBinding {
+export interface TaskBinding {
   sceneId: number | null
   focusPointId?: string | null
   deviceIds?: string[]
   inputCapabilities?: DeviceCapability[]
   dataSource?: string
   parameterPreset?: string
+  controlTargetId?: string
+  controlTargetType?: string
+  signalDeviceId?: string
+  spatialBindingId?: string
 }
 
 export interface PerceptionPoint {
@@ -247,7 +251,7 @@ export interface RegionFocusPoint {
 
 export interface SignalHeadConfig {
   label: string
-  phases: Record<number, 'r' | 'g' | 'y'>
+  phases: Record<string, 'r' | 'g' | 'y'>
 }
 
 export interface SceneRoadnetOption {
@@ -475,339 +479,6 @@ export const algoEntries: AlgoEntry[] = [
   { domain: 'control', key: 'cmts-gen', name: 'CMTS 方案生成', input: '相位配置 JSON', output: '.cmts 文件', metric: '方案合规率' },
 ]
 
-const scenesSeed: SceneRecord[] = [
-  {
-    id: 1,
-    name: '高速北 T 形路口',
-    roadnetId: 'gaosubei',
-    roadnetFormat: 'geojson',
-    roadnetFmt: 'GeoJSON 车道线 + 触发区',
-    roadnetSourceType: 'builtin',
-    roadnetFileName: null,
-    dataMode: '在线感知',
-    devices: [
-      {
-        type: 'RSU',
-        name: 'RSU-高速北主节点',
-        vendor: '海信',
-        proto: 'V2X',
-        endpoint: '192.168.11.66',
-        dataConfig: '在线消息流',
-        status: '已连接',
-        capabilities: ['rsu_v2x'],
-        role: '路侧消息接入',
-      },
-      {
-        type: '路侧摄像头',
-        name: '北向视频杆',
-        vendor: '大华',
-        proto: 'GB/T 28181',
-        endpoint: 'rtsp://10.10.1.18/live/main',
-        dataConfig: '主码流 1080p',
-        status: '已连接',
-        capabilities: ['camera_stream'],
-        role: '视频感知输入',
-      },
-      {
-        type: '雷达',
-        name: '冲突区融合节点',
-        vendor: 'RoboSense',
-        proto: '私有协议',
-        endpoint: '10.10.1.38:9001',
-        dataConfig: '雷视融合流',
-        status: '已连接',
-        capabilities: ['radar_fusion', 'camera_stream'],
-        role: '融合感知输入',
-      },
-      {
-        type: '无人机',
-        name: '高速北 DJI 观测机',
-        vendor: 'DJI',
-        proto: 'MAVLink',
-        endpoint: '192.168.31.88',
-        dataConfig: '目的地：高速北 T 形路口 · 高度：120m',
-        status: '已连接',
-        capabilities: ['drone_stream', 'camera_stream'],
-        role: '航拍视频输入',
-      },
-      {
-        type: '信号机',
-        name: '高速北路口控制机',
-        vendor: '海信',
-        proto: 'NTCIP',
-        endpoint: '10.10.1.6',
-        dataConfig: '相位状态订阅',
-        status: '待联动',
-        capabilities: ['signal_control'],
-        role: '信号控制执行',
-      },
-    ],
-  },
-  {
-    id: 3,
-    name: '嘉定示范区雷视融合场景',
-    roadnetId: 'jiading-platform-flow',
-    roadnetFormat: 'geojson',
-    roadnetFmt: 'GeoJSON 标线 + 雷视融合区',
-    roadnetSourceType: 'builtin',
-    roadnetFileName: null,
-    dataMode: '在线感知',
-    devices: [
-      {
-        type: '信号优先主机',
-        name: '优先主机9-1',
-        vendor: '电科',
-        proto: 'YX09',
-        endpoint: '192.168.11.25',
-        dataConfig: 'VLAN 11 · 网关 192.168.11.254 · 公交信号优先子系统',
-        status: '已连接',
-        capabilities: ['signal_control'],
-        role: '公交信号优先',
-      },
-      {
-        type: 'RSU',
-        name: 'RSU9-1',
-        vendor: '希迪',
-        proto: 'RSU09',
-        endpoint: '192.168.11.26',
-        dataConfig: 'VLAN 11 · 网关 192.168.11.254 · 智能网联车路协同系统',
-        status: '已连接',
-        capabilities: ['rsu_v2x'],
-        role: '车路协同接入',
-      },
-      {
-        type: 'MEC',
-        name: 'MEC',
-        vendor: '交信投',
-        proto: 'LK-MEC09',
-        endpoint: '192.168.11.27',
-        dataConfig: 'VLAN 11 · 网关 192.168.11.254 · 智能网联车路协同系统',
-        status: '已连接',
-        capabilities: ['edge_compute'],
-        role: '边缘计算',
-      },
-      {
-        type: '交换机',
-        name: '8光8电交换机（公交）',
-        vendor: '杰宝',
-        proto: 'GJ-SW09',
-        endpoint: '192.168.10.9',
-        dataConfig: 'VLAN 10 · 网关 192.168.10.254 · 网络通信系统',
-        status: '已连接',
-        capabilities: ['data_replay'],
-        role: '公交网络通信',
-      },
-      {
-        type: '雷视融合',
-        name: '雷视融合9-1',
-        vendor: '电科',
-        proto: 'LSRH9-1',
-        endpoint: '192.168.11.28',
-        dataConfig: 'VLAN 11 · 网关 192.168.11.254 · 视频融合检测系统',
-        status: '已连接',
-        capabilities: ['radar_fusion', 'camera_stream'],
-        role: '雷视融合感知',
-      },
-      {
-        type: '雷视融合',
-        name: '雷视融合9-2',
-        vendor: '电科',
-        proto: 'LSRH9-2',
-        endpoint: '192.168.11.29',
-        dataConfig: 'VLAN 11 · 网关 192.168.11.254 · 视频融合检测系统',
-        status: '已连接',
-        capabilities: ['radar_fusion', 'camera_stream'],
-        role: '雷视融合感知',
-      },
-      {
-        type: '交换机',
-        name: '2光4电交换机',
-        vendor: '杰宝',
-        proto: 'SW-GJ-9-4',
-        endpoint: '192.168.10.21',
-        dataConfig: 'VLAN 10 · 网关 192.168.10.254 · 网络通信系统',
-        status: '已连接',
-        capabilities: ['data_replay'],
-        role: '网络通信',
-      },
-      {
-        type: '交换机',
-        name: '2光4电交换机',
-        vendor: '杰宝',
-        proto: 'SW-GJ-9-5',
-        endpoint: '192.168.10.22',
-        dataConfig: 'VLAN 10 · 网关 192.168.10.254 · 网络通信系统',
-        status: '已连接',
-        capabilities: ['data_replay'],
-        role: '网络通信',
-      },
-      {
-        type: '无人机',
-        name: '感知无人机 DJI',
-        vendor: 'DJI',
-        proto: 'MAVLink',
-        endpoint: '192.168.11.36',
-        dataConfig: '目的地：融合感知区 · 高度：90m',
-        status: '已连接',
-        capabilities: ['drone_stream', 'camera_stream'],
-        role: '低空补盲感知',
-      },
-    ],
-  },
-  {
-    id: 4,
-    name: '路侧视频感知场景',
-    roadnetId: 'roadside-video-flow',
-    roadnetFormat: 'geojson',
-    roadnetFmt: 'GeoJSON 路侧地图元素 + 视频感知区',
-    roadnetSourceType: 'builtin',
-    roadnetFileName: null,
-    dataMode: '在线感知',
-    devices: [
-      {
-        type: '路侧摄像头',
-        name: '路侧广角摄像头',
-        vendor: '海康威视',
-        proto: 'RTSP',
-        endpoint: 'rtsp://192.168.41.20/intersection/main',
-        dataConfig: '路侧视频流 · 1080p',
-        status: '已连接',
-        capabilities: ['camera_stream'],
-        role: '视频感知输入',
-      },
-      {
-        type: 'MEC',
-        name: '路侧视频感知节点',
-        vendor: 'OpenClaw',
-        proto: '私有协议',
-        endpoint: '10.41.0.18:8080',
-        dataConfig: '视频目标检测结果汇聚',
-        status: '已加载',
-        capabilities: ['edge_compute', 'camera_stream'],
-        role: '算法感知输出',
-      },
-      {
-        type: '信号机',
-        name: '路侧场景信号控制机',
-        vendor: '海信',
-        proto: 'NTCIP',
-        endpoint: '10.41.0.6',
-        dataConfig: '相位状态订阅',
-        status: '待联动',
-        capabilities: ['signal_control'],
-        role: '控制联动执行',
-      },
-    ],
-  },
-]
-
-const senseTasksSeed: TaskRecord[] = [
-  {
-    id: 1,
-    typeName: '对象感知',
-    algoName: '高速北交通感知',
-    algoKey: 'gaosubei-traffic-detect',
-    status: 'ready',
-    sceneId: 1,
-    sceneName: '高速北 T 形路口',
-    parameterSummary: '标准阈值 · 采样 1s',
-    dataSummary: '无人机流 · 高速北 DJI 观测机',
-    binding: {
-      sceneId: 1,
-      focusPointId: null,
-      deviceIds: ['192.168.31.88', '10.10.1.38:9001'],
-      inputCapabilities: ['drone_stream', 'camera_stream', 'radar_fusion'],
-      dataSource: '无人机流',
-      parameterPreset: '标准阈值',
-    },
-  },
-  {
-    id: 2,
-    typeName: '对象感知',
-    algoName: 'YOLOv8',
-    algoKey: 'yolov8',
-    status: 'done',
-    sceneId: 1,
-    sceneName: '高速北 T 形路口',
-    parameterSummary: '轻量阈值 · 框置信度 0.35',
-    dataSummary: '雷达融合流 · 冲突区融合节点',
-    binding: {
-      sceneId: 1,
-      focusPointId: null,
-      deviceIds: ['10.10.1.38:9001'],
-      inputCapabilities: ['radar_fusion'],
-      dataSource: '雷达融合流',
-      parameterPreset: '轻量阈值',
-    },
-  },
-  {
-    id: 4,
-    typeName: '对象感知',
-    algoName: '雷视融合检测',
-    algoKey: 'radar-fusion-detect',
-    status: 'ready',
-    sceneId: 3,
-    sceneName: '嘉定示范区雷视融合场景',
-    parameterSummary: '标准阈值 · 采样 1s',
-    dataSummary: '雷达融合流 · 雷视融合感知节点',
-    binding: {
-      sceneId: 3,
-      focusPointId: null,
-      deviceIds: ['192.168.11.28', '192.168.11.29', '192.168.11.27'],
-      inputCapabilities: ['camera_stream', 'radar_fusion', 'edge_compute'],
-      dataSource: '雷达融合流',
-      parameterPreset: '标准阈值',
-    },
-  },
-  {
-    id: 5,
-    typeName: '对象感知',
-    algoName: '路侧视频感知',
-    algoKey: 'roadside-video-detect',
-    status: 'ready',
-    sceneId: 4,
-    sceneName: '路侧视频感知场景',
-    parameterSummary: '标准阈值 · 采样 1s',
-    dataSummary: '路侧摄像头流 · 路侧广角摄像头',
-    binding: {
-      sceneId: 4,
-      focusPointId: null,
-      deviceIds: ['rtsp://192.168.41.20/intersection/main', '10.41.0.18:8080'],
-      inputCapabilities: ['camera_stream', 'edge_compute'],
-      dataSource: '路侧摄像头流',
-      parameterPreset: '标准阈值',
-    },
-  },
-]
-
-const controlTasksSeed: TaskRecord[] = [
-  { id: 1, typeName: '直左冲突保护', algoName: 'LLM 冲突检测', algoKey: 'llm-conflict', status: 'done' },
-  { id: 2, typeName: '信号方案生成', algoName: '信号优化模型', algoKey: 'signal-opt', status: 'running' },
-  { id: 3, typeName: '信号方案下发', algoName: 'CMTS 方案生成', algoKey: 'cmts-gen', status: 'ready' },
-  {
-    id: 4,
-    typeName: '感知触发控制联动',
-    algoName: '信号优化模型',
-    algoKey: 'signal-opt',
-    status: 'ready',
-    sceneId: 3,
-    sceneName: '嘉定示范区雷视融合场景',
-    parameterSummary: '检测摘要 · 绿延约束',
-    dataSummary: '雷视融合检测 · 控制联动',
-  },
-  {
-    id: 5,
-    typeName: '感知触发控制联动',
-    algoName: '信号优化模型',
-    algoKey: 'signal-opt',
-    status: 'ready',
-    sceneId: 4,
-    sceneName: '路侧视频感知场景',
-    parameterSummary: '视频感知摘要 · 相位约束',
-    dataSummary: '路侧视频感知 · 控制联动',
-  },
-]
-
 export const regionRoads: number[][][] = [
   [[60, 520], [170, 470], [310, 445], [470, 454], [648, 420], [860, 448], [1040, 438]],
   [[90, 442], [214, 382], [380, 326], [566, 310], [760, 286], [1036, 304]],
@@ -834,7 +505,7 @@ export const senseHotspots: SenseHotspot[] = [
   { id: 'fallback-4', sceneKey: 'fallback', x: 932, y: 404, name: '路口 4', pin: 4, camera: '当前图像', bev: 'BEV 场景图' },
 ]
 
-export const signalConfig: SignalHeadConfig[] = [
+export const signalHeads: SignalHeadConfig[] = [
   { label: '北', phases: { 1: 'r', 2: 'r', 3: 'g', 4: 'r', 5: 'g', 6: 'r' } },
   { label: '西', phases: { 1: 'g', 2: 'r', 3: 'r', 4: 'r', 5: 'r', 6: 'g' } },
   { label: '南', phases: { 1: 'r', 2: 'g', 3: 'r', 4: 'g', 5: 'r', 6: 'r' } },
@@ -844,11 +515,3 @@ export const signalConfig: SignalHeadConfig[] = [
 ]
 
 export const phaseDurations = [30, 25, 20, 30, 25, 20]
-
-export function createSeedState() {
-  return {
-    scenes: structuredClone(scenesSeed),
-    senseTasks: structuredClone(senseTasksSeed),
-    controlTasks: structuredClone(controlTasksSeed),
-  }
-}

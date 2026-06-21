@@ -15,12 +15,18 @@
 | 方法 | 路径 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/api/sensor/tasks` | implemented | 获取感知任务列表 |
+| GET | `/api/sensor/tasks/draft` | implemented | 获取新增感知任务后端草稿默认值 |
+| POST | `/api/sensor/tasks/draft/view` | implemented | 根据当前草稿生成新增任务弹窗展示模型、选项、运行校验和保存门禁 |
 | POST | `/api/sensor/tasks` | implemented | 新增感知任务 |
 | PATCH | `/api/sensor/tasks/:id` | implemented | 修改感知任务 |
 | DELETE | `/api/sensor/tasks/:id` | implemented | 删除感知任务并清理运行态 |
 | POST | `/api/sensor/tasks/:id/start` | implemented | 启动任务 |
 | POST | `/api/sensor/tasks/:id/stop` | implemented | 停止任务 |
 | GET | `/api/sensor/tasks/:id/results` | implemented | 获取结果帧 |
+| GET | `/api/sensor/scenes/:sceneId/runtime` | implemented | 获取场景感知运行上下文 |
+| GET | `/api/sensor/page/view` | implemented | 获取感知页面展示模型 |
+| GET | `/api/sensor/parameter-schemas` | implemented | 获取算法/任务类型参数 schema |
+| POST | `/api/sensor/tasks/:id/bindings/check` | implemented | 校验已有任务或新增草稿的设备/数据源绑定 |
 | GET | `/api/perception/algorithms` | compatibility | 感知算法列表兼容路径 |
 | POST | `/api/perception/tasks/:id/start` | compatibility | 启动任务兼容路径 |
 | POST | `/api/perception/tasks/:id/stop` | compatibility | 停止任务兼容路径 |
@@ -83,6 +89,52 @@ Response:
 }
 ```
 
+## Create Sensor Draft
+
+`GET /api/sensor/tasks/draft?sceneId=`
+
+后端按平台配置、当前场景已登记数据源、任务类型候选、算法候选和参数 schema 生成新增感知任务草稿。前端应优先展示 `taskTypeOptions`、`algorithmOptions` 与 `dataSourceOptions`，不再自行把全局配置、全局算法表、`scene.dataSources` 或本地默认配置当作候选权威。
+
+Response excerpt:
+
+```json
+{
+  "ok": true,
+  "draft": {
+    "typeName": "对象感知",
+    "taskTypeOptions": [
+      {
+        "value": "object",
+        "label": "对象感知"
+      }
+    ],
+    "algoKey": "gaosubei-traffic-detect",
+    "algorithmOptions": [
+      {
+        "key": "gaosubei-traffic-detect",
+        "name": "高速北交通感知",
+        "domain": "sense"
+      }
+    ],
+    "sceneId": 1,
+    "paramPreset": "标准阈值",
+    "parameterValues": {
+      "confidence": 0.5,
+      "sampleInterval": 1,
+      "resultWindow": 30
+    },
+    "dataSource": "路侧摄像头流",
+    "dataSourceOptions": [
+      {
+        "value": "camera-source",
+        "label": "路侧摄像头流",
+        "detail": "rtsp://..."
+      }
+    ]
+  }
+}
+```
+
 ## Create Sensor Task
 
 `POST /api/sensor/tasks`
@@ -132,7 +184,8 @@ Validation expectation:
 - `sceneId` 应指向已有场景。
 - `deviceIds` 应来自该场景设备。
 - `inputCapabilities` 应与算法输入匹配。
-- 当前后端 v1 不强制校验全部绑定关系，前端已做运行前检查；后续可在后端补强。
+- 后端会在写入时规范化 `binding`，并在启动任务时重新计算运行态绑定。前端可以提前展示校验结果，但不能把前端校验当作最终放行依据。
+- 新建任务时前端应提交 `sceneId`、`dataSource`、`deviceIds`、`focusPointId`、`paramPreset` 和 `parameterValues` 等用户意图字段；`binding` 由后端归一化生成，旧版 `binding` 字段仅作为兼容输入。
 
 ## Update Sensor Task
 
@@ -187,6 +240,8 @@ Request body 可包含前端运行上下文：
   "binding": {}
 }
 ```
+
+启动时 Sensor 后端会读取当前任务、场景、设备、数据源和算法输入能力，重新执行 `resolve_sensor_task_runtime()`。若 `runnable=false`，接口返回错误并把 `task_runtime.error` 写成后端判定原因；前端只提交启动意图，不在页面侧维护最终运行 gate。
 
 Response:
 
@@ -267,15 +322,17 @@ Response:
 
 ## Fetch Results
 
-`GET /api/sensor/tasks/:id/results?since=&limit=`
+`GET /api/sensor/tasks/:id/results?limit=`
 
-兼容路径：`GET /api/perception/tasks/:id/results?since=&limit=`
+兼容路径：`GET /api/perception/tasks/:id/results?limit=`
+
+默认由后端 `task_runtime.cursor` 推进结果帧。`since` 仍可作为兼容/调试参数传入，但前端页面不应维护自己的感知结果游标。
 
 Query:
 
 | 参数 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `since` | number | runtime cursor | 从哪个 cursor 之后取帧 |
+| `since` | number | runtime cursor | 兼容参数；不传时以后端 runtime cursor 为准 |
 | `limit` | number | `1` | 每次最多 `20` 帧 |
 
 Response:
@@ -454,18 +511,27 @@ Response:
 
 ## Sensor Validation Rules
 
-前端运行前应检查：
+平台 store 会在新增任务草稿和运行前检查：
 
 - 任务已绑定场景。
 - 当前场景有设备。
 - 至少一个绑定设备或匹配能力设备处于 `已连接`、`已加载`、`回放中` 或 `在线`。
 - 设备能力覆盖任务 `inputCapabilities`。
+- 数据源是否在 Adapter 场景中登记，或可由旧设备 `dataConfig` 承接。
+- 参数 schema 是否可解析。
 
-后端后续应补充同等校验，避免直接调用 API 绕过前端检查。
+当前后端已实现：
+
+- `GET /api/sensor/tasks/draft`: 后端按平台配置、当前场景、数据源候选和参数 schema 返回新增感知任务草稿默认值。
+- `GET /api/sensor/parameter-schemas`: 按 `algoKey` / `taskType` 返回参数字段、模板和默认值。
+- `GET /api/sensor/scenes/:sceneId/runtime`: 返回场景设备分组、运行任务和 readiness。
+- `GET /api/sensor/page/view`: 返回 Sense 页面展示模型，包括 `stageTitle`、`stageSubtitle`、`footerItems`、任务卡片列表、状态标签、动作按钮、`query`、`totalTaskCount`、`filteredTaskCount` 和 `emptyText`。前端页面应优先渲染该 view，避免自行拼接任务状态、页脚统计、绑定文案和远端任务过滤结果。
+- `POST /api/sensor/tasks/:id/bindings/check`: 后端校验场景、设备、算法、数据源绑定，`taskId=0` 时支持新增草稿校验；草稿可提交扁平的 `sceneId`、`dataSource`、`deviceIds`、`paramPreset` 和 `parameterValues`，不要求前端构造 `binding`。
+
+新增感知任务弹窗不应直接调用 Sensor API；应由平台 store 读取 `parameter-schemas`、`scene runtime` 和 `bindings/check`，再把草稿 runtime、binding 和参数 schema 下发给组件展示。
 
 ## Planned Sensor Extensions
 
-- `POST /api/sensor/tasks/:id/bindings/check`: 后端校验场景、设备、算法、数据源绑定。
 - `GET /api/sensor/tasks/:id/events`: 单独获取事件流。
 - `GET /api/sensor/tasks/:id/metrics`: 单独获取运行指标。
 - `POST /api/sensor/tasks/:id/export`: 导出任务结果。

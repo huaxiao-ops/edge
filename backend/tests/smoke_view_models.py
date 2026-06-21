@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+
+def assert_true(condition: Any, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def configure_temp_instance() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="clawtlc-view-smoke-"))
+    repo_root = BACKEND_ROOT.parent
+    os.environ["CLAWTLC_INSTANCE_DIR"] = str(root / "instance")
+    os.environ["CLAWTLC_STATIC_ROOT"] = str(repo_root / "frontend" / "public")
+    os.environ["CLAWTLC_UPLOAD_ROOT"] = str(root / "uploads")
+    os.environ["CLAWTLC_DB_PATH"] = str(root / "instance" / "test.sqlite3")
+    return root
+
+
+def get_json(client: Any, path: str) -> dict[str, Any]:
+    response = client.get(path)
+    payload = response.get_json()
+    assert_true(response.status_code < 400, "%s returned %s" % (path, response.status_code))
+    assert_true(payload and payload.get("ok"), "%s returned non-ok payload" % path)
+    return payload
+
+
+def post_json(client: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    response = client.post(path, json=body)
+    payload = response.get_json()
+    assert_true(response.status_code < 400, "%s returned %s" % (path, response.status_code))
+    assert_true(payload and payload.get("ok"), "%s returned non-ok payload" % path)
+    return payload
+
+
+def run_smoke() -> dict[str, Any]:
+    configure_temp_instance()
+
+    from app.main import create_app
+
+    app = create_app()
+    client = app.test_client()
+
+    workspace = get_json(client, "/api/monitor/workspace")["workspace"]
+    scenes = workspace.get("scenes") or []
+    assert_true(scenes, "workspace has no scenes")
+    scene_id = int(scenes[0]["id"])
+
+    adapter_page = get_json(client, "/api/adapter/page/view?activeSceneId=%s" % scene_id)["view"]
+    assert_true(adapter_page.get("stage", {}).get("title"), "adapter page stage title missing")
+    assert_true(adapter_page.get("scenes"), "adapter page scenes missing")
+
+    sensor_page = get_json(client, "/api/sensor/page/view?sceneId=%s" % scene_id)["view"]
+    assert_true(sensor_page.get("stageTitle"), "sensor page stage title missing")
+    assert_true("tasks" in sensor_page, "sensor page tasks missing")
+
+    control_page = get_json(client, "/api/controller/page/view")["view"]
+    assert_true(control_page.get("stage", {}).get("syncLabel"), "controller page sync label missing")
+    assert_true("tasks" in control_page, "controller page tasks missing")
+
+    computer_page = get_json(client, "/api/computer/page/view?limit=20")["view"]
+    assert_true(computer_page.get("stage", {}).get("title"), "computer page stage title missing")
+    assert_true("algorithms" in computer_page, "computer page algorithms missing")
+
+    object_hub = get_json(client, "/api/object-hub?sceneId=%s" % scene_id)["hub"]
+    entities = object_hub.get("entities") or {}
+    assert_true(entities.get("Scene"), "object hub scenes missing")
+    assert_true(entities.get("DataSource"), "object hub data sources missing")
+    assert_true(entities.get("Device"), "object hub devices missing")
+
+    adapter_draft = post_json(
+        client,
+        "/api/adapter/scenes/draft/view",
+        {
+            "draft": {
+                "roadnetSourceType": "builtin",
+                "builtinRoadnetId": "gaosubei",
+                "roadnetFormat": "geojson",
+                "sumoImportMode": "package-path",
+                "dataSourceName": "smoke-source",
+                "dataSourceEndpoint": "rtsp://example/live",
+                "dataSourceType": "online",
+                "devices": [
+                    {
+                        "name": "smoke-camera",
+                        "type": "camera",
+                        "vendor": "test",
+                        "proto": "RTSP",
+                        "endpoint": "rtsp://example/live",
+                        "dataConfig": "main-stream",
+                    }
+                ],
+            }
+        },
+    )["view"]
+    assert_true(adapter_draft.get("canSave") is True, "adapter draft should be savable")
+    assert_true(adapter_draft.get("summary", {}).get("check"), "adapter draft check summary missing")
+
+    sensor_draft = post_json(
+        client,
+        "/api/sensor/tasks/draft/view",
+        {
+            "sceneId": scene_id,
+            "task": {
+                "typeName": "object-detection",
+                "algoKey": "roadside-video-detect",
+                "sceneId": scene_id,
+                "paramPreset": "standard",
+                "parameterValues": {"confidence": 0.5, "sampleInterval": 1, "resultWindow": 30},
+                "dataSource": "scene-source",
+                "deviceIds": [],
+            },
+        },
+    )["view"]
+    assert_true(sensor_draft.get("summary", {}).get("check"), "sensor draft check summary missing")
+    assert_true("canSave" in sensor_draft, "sensor draft canSave missing")
+
+    control_draft = post_json(
+        client,
+        "/api/controller/tasks/draft/view",
+        {
+            "sceneId": scene_id,
+            "task": {
+                "typeName": "signal-plan",
+                "algoKey": "green-wave-control",
+                "sceneId": scene_id,
+                "paramPreset": "execution-wait",
+                "parameterValues": {"ackTimeoutSeconds": 30, "retryLimit": 0},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            },
+        },
+    )["view"]
+    assert_true(control_draft.get("summary", {}).get("check"), "control draft check summary missing")
+    assert_true("canSave" in control_draft, "control draft canSave missing")
+
+    sense_task = next((task for task in workspace.get("senseTasks") or [] if task.get("sceneId") == scene_id), None)
+    assert_true(sense_task, "workspace has no sensor task for active scene")
+    started = post_json(client, "/api/perception/tasks/%s/start" % sense_task["id"], {})
+    assert_true(started.get("task", {}).get("status") == "running", "sensor task should start through perception engine")
+    jobs = get_json(client, "/api/computer/jobs?limit=5").get("jobs") or []
+    perception_job = next((job for job in jobs if (job.get("params") or {}).get("taskId") == sense_task["id"]), None)
+    assert_true(perception_job, "sensor start should create a Computer job")
+    assert_true(
+        ((perception_job.get("result") or {}).get("runner") or {}).get("implementation") == "perception_engine",
+        "Computer job should be handled by perception runner",
+    )
+    assert_true(perception_job.get("status") == "succeeded", "Computer perception job should use succeeded terminal state")
+    assert_true((perception_job.get("result") or {}).get("resultStore"), "Computer job result should expose ResultStore metadata")
+    result_payload = None
+    for _ in range(20):
+        result_payload = get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % sense_task["id"])
+        if result_payload.get("frames"):
+            break
+        time.sleep(0.05)
+    assert_true(result_payload and result_payload.get("frames"), "perception engine should return result frames")
+    assert_true(result_payload.get("view", {}).get("summary"), "perception result view summary missing")
+    perception_records = get_json(client, "/api/result-store/records?kind=perception&taskId=%s" % sense_task["id"]).get("records") or []
+    assert_true(perception_records, "ResultStore should index perception records")
+
+    control_task = next((task for task in workspace.get("controlTasks") or []), None)
+    assert_true(control_task, "workspace has no control task for active scene")
+    control_started = post_json(client, "/api/controller/tasks/%s/start" % control_task["id"], {})
+    assert_true(control_started.get("task", {}).get("computerJob", {}).get("status") == "succeeded", "control task should run through Computer")
+    command_id = control_started.get("task", {}).get("controlCommand", {}).get("commandId")
+    assert_true(command_id, "control task should create a command")
+    command = get_json(client, "/api/controller/commands/%s" % command_id)["command"]
+    assert_true(command.get("ack", {}).get("taskId") == control_task["id"], "control command ack should bind task id")
+    control_records = get_json(client, "/api/result-store/records?kind=control&taskId=%s" % control_task["id"]).get("records") or []
+    assert_true(control_records, "ResultStore should index control records")
+
+    return {
+        "ok": True,
+        "sceneId": scene_id,
+        "adapterStage": adapter_page["stage"]["title"],
+        "sensorStage": sensor_page["stageTitle"],
+        "controlSync": control_page["stage"]["syncLabel"],
+        "computerStage": computer_page["stage"]["title"],
+        "adapterDraft": adapter_draft["summary"]["check"],
+        "sensorDraft": sensor_draft["summary"]["check"],
+        "controlDraft": control_draft["summary"]["check"],
+        "perceptionResult": result_payload["view"]["summary"],
+        "resultRecords": len(perception_records) + len(control_records),
+        "controlCommand": command_id,
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(run_smoke(), ensure_ascii=False))
+
+

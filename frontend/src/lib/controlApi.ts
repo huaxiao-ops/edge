@@ -1,0 +1,690 @@
+import { getMonitorApiBaseUrl } from './workspaceApi'
+import type { WorkspaceTaskDraft } from './workspaceApi'
+import type { AlgoEntry, OptionItem, SceneDevice, TaskRecord } from '../data/monitorData'
+
+export type LiveLampColor = 'green' | 'yellow' | 'none'
+export type SignalLampColor = LiveLampColor | 'red'
+
+export interface SignalStatus {
+  control_mode: string
+  current_phase: number
+  phase_elapsed: number
+  phase_duration: number
+  phase_remaining: number
+  lamp: SignalLampColor
+  timestamp: number
+}
+
+export interface SignalDeviceStatus {
+  deviceId: string
+  status: string
+  source: string
+  signal: SignalStatus
+  phase: number
+  lamp: SignalLampColor
+  updatedAt: number
+}
+
+export interface GreenExtensionCommand {
+  commandId: string
+  deviceId: string
+  type: 'green-extension'
+  targetPhase: number
+  requestedSeconds: number
+  status: string
+  ack: {
+    state: string
+    duration: number
+    message: string
+    receivedAt: number
+  }
+  signal: SignalStatus
+  audit: Array<{
+    time: number
+    actor: string
+    action: string
+    detail: string
+  }>
+}
+
+export interface ControlTaskRuntimeBinding {
+  taskId: number
+  sceneId: number | null
+  status: TaskRecord['status']
+  statusLabel: string
+  requiredCapabilities: string[]
+  devices: SceneDevice[]
+  controlTarget?: {
+    targetId: string
+    targetType: string
+    label: string
+    deviceId: string
+    spatialBindingId: string
+  }
+  runnable: boolean
+  canSave?: boolean
+  issue: string
+  checkSummary?: string
+  actions: Array<{
+    key: 'start' | 'complete' | 'stop'
+    label: string
+    enabled: boolean
+    disabledReason: string
+  }>
+  signal: SignalStatus
+}
+
+export interface ControlTaskRuntimeSnapshot {
+  taskId: number
+  status: TaskRecord['status']
+  startedAt: number | null
+  updatedAt: number | null
+  stoppedAt: number | null
+  cursor: number
+  latestFrame: SignalStatus | null
+  source: string
+  error: string
+}
+
+export interface ControlTaskView {
+  taskId: number
+  status: TaskRecord['status']
+  runtime: ControlTaskRuntimeSnapshot
+  stagePoints: ControlStagePoint[]
+  events: LiveSignalEvent[]
+}
+
+export interface ControlPageFooterStat {
+  key: string
+  label: string
+  value: string
+}
+
+export interface ControlPageView {
+  query: string
+  totalTaskCount: number
+  filteredTaskCount: number
+  statusLabels: Record<TaskRecord['status'], string>
+  taskFeatures: Record<string, ControlTaskFeature[]>
+  tasks: Array<{
+    id: number
+    typeName: string
+    algoName: string
+    sceneName: string
+    status: TaskRecord['status']
+    statusLabel: string
+    features: ControlTaskFeature[]
+    issue: string
+    actions: ControlTaskRuntimeBinding['actions']
+  }>
+  candidates: ControlEffectCandidate[]
+  footerStats: ControlPageFooterStat[]
+  stage: {
+    syncLabel: string
+    footerStats: ControlPageFooterStat[]
+  }
+  emptyText: string
+}
+
+export interface ControlSceneRuntime {
+  sceneId: number | null
+  devices: SceneDevice[]
+  tasks: ControlTaskRuntimeBinding[]
+  readiness: {
+    deviceCount: number
+    signalDeviceCount: number
+    runnableControlTaskCount: number
+  }
+}
+
+export interface ControlTargetOption {
+  value: string
+  type: string
+  label: string
+  detail: string
+}
+
+export interface ControlParameterPreset {
+  key: string
+  label: string
+  description: string
+  defaults: Record<string, number>
+}
+
+export interface ControlTaskDraft {
+  typeName: string
+  taskTypeOptions: OptionItem[]
+  algoKey: string
+  algorithmOptions: AlgoEntry[]
+  sceneBinding: 'current' | 'select'
+  sceneId: number | null
+  paramPreset: string
+  parameterValues: Record<string, number>
+  dataSource: string
+  deviceIds: string[]
+  controlTargetId: string
+  controlTargetType: string
+  targetOptions: ControlTargetOption[]
+  parameterPresets: ControlParameterPreset[]
+}
+
+export interface ControlTaskDraftView {
+  draft: ControlTaskDraft
+  binding: ControlTaskRuntimeBinding
+  summary: {
+    algorithm: string
+    parameter: string
+    target: string
+    check: string
+  }
+  options: {
+    taskTypes: OptionItem[]
+    algorithms: AlgoEntry[]
+    targets: ControlTargetOption[]
+    parameterPresets: ControlParameterPreset[]
+  }
+  canSave: boolean
+}
+
+export interface LiveSignalFrame {
+  seq: string
+  time: string
+  timestamp: number
+  phase: number | null
+  lamp: LiveLampColor
+  elapsed: number | null
+  remaining: number | null
+  total: number | null
+  note: string
+}
+
+export interface LiveSignalEvent {
+  time: string
+  title: string
+  detail: string
+  tone: 'normal' | 'good' | 'warn'
+}
+
+export interface LiveSignalRun {
+  source: string
+  device: string
+  endpoint: string
+  peer: string
+  requestId: string
+  requestType: string
+  targetPhase: number
+  requestedSeconds: number
+  triggerRemaining: number
+  verifyWindow: number
+  result: string
+}
+
+export interface LiveSignalReplay {
+  run: LiveSignalRun
+  frames: LiveSignalFrame[]
+  events: LiveSignalEvent[]
+}
+
+export interface LiveSignalView extends LiveSignalReplay {
+  currentFrame: LiveSignalFrame
+  frameIndex: number
+  phaseLabel: string
+  lampLabel: string
+  signalHeads: Array<{ label: string; state: 'r' | 'g' | 'y' }>
+  summaryRows: Array<{ label: string; value: string; note: string }>
+}
+
+export type ControlFeatureKey = 'chain' | 'phase' | 'verify' | 'candidate' | 'event'
+export type ControlStageMode = 'chain' | 'phase' | 'verify' | 'table' | 'timeline'
+export type ControlResultPanel = 'phase' | 'verify' | 'candidate' | 'event'
+
+export interface ControlEffectMetric {
+  label: string
+  value: string
+  note: string
+}
+
+export interface ControlTaskFeature {
+  key: ControlFeatureKey
+  label: string
+  stageMode: ControlStageMode
+  resultPanel: ControlResultPanel
+  metrics: ControlEffectMetric[]
+}
+
+export interface ControlEffectCandidate {
+  id: string
+  phase: string
+  trigger: string
+  request: string
+  feedback: string
+  result: string
+  tone: 'good' | 'warn' | 'normal'
+  toneLabel: string
+}
+
+export interface ControlStagePoint {
+  label: string
+  title: string
+  detail: string
+  active?: boolean
+}
+
+export interface ControlEffects {
+  features: ControlTaskFeature[]
+  stagePoints: Record<ControlStageMode, ControlStagePoint[]>
+  candidates: ControlEffectCandidate[]
+}
+
+interface ReplayEnvelope {
+  ok: boolean
+  replay?: LiveSignalReplay
+  error?: string
+}
+
+interface SignalViewEnvelope {
+  ok: boolean
+  view?: LiveSignalView
+  error?: string
+}
+
+interface EffectsEnvelope {
+  ok: boolean
+  effects?: ControlEffects
+  error?: string
+}
+
+interface SignalStatusEnvelope {
+  ok: boolean
+  status?: SignalStatus
+  error?: string
+}
+
+interface SignalDeviceStatusEnvelope {
+  ok: boolean
+  status?: SignalDeviceStatus
+  error?: string
+}
+
+interface GreenExtensionEnvelope {
+  ok: boolean
+  command?: GreenExtensionCommand
+  error?: string
+}
+
+interface ControlCommandsEnvelope {
+  ok: boolean
+  commands?: GreenExtensionCommand[]
+  error?: string
+}
+
+interface ControlTaskEnvelope {
+  ok: boolean
+  task?: ControlTaskRuntimeSnapshot
+  error?: string
+}
+
+interface ControlTaskRecordEnvelope {
+  ok: boolean
+  task?: TaskRecord
+  error?: string
+}
+
+interface ControlTasksEnvelope {
+  ok: boolean
+  tasks?: TaskRecord[]
+  error?: string
+}
+
+interface ControlTaskDraftEnvelope {
+  ok: boolean
+  draft?: ControlTaskDraft
+  error?: string
+}
+
+interface ControlTaskDraftViewEnvelope {
+  ok: boolean
+  view?: ControlTaskDraftView
+  error?: string
+}
+
+interface ControlBindingEnvelope {
+  ok: boolean
+  binding?: ControlTaskRuntimeBinding
+  error?: string
+}
+
+interface ControlDeleteEnvelope {
+  ok: boolean
+  error?: string
+}
+
+interface ControlTaskViewEnvelope {
+  ok: boolean
+  view?: ControlTaskView
+  error?: string
+}
+
+interface ControlPageViewEnvelope {
+  ok: boolean
+  view?: ControlPageView
+  error?: string
+}
+
+interface ControlSceneRuntimeEnvelope {
+  ok: boolean
+  runtime?: ControlSceneRuntime
+  error?: string
+}
+
+export function createEmptySignalReplay(): LiveSignalReplay {
+  return {
+    run: {
+      source: '-',
+      device: '-',
+      endpoint: '-',
+      peer: '-',
+      requestId: '-',
+      requestType: '-',
+      targetPhase: 0,
+      requestedSeconds: 0,
+      triggerRemaining: 0,
+      verifyWindow: 0,
+      result: '暂无回放数据',
+    },
+    frames: [],
+    events: [],
+  }
+}
+
+export function createEmptySignalView(): LiveSignalView {
+  return {
+    ...createEmptySignalReplay(),
+    currentFrame: {
+      seq: '-',
+      time: '--:--:--',
+      timestamp: 0,
+      phase: null,
+      lamp: 'none',
+      elapsed: null,
+      remaining: null,
+      total: null,
+      note: '暂无回放数据',
+    },
+    frameIndex: 0,
+    phaseLabel: '无运行相位',
+    lampLabel: '灭灯/空相位',
+    signalHeads: [],
+    summaryRows: [],
+  }
+}
+
+export function createEmptyControlEffects(): ControlEffects {
+  return {
+    features: [
+      {
+        key: 'chain',
+        label: '执行链路',
+        stageMode: 'chain',
+        resultPanel: 'event',
+        metrics: [],
+      },
+    ],
+    stagePoints: {
+      chain: [],
+      phase: [],
+      verify: [],
+      table: [],
+      timeline: [],
+    },
+    candidates: [],
+  }
+}
+
+export async function fetchLiveSignalReplay() {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/control/signal/replay`)
+  const payload = (await response.json().catch(() => null)) as ReplayEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.replay) {
+    throw new Error(payload?.error || `信号回放接口请求失败: ${response.status}`)
+  }
+  return payload.replay
+}
+
+export async function fetchLiveSignalView(frameIndex?: number) {
+  const params = new URLSearchParams()
+  if (typeof frameIndex === 'number') {
+    params.set('frameIndex', String(frameIndex))
+  }
+  const suffix = params.toString() ? `?${params}` : ''
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/control/signal/view${suffix}`)
+  const payload = (await response.json().catch(() => null)) as SignalViewEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.view) {
+    throw new Error(payload?.error || `信号视图接口请求失败: ${response.status}`)
+  }
+  return payload.view
+}
+
+export async function fetchControlEffects(algoKey: string | undefined | null) {
+  const params = new URLSearchParams()
+  if (algoKey) {
+    params.set('algoKey', algoKey)
+  }
+  const suffix = params.toString() ? `?${params}` : ''
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/effects${suffix}`)
+  const payload = (await response.json().catch(() => null)) as EffectsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.effects) {
+    throw new Error(payload?.error || `控制效果接口请求失败: ${response.status}`)
+  }
+  return payload.effects
+}
+
+export async function fetchSignalStatus() {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/status`)
+  const payload = (await response.json().catch(() => null)) as SignalStatusEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.status) {
+    throw new Error(payload?.error || `信号状态接口请求失败: ${response.status}`)
+  }
+  return payload.status
+}
+
+export async function fetchSignalDeviceStatus(deviceId: string) {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/signals/${encodeURIComponent(deviceId)}/status`)
+  const payload = (await response.json().catch(() => null)) as SignalDeviceStatusEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.status) {
+    throw new Error(payload?.error || `信号机状态接口请求失败: ${response.status}`)
+  }
+  return payload.status
+}
+
+export async function requestGreenExtension(deviceId: string, input: { targetPhase: number; requestedSeconds: number }) {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/signals/${encodeURIComponent(deviceId)}/green-extension`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(input),
+  })
+  const payload = (await response.json().catch(() => null)) as GreenExtensionEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.command) {
+    throw new Error(payload?.error || `绿延命令下发失败: ${response.status}`)
+  }
+  return payload.command
+}
+
+export async function fetchControlCommands(limit = 50) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/commands?${params}`)
+  const payload = (await response.json().catch(() => null)) as ControlCommandsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.commands) {
+    throw new Error(payload?.error || `控制命令列表接口请求失败: ${response.status}`)
+  }
+  return payload.commands
+}
+
+export async function fetchSignalCommands(deviceId: string, limit = 50) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/signals/${encodeURIComponent(deviceId)}/commands?${params}`)
+  const payload = (await response.json().catch(() => null)) as ControlCommandsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.commands) {
+    throw new Error(payload?.error || `信号机命令列表接口请求失败: ${response.status}`)
+  }
+  return payload.commands
+}
+
+export async function fetchControlSceneRuntime(sceneId: number) {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/scenes/${sceneId}/runtime`)
+  const payload = (await response.json().catch(() => null)) as ControlSceneRuntimeEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.runtime) {
+    throw new Error(payload?.error || `控制运行上下文接口请求失败: ${response.status}`)
+  }
+  return payload.runtime
+}
+
+export async function fetchControlTasks() {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks`)
+  const payload = (await response.json().catch(() => null)) as ControlTasksEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.tasks) {
+    throw new Error(payload?.error || `控制任务列表接口请求失败: ${response.status}`)
+  }
+  return payload.tasks
+}
+
+export async function fetchControlTaskDraft(input: { sceneId?: number | null } = {}) {
+  const params = new URLSearchParams()
+  if (typeof input.sceneId === 'number') {
+    params.set('sceneId', String(input.sceneId))
+  }
+  const suffix = params.toString() ? `?${params}` : ''
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/draft${suffix}`)
+  const payload = (await response.json().catch(() => null)) as ControlTaskDraftEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.draft) {
+    throw new Error(payload?.error || `控制任务草稿接口请求失败: ${response.status}`)
+  }
+  return payload.draft
+}
+
+export async function fetchControlTaskDraftView(input: { sceneId?: number | null; task?: Partial<WorkspaceTaskDraft & TaskRecord> }) {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/draft/view`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      sceneId: input.sceneId ?? input.task?.sceneId ?? null,
+      task: input.task ?? null,
+    }),
+  })
+  const payload = (await response.json().catch(() => null)) as ControlTaskDraftViewEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.view) {
+    throw new Error(payload?.error || `控制任务草稿视图接口请求失败: ${response.status}`)
+  }
+  return payload.view
+}
+
+export async function checkControlTaskBinding(input: { taskId?: number; task?: Partial<WorkspaceTaskDraft & TaskRecord> }) {
+  const taskId = input.taskId ?? input.task?.id ?? 0
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}/bindings/check`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ task: input.task ?? null }),
+  })
+  const payload = (await response.json().catch(() => null)) as ControlBindingEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.binding) {
+    throw new Error(payload?.error || `控制任务绑定校验失败: ${response.status}`)
+  }
+  return payload.binding
+}
+
+export async function createControlTask(task: WorkspaceTaskDraft) {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ task }),
+  })
+  const payload = (await response.json().catch(() => null)) as ControlTaskRecordEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.task) {
+    throw new Error(payload?.error || `控制任务创建失败: ${response.status}`)
+  }
+  return payload.task
+}
+
+export async function updateControlTask(taskId: number, task: Partial<TaskRecord>) {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ task }),
+  })
+  const payload = (await response.json().catch(() => null)) as ControlTaskRecordEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.task) {
+    throw new Error(payload?.error || `控制任务更新失败: ${response.status}`)
+  }
+  return payload.task
+}
+
+export async function deleteControlTask(taskId: number) {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}`, {
+    method: 'DELETE',
+  })
+  const payload = (await response.json().catch(() => null)) as ControlDeleteEnvelope | null
+  if (!response.ok || !payload?.ok) {
+    throw new Error(payload?.error || `控制任务删除失败: ${response.status}`)
+  }
+}
+
+async function updateControlTaskRuntime(taskId: number, action: 'start' | 'complete' | 'stop') {
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}/${action}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  })
+  const payload = (await response.json().catch(() => null)) as ControlTaskEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.task) {
+    throw new Error(payload?.error || `控制任务${action}失败: ${response.status}`)
+  }
+  return payload.task
+}
+
+export function startControlTask(taskId: number) {
+  return updateControlTaskRuntime(taskId, 'start')
+}
+
+export function completeControlTask(taskId: number) {
+  return updateControlTaskRuntime(taskId, 'complete')
+}
+
+export function stopControlTask(taskId: number) {
+  return updateControlTaskRuntime(taskId, 'stop')
+}
+
+export async function fetchControlTaskView(taskId: number, featureKey: string) {
+  const params = new URLSearchParams()
+  params.set('featureKey', featureKey)
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}/view?${params}`)
+  const payload = (await response.json().catch(() => null)) as ControlTaskViewEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.view) {
+    throw new Error(payload?.error || `控制任务视图接口请求失败: ${response.status}`)
+  }
+  return payload.view
+}
+
+export async function fetchControlPageView(input: { query?: string } = {}) {
+  const params = new URLSearchParams()
+  if (input.query?.trim()) {
+    params.set('query', input.query.trim())
+  }
+  const suffix = params.toString() ? `?${params}` : ''
+  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/page/view${suffix}`)
+  const payload = (await response.json().catch(() => null)) as ControlPageViewEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.view) {
+    throw new Error(payload?.error || `控制页视图接口请求失败: ${response.status}`)
+  }
+  return payload.view
+}

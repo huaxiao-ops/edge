@@ -70,7 +70,7 @@ const HEIGHT = 620
 const PADDING = 54
 const SUMO_DEFAULT_LANE_WIDTH = 3.5
 
-export async function importRoadnetSceneFromFile(
+export async function importLocalRoadnetSceneFromFile(
   file: File,
   options: Omit<ImportRoadnetOptions, 'fileName' | 'text'>,
 ) {

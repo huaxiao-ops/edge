@@ -19,6 +19,40 @@ interface WorkspaceEnvelope {
 
 type TaskKind = 'sense' | 'control'
 
+export interface WorkspaceTaskDraft {
+  typeName: string
+  algoKey: string
+  sceneId?: number | null
+  paramPreset?: string
+  parameterValues?: Record<string, number>
+  dataSource?: string
+  deviceIds?: string[]
+  focusPointId?: string | null
+  controlTargetId?: string
+  controlTargetType?: string
+  binding?: TaskRecord['binding']
+}
+
+export interface WorkspaceSceneDraft {
+  name: string
+  roadnetId?: string
+  dataMode: string
+  devices?: Partial<SceneRecord['devices'][number]>[]
+  dataSourceDraft?: {
+    name?: string
+    endpoint?: string
+    sourceType?: string
+  }
+}
+
+export interface WorkspaceBuiltinSceneDraft extends WorkspaceSceneDraft {
+  roadnetId: string
+}
+
+export interface WorkspaceImportedSceneDraft extends WorkspaceSceneDraft {
+  roadnetFormat?: SceneRecord['roadnetFormat']
+}
+
 function getMonitorApiBase() {
   const fromEnv = String(import.meta.env.VITE_MONITOR_API_BASE ?? '').trim()
   if (fromEnv) {
@@ -83,17 +117,7 @@ export async function fetchMonitorWorkspace() {
   return requestWorkspace('/api/monitor/workspace')
 }
 
-export async function bootstrapMonitorWorkspace(workspace: MonitorWorkspaceSnapshot) {
-  return requestWorkspace('/api/monitor/workspace/bootstrap', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ workspace }),
-  })
-}
-
-export async function createBuiltinWorkspaceScene(scene: SceneRecord) {
+export async function createBuiltinWorkspaceScene(scene: WorkspaceBuiltinSceneDraft | SceneRecord) {
   return requestWorkspace('/api/monitor/workspace/scenes', {
     method: 'POST',
     headers: {
@@ -104,13 +128,11 @@ export async function createBuiltinWorkspaceScene(scene: SceneRecord) {
 }
 
 export async function createImportedWorkspaceScene(
-  scene: SceneRecord,
-  asset: RoadnetSceneAsset,
+  scene: WorkspaceImportedSceneDraft | SceneRecord,
   roadnetFile: File,
 ) {
   const formData = new FormData()
   formData.append('scene', JSON.stringify(scene))
-  formData.append('asset', JSON.stringify(asset))
   formData.append('roadnetFile', roadnetFile)
 
   return requestWorkspace('/api/monitor/workspace/scenes', {
@@ -135,7 +157,7 @@ export async function updateWorkspaceScene(sceneId: number, scene: Partial<Scene
   })
 }
 
-export async function createWorkspaceTask(kind: TaskKind, task: TaskRecord) {
+export async function createWorkspaceTask(kind: TaskKind, task: WorkspaceTaskDraft) {
   return requestWorkspace('/api/monitor/workspace/tasks', {
     method: 'POST',
     headers: {
