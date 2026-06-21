@@ -343,6 +343,141 @@
   z-index: 1;
 }
 
+.monitor-scroll {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  max-height: 100%;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.monitor-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.monitor-scroll::-webkit-scrollbar-track {
+  background: rgba(6, 19, 36, 0.36);
+  border-radius: 999px;
+}
+
+.monitor-scroll::-webkit-scrollbar-thumb {
+  background: rgba(122, 207, 255, 0.28);
+  border-radius: 999px;
+}
+
+.map-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 420px;
+  overflow: hidden;
+  border-radius: 24px;
+  background:
+    radial-gradient(circle at 54% 46%, rgba(37, 172, 255, 0.18), transparent 42%),
+    linear-gradient(135deg, #061324 0%, #081b31 52%, #04101e 100%);
+}
+
+.map-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    linear-gradient(rgba(105, 190, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(105, 190, 255, 0.045) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: radial-gradient(circle at center, #000 0%, transparent 72%);
+}
+
+.map-stage-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.map-stage-label,
+.map-stage-status {
+  position: absolute;
+  z-index: 2;
+  left: 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid rgba(122, 207, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(4, 15, 28, 0.68);
+  color: #dff7ff;
+  backdrop-filter: blur(14px);
+}
+
+.map-stage-label {
+  top: 18px;
+  padding: 9px 13px;
+}
+
+.map-stage-label strong {
+  color: #f4fbff;
+  font-size: 13px;
+}
+
+.map-stage-label span {
+  color: rgba(193, 225, 246, 0.78);
+  font-size: 12px;
+}
+
+.map-stage-status {
+  bottom: 18px;
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.map-stage-status.error {
+  color: #ffd7c2;
+  border-color: rgba(248, 170, 37, 0.3);
+}
+
+.maplibregl-ctrl-top-right {
+  top: 16px;
+  right: 16px;
+}
+
+.maplibregl-ctrl-group {
+  overflow: hidden;
+  border: 1px solid rgba(122, 207, 255, 0.2) !important;
+  border-radius: 14px !important;
+  background: rgba(4, 15, 28, 0.72) !important;
+  box-shadow: none !important;
+  backdrop-filter: blur(12px);
+}
+
+.maplibregl-ctrl-group button {
+  background-color: transparent !important;
+  filter: invert(1) opacity(0.78);
+}
+
+.stage-device-popup .maplibregl-popup-content {
+  display: grid;
+  gap: 4px;
+  min-width: 160px;
+  border: 1px solid rgba(122, 207, 255, 0.28);
+  border-radius: 14px;
+  background: rgba(5, 18, 32, 0.9);
+  color: #e8f8ff;
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(16px);
+}
+
+.stage-device-popup strong {
+  font-size: 13px;
+}
+
+.stage-device-popup span,
+.stage-device-popup small {
+  color: rgba(194, 225, 246, 0.78);
+  font-size: 12px;
+}
+
 .monitor-float {
   position: absolute;
   top: 32px;

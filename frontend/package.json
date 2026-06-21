@@ -10,6 +10,7 @@
     "build:sense-demo": "node scripts/build-bus-demo-sense.mjs"
   },
   "devDependencies": {
+    "@types/geojson": "^7946.0.16",
     "@vitejs/plugin-vue": "^6.0.7",
     "@xmldom/xmldom": "^0.9.10",
     "typescript": "~6.0.2",
@@ -17,6 +18,7 @@
     "vue-tsc": "^3.3.3"
   },
   "dependencies": {
+    "maplibre-gl": "^5.24.0",
     "pinia": "^3.0.4",
     "vue": "^3.5.35"
   }

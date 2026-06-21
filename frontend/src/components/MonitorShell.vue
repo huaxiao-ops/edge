@@ -58,7 +58,9 @@ function getLabel(side: SideKey) {
       </button>
       <div class="monitor-cap">{{ leftCap }}</div>
       <div class="side-rail-label">{{ leftCap }}</div>
-      <slot name="left" />
+      <div class="monitor-scroll">
+        <slot name="left" />
+      </div>
     </section>
 
     <section v-if="!hideRight" class="monitor-float" data-side="right">
@@ -73,7 +75,9 @@ function getLabel(side: SideKey) {
       </button>
       <div class="monitor-cap">{{ rightCap }}</div>
       <div class="side-rail-label">{{ rightCap }}</div>
-      <slot name="right" />
+      <div class="monitor-scroll">
+        <slot name="right" />
+      </div>
     </section>
   </div>
 </template>

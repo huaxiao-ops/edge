@@ -2,7 +2,7 @@
 import { computed, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
-import StageCanvas from '../../stage/StageCanvas.vue'
+import MapStage from '../../stage/MapStage.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import { resolvePerceptionAssetUrl } from '../../lib/perceptionApi'
 
@@ -197,11 +197,11 @@ watch(
 <template>
   <MonitorShell page-key="sense" left-cap="感知任务" right-cap="感知结果" :hide-right="true">
     <template #stage>
-      <div class="monitor-stage">
-        <div v-if="!store.collapsed.sense.left" class="stage-focus-area stage-focus-area-sense">
-          <StageCanvas mode="sense" />
-          <div class="sense-stage-select-bar">选择算法运行</div>
-        </div>
+        <div class="monitor-stage">
+          <div v-if="!store.collapsed.sense.left" class="stage-focus-area stage-focus-area-sense">
+          <MapStage mode="sense" />
+            <div class="sense-stage-select-bar">选择算法运行</div>
+          </div>
 
         <div v-else class="stage-focus-area stage-focus-area-sense">
           <div class="sense-result-stage">

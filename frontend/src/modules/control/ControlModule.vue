@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
-import StageCanvas from '../../stage/StageCanvas.vue'
+import MapStage from '../../stage/MapStage.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import ControlSignalPanel from './ControlSignalPanel.vue'
 import ControlStageOverlay from './ControlStageOverlay.vue'
@@ -53,7 +53,7 @@ onBeforeUnmount(() => {
   <MonitorShell page-key="control" left-cap="控制任务" right-cap="信号控制">
     <template #stage>
       <div class="monitor-stage">
-        <StageCanvas mode="control" />
+        <MapStage mode="control" />
         <ControlStageOverlay
           :task="activeControlTask"
           :feature="activeControlFeature"

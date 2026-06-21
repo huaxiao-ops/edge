@@ -40,6 +40,22 @@ export interface RoadnetFocusPoint {
   y: number
 }
 
+export interface RoadnetWebMapAsset {
+  engine: 'maplibre'
+  coordinateSystem: 'wgs84' | 'local'
+  lanesUrl: string
+  nodesUrl: string
+  devicesUrl: string
+  bounds: [number, number, number, number]
+  projection?: {
+    source: 'sumo-location' | 'manual-source-crs' | string
+    sourceCrs?: string
+    netOffset?: [number, number] | number[]
+    projParameter?: string
+  }
+  stats?: Record<string, number>
+}
+
 export interface RoadnetSceneAsset {
   key: RoadnetId
   name: string
@@ -61,6 +77,7 @@ export interface RoadnetSceneAsset {
   triggerAreas: RoadnetTriggerArea[]
   focusPoints: RoadnetFocusPoint[]
   primaryPath: StagePointTuple[]
+  webMap?: RoadnetWebMapAsset
 }
 
 export const FALLBACK_STAGE_VIEWPORT: RoadnetViewport = {

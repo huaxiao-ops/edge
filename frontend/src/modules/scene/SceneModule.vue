@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
-import StageCanvas from '../../stage/StageCanvas.vue'
+import MapStage from '../../stage/MapStage.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import type { DeviceCapability, SceneDataSource, SceneDevice, SceneSpatialBinding } from '../../data/monitorData'
 import type { SpatialBindingCandidate } from '../../lib/adapterApi'
@@ -436,9 +436,9 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
 
 <template>
   <MonitorShell page-key="scene" left-cap="场景接入" right-cap="场景详情">
-    <template #stage>
-      <div class="monitor-stage">
-        <StageCanvas mode="scene" />
+      <template #stage>
+        <div class="monitor-stage">
+        <MapStage mode="scene" />
         <div class="stage-caption stage-caption-scene">
           <strong>{{ useBackendScenePageView ? sceneStageView.title : activeScene?.name ?? '场景路网' }}</strong>
           <span>{{ useBackendScenePageView ? sceneStageView.subtitle : activeScene ? `${activeScene.roadnetSourceType === 'imported' ? '导入路网' : '已有路网'} · ${activeScene.roadnetFmt} · ${activeScene.dataMode}` : '选择场景后查看路网与设备挂接' }}</span>
