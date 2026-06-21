@@ -11,6 +11,15 @@
   --good: #22c77e;
   --warn: #f0a030;
   --red: #ef4444;
+  --ui-panel: rgba(5, 20, 38, 0.82);
+  --ui-panel-strong: rgba(7, 28, 52, 0.9);
+  --ui-card: rgba(4, 18, 34, 0.68);
+  --ui-card-hover: rgba(8, 34, 62, 0.78);
+  --ui-control: rgba(9, 38, 68, 0.76);
+  --ui-control-hover: rgba(14, 58, 96, 0.9);
+  --ui-danger: rgba(92, 24, 32, 0.72);
+  --ui-danger-hover: rgba(126, 32, 42, 0.82);
+  --ui-muted: #82abc6;
   --radius: 12px;
   color: var(--text);
   font-family: 'Bahnschrift', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
