@@ -92,4 +92,8 @@ def create_api_blueprint(store: PlatformStore) -> Blueprint:
     def roadnet_static(filename: str):
         return send_from_directory(store.static_root / "roadnets", filename)
 
+    @bp.get("/adapter-assets/<path:filename>")
+    def adapter_asset_static(filename: str):
+        return send_from_directory(store.upload_root, filename)
+
     return bp

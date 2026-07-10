@@ -104,7 +104,14 @@ def register_control_routes(
     @bp.get("/api/control/page/view")
     @bp.get("/api/controller/page/view")
     def control_page_runtime_view():
-        return ok(view=control_page_view(store.list_control_tasks(), scene_resolver=store.get_scene, query=str(request.args.get("query") or "")))
+        return ok(
+            view=control_page_view(
+                store.list_control_tasks(),
+                scene_resolver=store.get_scene,
+                start_issue_resolver=store.control_task_start_issue,
+                query=str(request.args.get("query") or ""),
+            )
+        )
 
     @bp.post("/api/control/tasks/<int:task_id>/start")
     @bp.post("/api/controller/tasks/<int:task_id>/start")

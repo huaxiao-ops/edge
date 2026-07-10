@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type {
   ControlEffectCandidate,
   ControlTaskFeature,
@@ -32,6 +32,79 @@ defineEmits<{
 
 const classificationGroups = computed(() => props.stationControl?.classificationGroups ?? [])
 const hasClassificationGroups = computed(() => classificationGroups.value.some((group) => group.count > 0))
+const stationResultScope = ref<'current' | 'all'>('current')
+const allCommandRows = computed(() => props.stationControl?.allCommands ?? [])
+const allEffectRows = computed(() => props.stationControl?.allEffects ?? [])
+const stationCommandRows = computed(() => {
+  if (stationResultScope.value === 'all' && allCommandRows.value.length) return allCommandRows.value
+  return props.commandRows
+})
+const stationEffectRows = computed(() => {
+  if (stationResultScope.value === 'all' && allEffectRows.value.length) return allEffectRows.value
+  return props.effectRows
+})
+const currentClassificationCount = computed(
+  () => props.stationControl?.currentClassificationCount ?? props.stationControl?.classifications?.length ?? 0,
+)
+const totalClassificationCount = computed(
+  () => props.stationControl?.totalClassificationCount ?? props.stationControl?.allClassifications?.length ?? currentClassificationCount.value,
+)
+const currentCommandCount = computed(() => props.stationControl?.currentCommandCount ?? props.commandRows.length)
+const totalCommandCount = computed(
+  () => props.stationControl?.totalCommandCount ?? (allCommandRows.value.length || currentCommandCount.value),
+)
+const currentEffectCount = computed(() => props.stationControl?.currentEffectCount ?? props.effectRows.length)
+const totalEffectCount = computed(
+  () => props.stationControl?.totalEffectCount ?? (allEffectRows.value.length || currentEffectCount.value),
+)
+const stationResultStats = computed(() => [
+  {
+    key: 'classification',
+    label: '公交分类',
+    value: stationResultScope.value === 'all' ? totalClassificationCount.value : currentClassificationCount.value,
+    total: totalClassificationCount.value,
+  },
+  {
+    key: 'command',
+    label: '控制指令',
+    value: stationResultScope.value === 'all' ? totalCommandCount.value : currentCommandCount.value,
+    total: totalCommandCount.value,
+  },
+  {
+    key: 'effect',
+    label: '效果评估',
+    value: stationResultScope.value === 'all' ? totalEffectCount.value : currentEffectCount.value,
+    total: totalEffectCount.value,
+  },
+])
+
+function clampPercent(value: number) {
+  if (!Number.isFinite(value)) return '4%'
+  return `${Math.max(4, Math.min(100, value))}%`
+}
+
+const stationFlowChart = computed(() => {
+  const rows =
+    stationResultScope.value === 'all' && allCommandRows.value.length ? allCommandRows.value.slice(-14) : props.commandRows
+  const effects = stationResultScope.value === 'all' && allEffectRows.value.length ? allEffectRows.value : props.effectRows
+  const effectByCommand = new Map(effects.map((row) => [`${row.commandId}-${row.busId}`, row]))
+  const maxRequest = Math.max(1, ...rows.map((row) => Math.abs(Number(row.requestedSeconds) || 0)))
+  const maxSaved = Math.max(1, ...effects.map((row) => Math.abs(Number(row.optimizationSeconds) || 0)))
+  const maxSpeed = Math.max(1, ...rows.map((row) => Math.abs(Number(row.targetSpeedKph) || 0)))
+  return rows.map((row, index) => {
+    const effect = effectByCommand.get(`${row.commandId}-${row.busId}`)
+    const savedSeconds = Math.abs(Number(effect?.optimizationSeconds) || 0)
+    const targetSpeed = Math.abs(Number(row.targetSpeedKph) || 0)
+    return {
+      key: `${row.commandId}-${row.busId}-${index}`,
+      label: row.triggerTime || row.busId,
+      requestPct: clampPercent(((Math.abs(Number(row.requestedSeconds) || 0) || 1) / maxRequest) * 100),
+      servedPct: clampPercent(((savedSeconds || (effect?.effective ? 1 : 0)) / maxSaved) * 100),
+      speedPct: clampPercent(((targetSpeed || 1) / maxSpeed) * 100),
+    }
+  })
+})
+const hasStationFlowChart = computed(() => stationFlowChart.value.length > 0)
 
 </script>
 
@@ -118,12 +191,36 @@ const hasClassificationGroups = computed(() => classificationGroups.value.some((
   </div>
 
   <div v-if="feature.resultPanel === 'command-table'" class="section-card station-control-combined-card">
-    <div class="section-title">进出站保障控制结果</div>
+    <div class="section-title">
+      <span>进出站保障控制结果</span>
+      <div class="control-result-tabs" aria-label="控制结果范围">
+        <button
+          type="button"
+          :class="{ active: stationResultScope === 'current' }"
+          @click="stationResultScope = 'current'"
+        >
+          当前
+        </button>
+        <button
+          type="button"
+          :class="{ active: stationResultScope === 'all' }"
+          @click="stationResultScope = 'all'"
+        >
+          全部
+        </button>
+      </div>
+    </div>
     <div class="station-control-stack">
       <section class="station-control-block station-control-classification-block">
         <div class="station-control-block-head">
           <strong>公交分类与控制策略</strong>
-          <span>{{ stationControl?.classifications?.length ?? 0 }} 辆/对</span>
+          <span>{{ stationResultScope === 'all' ? totalClassificationCount : currentClassificationCount }} / {{ totalClassificationCount }} 辆/对</span>
+        </div>
+        <div class="bus-priority-kpis flow">
+          <article v-for="stat in stationResultStats" :key="stat.key" :class="{ good: stat.value > 0 }">
+            <span>{{ stat.label }}</span>
+            <strong>{{ stat.value }} / {{ stat.total }}</strong>
+          </article>
         </div>
         <div v-if="hasClassificationGroups" class="station-control-class-grid">
           <article
@@ -155,12 +252,37 @@ const hasClassificationGroups = computed(() => classificationGroups.value.some((
         <div v-else class="empty-panel compact">启动进出站保障任务后显示准点、早到、晚到分类。</div>
       </section>
 
+      <section v-if="hasStationFlowChart" class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>公交优先结果趋势</strong>
+          <span>{{ stationFlowChart.length }} 个触发点</span>
+        </div>
+        <div class="bus-priority-chart-card">
+          <div class="bus-priority-chart-head">
+            <strong>请求 / 生效 / 速度目标</strong>
+            <span>{{ stationResultScope === 'all' ? '全量记录' : '最近触发' }}</span>
+          </div>
+          <div class="bus-priority-series-chart">
+            <div v-for="point in stationFlowChart" :key="point.key" class="bus-series-column" :title="point.label">
+              <i class="vehicle" :style="{ height: point.requestPct }"></i>
+              <i class="bus" :style="{ height: point.servedPct }"></i>
+              <em :style="{ height: point.speedPct }"></em>
+            </div>
+          </div>
+          <div class="bus-priority-legend">
+            <span>请求秒数</span>
+            <span class="bus">优化生效</span>
+            <span class="speed">速度目标</span>
+          </div>
+        </div>
+      </section>
+
       <section class="station-control-block">
         <div class="station-control-block-head">
           <strong>控制指令</strong>
-          <span>{{ commandRows.length }} 条</span>
+          <span>{{ stationCommandRows.length }} / {{ totalCommandCount }} 条</span>
         </div>
-        <div v-if="commandRows.length" class="table-wrap station-control-table">
+        <div v-if="stationCommandRows.length" class="table-wrap station-control-table">
           <table class="data-table">
             <thead>
               <tr>
@@ -171,7 +293,7 @@ const hasClassificationGroups = computed(() => classificationGroups.value.some((
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in commandRows" :key="row.commandId">
+              <tr v-for="row in stationCommandRows" :key="row.commandId">
                 <td><span class="control-candidate-id">{{ row.busId }}</span></td>
                 <td>
                   <span class="control-candidate-tone" :class="row.tone || 'normal'">{{ row.classificationLabel || '-' }}</span>
@@ -206,9 +328,9 @@ const hasClassificationGroups = computed(() => classificationGroups.value.some((
       <section class="station-control-block">
         <div class="station-control-block-head">
           <strong>控制效果</strong>
-          <span>{{ effectRows.length }} 条</span>
+          <span>{{ stationEffectRows.length }} / {{ totalEffectCount }} 条</span>
         </div>
-        <div v-if="effectRows.length" class="table-wrap station-control-table">
+        <div v-if="stationEffectRows.length" class="table-wrap station-control-table">
           <table class="data-table">
             <thead>
               <tr>
@@ -220,7 +342,7 @@ const hasClassificationGroups = computed(() => classificationGroups.value.some((
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in effectRows" :key="`${row.commandId}-${row.busId}`">
+              <tr v-for="row in stationEffectRows" :key="`${row.commandId}-${row.busId}`">
                 <td><span class="control-candidate-id">{{ row.busId }}</span></td>
                 <td>
                   {{ row.expectedDownstreamArrivalTime ?? '-' }}

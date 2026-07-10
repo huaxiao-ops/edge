@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .config import PHASE_DURATIONS, SIGNAL_HEADS
 from .devices import SignalController, get_signal_controller
@@ -1206,10 +1206,18 @@ def control_task_view(task: Dict[str, Any], runtime: Dict[str, Any], feature_key
     }
 
 
-def _control_task_page_row(task: Dict[str, Any], scene: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _control_task_page_row(
+    task: Dict[str, Any],
+    scene: Optional[Dict[str, Any]] = None,
+    start_issue_resolver: Optional[Callable[[Dict[str, Any]], str]] = None,
+) -> Dict[str, Any]:
     features = control_effects(str(task.get("algoKey") or "")).get("features", [])
     runtime = resolve_control_task_runtime(task, scene) if scene else None
     status = str(task.get("status") or "ready")
+    issue = str((runtime or {}).get("issue") or "")
+    if not issue and start_issue_resolver:
+        issue = str(start_issue_resolver(task) or "")
+    runnable = bool((runtime or {}).get("runnable")) and not issue
     return {
         "id": task.get("id"),
         "typeName": str(task.get("typeName") or "控制任务"),
@@ -1218,8 +1226,8 @@ def _control_task_page_row(task: Dict[str, Any], scene: Optional[Dict[str, Any]]
         "status": status,
         "statusLabel": CONTROL_STATUS_LABELS.get(status, status),
         "features": features,
-        "issue": str((runtime or {}).get("issue") or ""),
-        "actions": (runtime or {}).get("actions") or _control_task_actions(status, False, "控制任务未绑定场景。"),
+        "issue": issue,
+        "actions": _control_task_actions(status, runnable, issue),
     }
 
 
@@ -1227,6 +1235,7 @@ def control_page_view(
     tasks: List[Dict[str, Any]],
     signal_run: Optional[Dict[str, Any]] = None,
     scene_resolver: Optional[Any] = None,
+    start_issue_resolver: Optional[Callable[[Dict[str, Any]], str]] = None,
     query: str = "",
 ) -> Dict[str, Any]:
     run = signal_run or LIVE_SIGNAL_REPLAY["run"]
@@ -1239,6 +1248,7 @@ def control_page_view(
         _control_task_page_row(
             task,
             scene_resolver(int(task.get("sceneId"))) if scene_resolver and task.get("sceneId") is not None else None,
+            start_issue_resolver,
         )
         for task in tasks
     ]

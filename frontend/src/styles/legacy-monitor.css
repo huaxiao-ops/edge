@@ -3312,11 +3312,18 @@ button.task-card-main {
   gap: 12px;
 }
 
+.station-control-combined-card > .section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .station-control-stack {
   display: grid;
   flex: 1;
   min-height: 0;
-  grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) minmax(0, 1fr);
   gap: 14px;
 }
 

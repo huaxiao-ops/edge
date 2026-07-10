@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import os
 import shutil
 import time
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
 from .store import json_dumps, json_loads, now_iso, safe_id
+from .sumo_web_assets import build_sumo_web_assets, parse_location as parse_sumo_location
 
 
 STAGE_WIDTH = 1100
@@ -97,6 +100,23 @@ class SumoPackageService:
             str(scene_patch.get("name") or manifest["name"]),
             sumocfg_path=sumocfg_path,
         )
+        web_asset_dir = root / "_web_roadnet"
+        web_map = build_sumo_web_assets(
+            net_path,
+            scenario,
+            web_asset_dir,
+            self._public_asset_prefix(web_asset_dir),
+            str(scene_patch.get("sourceCrs") or ""),
+            build_sumo_devices(root, scenario) + list(scene_patch.get("devices") or []),
+        )
+        asset["webMap"] = web_map
+        asset["sourceBounds"] = {
+            "min_lng": web_map["bounds"][0],
+            "min_lat": web_map["bounds"][1],
+            "max_lng": web_map["bounds"][2],
+            "max_lat": web_map["bounds"][3],
+        }
+        asset["stats"] = {**asset.get("stats", {}), **web_map.get("stats", {})}
         result_tables = read_result_tables(root, manifest)
         semantic_objects = scene_patch.get("semanticObjects") if isinstance(scene_patch.get("semanticObjects"), dict) else {}
         sumo_context = {
@@ -105,6 +125,7 @@ class SumoPackageService:
             "resultTables": result_tables["tables"],
             "resultSummary": result_tables["summary"],
             "traciContract": build_traci_contract(root, scenario),
+            "webMap": web_map,
         }
         data_sources = build_sumo_data_sources(root, manifest, scenario, result_tables)
         draft_source = self._data_source_from_draft(scene_patch, len(data_sources) + 1)
@@ -149,6 +170,7 @@ class SumoPackageService:
                 "sumocfgPath": str(sumocfg_path) if sumocfg_path else "",
                 "packageRoot": str(root),
                 "packageId": manifest["packageId"],
+                "webAssetRoot": str(web_asset_dir),
             },
         )
         context = {
@@ -157,6 +179,13 @@ class SumoPackageService:
             "sumo": sumo_context,
         }
         return {"scene": context["scene"], "context": context, "manifest": manifest}
+
+    def _public_asset_prefix(self, path: Path) -> str:
+        upload_root = self.store.upload_root.resolve()
+        resolved = path.resolve()
+        if not is_relative_to(resolved, upload_root):
+            raise ValueError("标准地图资产不在上传目录内。")
+        return "/adapter-assets/%s" % quote(rel(upload_root, resolved), safe="/")
 
     def _data_source_from_draft(self, scene_patch: Dict[str, Any], index: int) -> Optional[Dict[str, Any]]:
         draft = scene_patch.get("dataSourceDraft") if isinstance(scene_patch.get("dataSourceDraft"), dict) else {}
@@ -286,7 +315,16 @@ class SumoPackageService:
         return sorted(scenarios, key=scenario_score, reverse=True)[0]
 
     def _package_id(self, root: Path) -> str:
-        return safe_id(normalize_package_name(root.stem if root.is_file() else root.name))
+        upload_package_root = (self.store.upload_root / SUMO_PACKAGE_ROOT).resolve()
+        resolved = root.resolve()
+        if resolved.parent == upload_package_root:
+            return resolved.name
+        name = normalize_package_name(root.stem if root.is_file() else root.name)
+        ascii_slug = "".join(ch if (ch.isascii() and ch.isalnum()) else "-" for ch in name.lower())
+        while "--" in ascii_slug:
+            ascii_slug = ascii_slug.replace("--", "-")
+        digest = hashlib.sha1(str(root).encode("utf-8")).hexdigest()[:10]
+        return "%s-%s" % (ascii_slug.strip("-") or "sumo-package", digest)
 
 
 def parse_sumo_scenario(root: Path, sumocfg_path: Path) -> Dict[str, Any]:
@@ -312,6 +350,7 @@ def parse_sumo_scenario(root: Path, sumocfg_path: Path) -> Dict[str, Any]:
     route_stats = merge_stats([parse_route_file(path) for path in route_files])
     additional_stats = merge_additional_stats([parse_additional_file(path) for path in additional_files])
     roadnet_stats = parse_net_stats(net_file)
+    projection = parse_net_projection(net_file)
     signals = parse_signals(net_file)
     scenario = {
         "id": safe_id(sumocfg_path.stem),
@@ -327,6 +366,7 @@ def parse_sumo_scenario(root: Path, sumocfg_path: Path) -> Dict[str, Any]:
             "stepLength": node_value(first_child(time_node, "step-length")) or "1",
         },
         "roadnetStats": roadnet_stats,
+        "projection": projection,
         "routeStats": route_stats,
         "additionalStats": additional_stats,
         "busLines": route_stats.get("busLines", []),
@@ -348,6 +388,7 @@ def scenario_from_net(root: Path, net_path: Path) -> Dict[str, Any]:
         "outputFiles": [],
         "time": {"begin": "0", "end": "", "stepLength": "1"},
         "roadnetStats": parse_net_stats(net_path),
+        "projection": parse_net_projection(net_path),
         "routeStats": {},
         "additionalStats": {},
         "busLines": [],
@@ -374,6 +415,19 @@ def parse_net_stats(path: Path) -> Dict[str, Any]:
         "connectionCount": len(connections),
         "trafficLightCount": len(tls),
         "phaseCount": len(phases),
+    }
+
+
+def parse_net_projection(path: Path) -> Dict[str, Any]:
+    root = parse_xml(path)
+    location = parse_sumo_location(root)
+    proj = str(location.get("projParameter") or "").strip()
+    return {
+        "projParameter": proj,
+        "netOffset": location.get("netOffset") or [0, 0],
+        "convBoundary": location.get("convBoundary") or [],
+        "origBoundary": location.get("origBoundary") or [],
+        "requiresSourceCrs": not bool(proj and proj != "!"),
     }
 
 

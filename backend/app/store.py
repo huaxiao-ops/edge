@@ -9,7 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from . import seed
 from .computer import build_runner_registry, execute_runner, initial_job_result, started_job_result
@@ -2007,6 +2007,19 @@ class PlatformStore:
         self._save_runtime(runtime)
         return runtime
 
+    def control_task_start_issue(self, task: Dict[str, Any]) -> str:
+        scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
+        binding = resolve_control_task_runtime(task, scene)
+        if not binding["runnable"]:
+            return str(binding.get("issue") or "控制任务无法运行。")
+        if not self._is_station_priority_control_task(task, scene):
+            return ""
+        try:
+            self._ensure_control_perception_prerequisites(task, scene)
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
     def _save_control_task_start_error(self, task_id: int, message: str) -> Dict[str, Any]:
         runtime = self.get_runtime(task_id)
         runtime.update(
@@ -2038,6 +2051,8 @@ class PlatformStore:
                 )
 
     def _ensure_control_perception_prerequisites(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> None:
+        if not self._is_station_priority_control_task(task, scene):
+            return
         if not scene or not task.get("sceneId"):
             raise ValueError("控制任务启动前需要先选择对应场景。")
         issues = self._control_perception_prerequisite_issues(int(task["sceneId"]))
@@ -3993,17 +4008,26 @@ class PlatformStore:
 
     def imported_roadnet_assets(self) -> Dict[str, Any]:
         with self.connect() as conn:
-            rows = conn.execute("SELECT roadnet_id, asset_json FROM roadnet_assets").fetchall()
-        return {row["roadnet_id"]: json_loads(row["asset_json"], {}) for row in rows}
+            rows = conn.execute("SELECT roadnet_id, asset_json, upload_meta_json FROM roadnet_assets").fetchall()
+        return {
+            row["roadnet_id"]: self._normalize_roadnet_asset_urls(
+                json_loads(row["asset_json"], {}),
+                json_loads(row["upload_meta_json"], {}),
+            )
+            for row in rows
+        }
 
     def get_roadnet_asset(self, roadnet_id: str) -> Optional[Dict[str, Any]]:
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT asset_json FROM roadnet_assets WHERE roadnet_id = ?",
+                "SELECT asset_json, upload_meta_json FROM roadnet_assets WHERE roadnet_id = ?",
                 (roadnet_id,),
             ).fetchone()
         if row:
-            return json_loads(row["asset_json"], {})
+            return self._normalize_roadnet_asset_urls(
+                json_loads(row["asset_json"], {}),
+                json_loads(row["upload_meta_json"], {}),
+            )
         path = self.static_root / "roadnets" / ("%s.json" % roadnet_id)
         if path.exists():
             return json_loads(path.read_text(encoding="utf-8"), {})
@@ -4024,6 +4048,34 @@ class PlatformStore:
                 """,
                 (roadnet_id, json_dumps(asset), json_dumps(upload_meta), roadnet_id, ts, ts),
             )
+
+    def _normalize_roadnet_asset_urls(self, asset: Dict[str, Any], upload_meta: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(asset, dict):
+            return asset
+        web_map = asset.get("webMap")
+        if not isinstance(web_map, dict):
+            return asset
+        web_asset_root = Path(str((upload_meta or {}).get("webAssetRoot") or ""))
+        if not str(web_asset_root):
+            return asset
+        try:
+            resolved_root = web_asset_root.expanduser().resolve()
+            upload_root = self.upload_root.resolve()
+            resolved_root.relative_to(upload_root)
+        except Exception:
+            return asset
+
+        public_prefix = "/adapter-assets/%s" % quote(
+            str(resolved_root.relative_to(upload_root)).replace("\\", "/"),
+            safe="/",
+        )
+        normalized_web_map = {
+            **web_map,
+            "lanesUrl": "%s/lanes.geojson" % public_prefix,
+            "nodesUrl": "%s/nodes.geojson" % public_prefix,
+            "devicesUrl": "%s/devices.json" % public_prefix,
+        }
+        return {**asset, "webMap": normalized_web_map}
 
     def next_id(self, conn: sqlite3.Connection, table: str) -> int:
         row = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM %s" % table).fetchone()
