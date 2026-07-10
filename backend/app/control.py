@@ -705,6 +705,13 @@ def _find_control_binding_target(task: Dict[str, Any], scene: Optional[Dict[str,
             ),
             None,
         )
+        if (
+            not matched_device
+            and matched_binding
+            and str(matched_binding.get("targetType") or "") == "signal"
+            and signal_devices
+        ):
+            matched_device = signal_devices[0]
     elif signal_devices:
         matched_device = signal_devices[0]
 
