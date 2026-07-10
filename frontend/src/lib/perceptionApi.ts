@@ -107,9 +107,53 @@ export interface SensorResultView {
     bevUrl?: string | null
     bevType?: string | null
   }
-  objects: Array<{ id: string; type: string; label?: string }>
-  events: Array<{ id: string; label: string }>
+  objects: Array<{
+    id: string
+    type: string
+    label?: string
+    center?: { x: number; y: number }
+    timestamp?: number
+    simTimeS?: number
+    longitude?: number
+    latitude?: number
+    speedKph?: number
+    speedMps?: number
+    headingDeg?: number
+    edgeId?: string
+    laneId?: string
+    lanePositionM?: number
+    positionM?: number
+    distanceToJ9StopLineM?: number
+    stage?: string
+  }>
+  events: Array<{
+    id: string
+    label: string
+    type?: string
+    busId?: string
+    stationId?: string
+    stationName?: string
+    eventKind?: string
+    fieldLabel?: string
+    simTimeS?: number
+    relativeSimTimeS?: number
+    eventTime?: number
+  }>
+  states: Array<{
+    id: string
+    type: string
+    label: string
+    laneId?: string
+    queueVehicleCount?: number
+    queueLengthM?: number
+    stoppedVehicleCount?: number
+    averageSpeedKph?: number
+    tailPositionM?: number
+    frontQueueVehicles?: string[]
+    runState?: string
+  }>
   objectStats: string[]
+  stateStats: string[]
   badges: string[]
 }
 

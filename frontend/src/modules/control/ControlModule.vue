@@ -1,18 +1,15 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
-import MapStage from '../../stage/MapStage.vue'
 import { useMonitorStore } from '../../stores/monitor'
+import { resolvePerceptionAssetUrl } from '../../lib/perceptionApi'
 import ControlSignalPanel from './ControlSignalPanel.vue'
-import ControlStageOverlay from './ControlStageOverlay.vue'
 import ControlTaskWorkbench from './ControlTaskWorkbench.vue'
 
 const store = useMonitorStore()
 const {
-  currentPhase,
   controlTaskBusy,
-  signalStatusError,
   liveFrameIndex,
   controlPageView,
   activeControlTaskId,
@@ -25,10 +22,61 @@ const {
   liveSummaryRows,
   activeControlTask,
   activeControlFeature,
-  activeControlStagePoints,
+  activeControlTaskView,
   activeControlEvents,
+  activeControlCommandRows,
+  activeControlEffectRows,
 } = storeToRefs(store)
 let liveTimer: number | null = null
+const CONTROL_REPLAY_REFRESH_MS = 2000
+
+const stationControl = computed(() => activeControlTaskView.value?.stationControl ?? null)
+const simulationMedia = computed(() => stationControl.value?.media ?? null)
+const controlPlaybackRunning = computed(
+  () => activeControlTask.value?.status === 'running' && activeControlTaskView.value?.runtime.status === 'running',
+)
+const simulationUrl = computed(() => {
+  const url = resolvePerceptionAssetUrl(simulationMedia.value?.cameraUrl || simulationMedia.value?.bevUrl || '')
+  return controlPlaybackRunning.value ? url : freezeSvgAnimation(url)
+})
+const simulationTitle = computed(() => {
+  return '结果查看'
+})
+const simulationSubtitle = computed(() => {
+  const source = stationControl.value?.sourceLabel || stationControl.value?.source || controlPageView.value.stage.syncLabel
+  const simTime = typeof stationControl.value?.simTimeS === 'number' ? `仿真 ${stationControl.value.simTimeS.toFixed(1)}s` : '等待回放'
+  return `${source} · ${simTime}`
+})
+const resultSummary = computed(() => {
+  if (stationControl.value) {
+    const currentCommands = stationControl.value.currentCommandCount ?? activeControlCommandRows.value.length
+    const totalCommands = stationControl.value.totalCommandCount ?? currentCommands
+    const currentEffects = stationControl.value.currentEffectCount ?? activeControlEffectRows.value.length
+    const totalEffects = stationControl.value.totalEffectCount ?? currentEffects
+    return `控制指令 ${currentCommands}/${totalCommands} 条 · 控制效果 ${currentEffects}/${totalEffects} 条`
+  }
+  if (activeControlCommandRows.value.length || activeControlEffectRows.value.length) {
+    return `控制指令 ${activeControlCommandRows.value.length} 条 · 控制效果 ${activeControlEffectRows.value.length} 条`
+  }
+  return activeControlTask.value ? '启动控制任务后显示指令与效果' : '选择控制任务后查看结果'
+})
+const stageFooterStats = computed(() => controlPageView.value.stage.footerStats)
+
+function freezeSvgAnimation(url: string) {
+  if (!url.startsWith('data:image/svg+xml')) return url
+  const commaIndex = url.indexOf(',')
+  if (commaIndex < 0) return url
+  const prefix = url.slice(0, commaIndex + 1)
+  const payload = url.slice(commaIndex + 1)
+  try {
+    const svg = decodeURIComponent(payload)
+      .replace(/<animate\b[^>]*\/>/g, '')
+      .replace(/<animate\b[\s\S]*?<\/animate>/g, '')
+    return `${prefix}${encodeURIComponent(svg)}`
+  } catch {
+    return url
+  }
+}
 
 function deleteTask(taskId: number, name: string) {
   if (!window.confirm(`删除控制任务「${name}」？`)) return
@@ -39,7 +87,7 @@ onMounted(async () => {
   await store.refreshControlView()
   liveTimer = window.setInterval(() => {
     void store.refreshControlView()
-  }, 1600)
+  }, CONTROL_REPLAY_REFRESH_MS)
 })
 
 onBeforeUnmount(() => {
@@ -50,23 +98,58 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <MonitorShell page-key="control" left-cap="控制任务" right-cap="信号控制">
+  <MonitorShell page-key="control" left-cap="控制任务" right-cap="控制结果" hide-right>
     <template #stage>
       <div class="monitor-stage">
-        <MapStage mode="control" />
-        <ControlStageOverlay
-          :task="activeControlTask"
-          :feature="activeControlFeature"
-          :points="activeControlStagePoints"
-        />
-        <div class="stage-caption stage-caption-control">
-          <strong>{{ activeControlFeature.label }}</strong>
-          <span>{{ activeControlTask?.typeName ?? '控制任务' }} · {{ activeControlTask?.algoName ?? '未选择算法' }}</span>
-        </div>
-        <div class="stage-footer">
-          <span>当前相位 {{ currentPhase }}</span>
-          <span>{{ signalStatusError ? `灯态接口异常 ${signalStatusError}` : controlPageView.stage.syncLabel }}</span>
-          <span v-for="stat in controlPageView.stage.footerStats" :key="stat.key">{{ stat.label }} {{ stat.value }}</span>
+        <div class="sense-result-stage control-result-stage">
+          <div class="sense-result-shell control-result-shell">
+            <div class="sense-result-header">
+              <div>
+                <strong>{{ activeControlTask?.typeName ?? '控制结果' }}</strong>
+                <span>{{ resultSummary }}</span>
+              </div>
+            </div>
+
+            <div class="sense-result-grid control-result-grid">
+              <article class="sense-visual-card camera control-simulation-card">
+                <div class="sense-visual-card-head">
+                  <strong>{{ simulationTitle }}</strong>
+                  <span>{{ simulationSubtitle }}</span>
+                </div>
+                <div class="sense-visual-media control-simulation-media">
+                  <img v-if="simulationUrl" :src="simulationUrl" :alt="simulationTitle" />
+                  <div v-else class="sense-result-empty">
+                    <strong>暂无仿真帧</strong>
+                    <span>启动进出站保障控制任务后，左侧显示 SUMO output 回放地图与车辆。</span>
+                  </div>
+                </div>
+              </article>
+
+              <div class="control-result-panel">
+                <ControlSignalPanel
+                  :feature="activeControlFeature"
+                  :current-frame="currentLiveFrame"
+                  :lamp-label="liveLampLabel"
+                  :phase-label="livePhaseLabel"
+                  :signal-heads="signalHeads"
+                  :frames="liveSignalFrames"
+                  :frame-index="liveFrameIndex"
+                  :summary-rows="liveSummaryRows"
+                  :candidates="controlPageView.candidates"
+                  :events="activeControlEvents"
+                  :command-rows="activeControlCommandRows"
+                  :effect-rows="activeControlEffectRows"
+                  :station-control="stationControl"
+                  @set-frame="store.setLiveFrameIndex"
+                />
+              </div>
+            </div>
+
+            <div class="sense-result-footer">
+              <span>{{ activeControlTask?.algoName ?? '未选择控制算法' }}</span>
+              <span v-for="stat in stageFooterStats" :key="stat.key">{{ stat.label }} {{ stat.value }}</span>
+            </div>
+          </div>
         </div>
       </div>
     </template>
@@ -84,22 +167,6 @@ onBeforeUnmount(() => {
         @stop-task="store.stopControlTask"
         @delete-task="deleteTask"
         @add-task="store.openModal('control')"
-      />
-    </template>
-
-    <template #right>
-      <ControlSignalPanel
-        :feature="activeControlFeature"
-        :current-frame="currentLiveFrame"
-        :lamp-label="liveLampLabel"
-        :phase-label="livePhaseLabel"
-        :signal-heads="signalHeads"
-        :frames="liveSignalFrames"
-        :frame-index="liveFrameIndex"
-        :summary-rows="liveSummaryRows"
-        :candidates="controlPageView.candidates"
-        :events="activeControlEvents"
-        @set-frame="store.setLiveFrameIndex"
       />
     </template>
   </MonitorShell>

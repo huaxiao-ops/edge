@@ -1,0 +1,10 @@
+﻿scene_id,timestamp,object_id,bus_id,longitude,latitude,map_matched_edge_id,map_matched_lane_id,route_position_m,speed_mps,acceleration_mps2,heading_deg,distance_to_upstream_stop_m,distance_to_j9_stopline_m,distance_to_j9_clearance_m,distance_to_downstream_stop_m,served_dwell_s,data_quality,source_task_id
+scene_j9_v3_03,100.0,v3_target_bus_01,v3_target_bus_01,,,110,110_0,1300.0,8.3,0.0,0,0,0,0,60.0,30,observed,pt_motion_001
+scene_j9_v3_03,100.0,v3_target_bus_02,v3_target_bus_02,,,41,41_0,600.0,0.0,0.0,0,0,130,142,192,28.0,observed,pt_motion_001
+scene_j9_v3_03,100.0,v3_target_bus_03,v3_target_bus_03,,,107,107_0,750.0,7.5,0.0,0,0,240,252,302,30,observed,pt_motion_001
+scene_j9_v3_03,101.0,v3_target_bus_01,v3_target_bus_01,,,110,110_0,1301.0,8.3,0.0,0,0,0,0,51.7,30,observed,pt_motion_001
+scene_j9_v3_03,101.0,v3_target_bus_02,v3_target_bus_02,,,41,41_0,601.0,0.0,0.0,0,0,130,142,192,29.0,observed,pt_motion_001
+scene_j9_v3_03,101.0,v3_target_bus_03,v3_target_bus_03,,,107,107_0,751.0,7.5,0.0,0,0,240,252,302,30,observed,pt_motion_001
+scene_j9_v3_03,102.0,v3_target_bus_01,v3_target_bus_01,,,110,110_0,1302.0,8.3,0.0,0,0,0,0,43.4,30,observed,pt_motion_001
+scene_j9_v3_03,102.0,v3_target_bus_02,v3_target_bus_02,,,41,41_0,602.0,0.0,0.0,0,0,130,142,192,30.0,observed,pt_motion_001
+scene_j9_v3_03,102.0,v3_target_bus_03,v3_target_bus_03,,,107,107_0,752.0,7.5,0.0,0,0,240,252,302,30,observed,pt_motion_001

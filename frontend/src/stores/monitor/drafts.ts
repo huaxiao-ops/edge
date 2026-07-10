@@ -16,9 +16,21 @@ export interface SceneDraft {
   sumoPackageFileName: string
   sumoManifest: SumoPackageManifest | null
   sumoSummary: AdapterSumoDraftInspectResult['summary'] | null
+  environmentType: 'real' | 'simulation'
   dataSourceName: string
   dataSourceEndpoint: string
   dataSourceType: SceneDataSource['sourceType']
+  obuDeviceName: string
+  obuVehicleId: string
+  obuEndpoint: string
+  perceptionSumoEnabled: boolean
+  perceptionModuleRoot: string
+  perceptionSumocfgPath: string
+  perceptionModelConfigPath: string
+  perceptionDispatchPlanPath: string
+  perceptionObuDevicesPath: string
+  perceptionOutputDir: string
+  perceptionUseGui: boolean
 }
 
 export interface DeviceDraft {
@@ -59,9 +71,21 @@ export function createInitialSceneDraft(config: PlatformConfig): SceneDraft {
     sumoPackageFileName: '',
     sumoManifest: null,
     sumoSummary: null,
+    environmentType: 'simulation',
     dataSourceName: '场景数据源',
     dataSourceEndpoint: '',
     dataSourceType: 'online',
+    obuDeviceName: '测试公交 OBU',
+    obuVehicleId: 'v3_target_bus_01',
+    obuEndpoint: '',
+    perceptionSumoEnabled: true,
+    perceptionModuleRoot: '感知预测模块',
+    perceptionSumocfgPath: '感知预测模块/示例与验证/一键运行场景/03_8_5_12统一基础场景/v3_base_8_5_to_12.sumocfg',
+    perceptionModelConfigPath: '感知预测模块/配置与接口/02_model_config.yaml',
+    perceptionDispatchPlanPath: '感知预测模块/配置与接口/current_sumo_dispatch_plan.json',
+    perceptionObuDevicesPath: '感知预测模块/配置与接口/current_sumo_obu_devices.json',
+    perceptionOutputDir: '感知预测模块/示例与验证/总启动运行结果',
+    perceptionUseGui: false,
   }
 }
 

@@ -1,0 +1,4 @@
+﻿scene_id,timestamp,intersection_id,current_phase_id,current_signal_state,phase_elapsed_time_s,phase_remaining_time_s,nominal_green_end_s,cycle_position_s,cycle_length_s,countdown_state,priority_phase_id,max_green_remaining_s,min_green_constraints,locked_or_special_control_flag,source_task_id
+scene_j9_v3_03,100.0,J9,2,GG,10,35,135.0,10,90,false,J9_priority_phase,8,{},false,pt_signal_001
+scene_j9_v3_03,101.0,J9,2,GG,10,35,136.0,10,90,false,J9_priority_phase,8,{},false,pt_signal_001
+scene_j9_v3_03,102.0,J9,2,GG,10,35,137.0,10,90,false,J9_priority_phase,8,{},false,pt_signal_001

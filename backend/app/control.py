@@ -315,27 +315,126 @@ CONTROL_CANDIDATE_TONE_LABELS = {
     "normal": "观测",
 }
 
+STATION_PRIORITY_CONTROL_ALGO_KEY = "station-priority-control"
+
+STATION_PRIORITY_CONTROL_FEATURES: List[Dict[str, Any]] = [
+    {
+        "key": "commands",
+        "label": "控制结果",
+        "stageMode": "table",
+        "resultPanel": "command-table",
+        "metrics": [
+            {"label": "控制指令", "value": "绿灯延长", "note": "按仿真时刻加载"},
+            {"label": "控制效果", "value": "延误/排队", "note": "同窗展示"},
+            {"label": "保障对象", "value": "公交车", "note": "按车辆统计"},
+            {"label": "数据来源", "value": "SUMO", "note": "output 回放"},
+        ],
+    },
+]
+
+STATION_PRIORITY_STAGE_POINTS: Dict[str, List[Dict[str, Any]]] = {
+    "commands": [
+        {"label": "1", "title": "事件触发", "detail": "车辆进入虚拟站"},
+        {"label": "2", "title": "状态读取", "detail": "排队/速度"},
+        {"label": "3", "title": "指令生成", "detail": "绿灯延长"},
+        {"label": "4", "title": "指令下发", "detail": "信号控制"},
+    ],
+    "effects": [
+        {"label": "1", "title": "控制前", "detail": "基线状态"},
+        {"label": "2", "title": "执行中", "detail": "指令生效"},
+        {"label": "3", "title": "控制后", "detail": "回放对比"},
+        {"label": "4", "title": "结论", "detail": "保障有效"},
+    ],
+}
+
 CONTROL_DEVICE_STATUSES = {"已连接", "已加载", "回放中", "在线", "接口已定义", "待联动"}
 CONTROL_PARAMETER_PRESETS: List[Dict[str, Any]] = [
     {
-        "key": "execution-wait",
-        "label": "执行等待",
-        "description": "生成控制命令后等待设备 ACK 或人工完成。",
-        "defaults": {"ackTimeoutSeconds": 30, "retryLimit": 0},
+        "key": "station-priority-standard",
+        "label": "进出站保障默认",
+        "description": "按进出站保障算法默认配置：准点时距 150-210s，早到驻站等待，晚到绿延 8s 与速度引导。",
+        "defaults": {
+            "onTimeMinS": 150,
+            "onTimeMaxS": 210,
+            "targetHeadwayS": 180,
+            "holdMinExecuteS": 5,
+            "holdMaxExtraTotalS": 60,
+            "greenExtensionSeconds": 8,
+            "greenCountdownNoRequestS": 10,
+            "earlySpeedMinKph": 15,
+            "earlySpeedMaxKph": 25,
+            "lateSpeedMinKph": 30,
+            "lateSpeedMaxKph": 40,
+            "speedGridStepKph": 0.36,
+            "requestLeadMinS": 8,
+            "requestLeadMaxS": 45,
+            "ackTimeoutSeconds": 30,
+        },
     },
     {
-        "key": "safe-ack",
-        "label": "稳妥回执",
-        "description": "为外部信号机网关保留较长 ACK 窗口。",
-        "defaults": {"ackTimeoutSeconds": 60, "retryLimit": 1},
+        "key": "station-priority-conservative",
+        "label": "保守保障",
+        "description": "控制更克制：缩短绿延、降低速度引导上限，并保留较长回执窗口。",
+        "defaults": {
+            "onTimeMinS": 150,
+            "onTimeMaxS": 210,
+            "targetHeadwayS": 180,
+            "holdMinExecuteS": 5,
+            "holdMaxExtraTotalS": 45,
+            "greenExtensionSeconds": 6,
+            "greenCountdownNoRequestS": 12,
+            "earlySpeedMinKph": 15,
+            "earlySpeedMaxKph": 22,
+            "lateSpeedMinKph": 28,
+            "lateSpeedMaxKph": 36,
+            "speedGridStepKph": 0.36,
+            "requestLeadMinS": 10,
+            "requestLeadMaxS": 40,
+            "ackTimeoutSeconds": 60,
+        },
     },
     {
-        "key": "manual-review",
-        "label": "人工复核",
-        "description": "控制命令生成后需人工复核再完成任务。",
-        "defaults": {"ackTimeoutSeconds": 0, "retryLimit": 0},
+        "key": "station-priority-fast",
+        "label": "快速保障",
+        "description": "更积极地触发绿延和速度引导，用于晚点公交保障优先级较高的场景。",
+        "defaults": {
+            "onTimeMinS": 150,
+            "onTimeMaxS": 210,
+            "targetHeadwayS": 180,
+            "holdMinExecuteS": 5,
+            "holdMaxExtraTotalS": 75,
+            "greenExtensionSeconds": 8,
+            "greenCountdownNoRequestS": 8,
+            "earlySpeedMinKph": 15,
+            "earlySpeedMaxKph": 25,
+            "lateSpeedMinKph": 32,
+            "lateSpeedMaxKph": 40,
+            "speedGridStepKph": 0.36,
+            "requestLeadMinS": 6,
+            "requestLeadMaxS": 50,
+            "ackTimeoutSeconds": 30,
+        },
     },
 ]
+
+
+def _sumo_virtual_control_device(scene: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    semantic = scene.get("semanticObjects") if isinstance(scene, dict) and isinstance(scene.get("semanticObjects"), dict) else {}
+    sumo = semantic.get("perceptionSumo") if isinstance(semantic.get("perceptionSumo"), dict) else {}
+    traci = semantic.get("sumo") if isinstance(semantic.get("sumo"), dict) else {}
+    contract = traci.get("traciContract") if isinstance(traci.get("traciContract"), dict) else {}
+    endpoint = str(sumo.get("sumocfgPath") or contract.get("sumocfgPath") or "SUMO output 回放")
+    return {
+        "id": "sumo-station-priority-controller",
+        "type": "traci",
+        "name": "SUMO TraCI 信号控制接口",
+        "vendor": "SUMO",
+        "proto": "TraCI",
+        "endpoint": endpoint,
+        "status": "接口已定义",
+        "capabilities": ["signal_control"],
+        "role": "进出站保障控制回放接口",
+    }
 
 
 SIGNAL_STATUS_STARTED_AT = time.monotonic()
@@ -651,6 +750,16 @@ def control_target_options(scene: Optional[Dict[str, Any]]) -> List[Dict[str, st
                 "detail": str(device.get("endpoint") or device.get("proto") or device.get("type") or "signal device"),
             }
         )
+    if _is_station_priority_scene(scene) and not any(option.get("value") == "sumo-station-priority-controller" for option in options):
+        virtual_device = _sumo_virtual_control_device(scene)
+        options.append(
+            {
+                "value": str(virtual_device.get("id") or "sumo-station-priority-controller"),
+                "type": "device",
+                "label": str(virtual_device.get("name") or "SUMO TraCI 信号控制接口"),
+                "detail": str(virtual_device.get("endpoint") or "SUMO output 回放"),
+            }
+        )
     seen = set()
     deduped = []
     for option in options:
@@ -662,20 +771,61 @@ def control_target_options(scene: Optional[Dict[str, Any]]) -> List[Dict[str, st
     return deduped
 
 
+def _is_station_priority_scene(scene: Optional[Dict[str, Any]]) -> bool:
+    if not scene:
+        return False
+    text = " ".join(
+        [
+            str(scene.get("name") or ""),
+            str(scene.get("sceneType") or ""),
+            str(scene.get("roadnetFormat") or ""),
+            " ".join(str(tag) for tag in (scene.get("tags") or [])),
+        ]
+    )
+    semantic = scene.get("semanticObjects") if isinstance(scene.get("semanticObjects"), dict) else {}
+    return (
+        "进出站" in text
+        or "bus_priority" in text
+        or "sumo" in text.lower()
+        or isinstance(semantic.get("sumo"), dict)
+    )
+
+
+def _default_control_algorithm(algorithms: List[Dict[str, Any]], scene: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    station_algorithm = next((item for item in algorithms if item.get("key") == STATION_PRIORITY_CONTROL_ALGO_KEY), None)
+    if station_algorithm:
+        return station_algorithm
+    return algorithms[0] if algorithms else {}
+
+
+def _default_control_task_type(task_type_options: List[Dict[str, Any]], scene: Optional[Dict[str, Any]]) -> str:
+    station_type = next((item for item in task_type_options if item.get("value") == "station-priority"), None)
+    if station_type:
+        return str(station_type.get("label") or "进出站保障")
+    return str((task_type_options[0] if task_type_options else {}).get("label") or "进出站保障")
+
+
+def _control_algorithm_options(config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [
+        dict(item)
+        for item in (config.get("algoEntries") or [])
+        if isinstance(item, dict)
+        and item.get("domain") == "control"
+        and item.get("key") == STATION_PRIORITY_CONTROL_ALGO_KEY
+    ]
+
+
 def build_control_task_draft(config: Dict[str, Any], scene: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     task_type_options = config.get("controlTaskTypeOptions") or []
-    algorithms = [
-        item
-        for item in (config.get("algoEntries") or [])
-        if isinstance(item, dict) and item.get("domain") == "control"
-    ]
+    algorithms = _control_algorithm_options(config)
     target_options = control_target_options(scene)
     default_target = target_options[0] if target_options else {}
     default_preset = CONTROL_PARAMETER_PRESETS[0]
+    default_algorithm = _default_control_algorithm(algorithms, scene)
     return {
-        "typeName": str((task_type_options[-1] if task_type_options else {}).get("label") or "信号方案下发"),
+        "typeName": _default_control_task_type(task_type_options, scene),
         "taskTypeOptions": [dict(item) for item in task_type_options if isinstance(item, dict)],
-        "algoKey": str((algorithms[0] if algorithms else {}).get("key") or ""),
+        "algoKey": str(default_algorithm.get("key") or ""),
         "algorithmOptions": [dict(item) for item in algorithms],
         "sceneBinding": "current",
         "sceneId": (scene or {}).get("id"),
@@ -701,6 +851,32 @@ def _control_algorithm_summary(algorithms: List[Dict[str, Any]], algo_key: str, 
     }
 
 
+def _control_parameter_number(values: Dict[str, Any], key: str, default: float) -> float:
+    try:
+        return float(values.get(key))
+    except (TypeError, ValueError):
+        return default
+
+
+def _control_parameter_summary(preset: str, values: Dict[str, Any]) -> str:
+    defaults = dict((CONTROL_PARAMETER_PRESETS[0] if CONTROL_PARAMETER_PRESETS else {}).get("defaults") or {})
+    merged = {**defaults, **(values or {})}
+    green = _control_parameter_number(merged, "greenExtensionSeconds", 8)
+    on_min = _control_parameter_number(merged, "onTimeMinS", 150)
+    on_max = _control_parameter_number(merged, "onTimeMaxS", 210)
+    late_min = _control_parameter_number(merged, "lateSpeedMinKph", 30)
+    late_max = _control_parameter_number(merged, "lateSpeedMaxKph", 40)
+    label = preset or "进出站保障参数"
+    return "%s · 绿延 %ss · 准点 %.0f-%.0fs · 晚到速度 %.0f-%.0fkm/h" % (
+        label,
+        int(green) if float(green).is_integer() else green,
+        on_min,
+        on_max,
+        late_min,
+        late_max,
+    )
+
+
 def build_control_task_draft_view(
     config: Dict[str, Any],
     scene: Optional[Dict[str, Any]] = None,
@@ -721,12 +897,12 @@ def build_control_task_draft_view(
 
     presets = [dict(item) for item in CONTROL_PARAMETER_PRESETS]
     if not draft.get("paramPreset"):
-        draft["paramPreset"] = presets[0]["label"] if presets else "执行等待"
+        draft["paramPreset"] = presets[0]["label"] if presets else "进出站保障默认"
     selected_preset = next((item for item in presets if item.get("label") == draft.get("paramPreset")), None)
     if not draft["parameterValues"] and selected_preset:
         draft["parameterValues"] = dict(selected_preset.get("defaults") or {})
 
-    algorithms = [dict(item) for item in (config.get("algoEntries") or []) if isinstance(item, dict) and item.get("domain") == "control"]
+    algorithms = _control_algorithm_options(config)
     check_task = {
         "id": int(draft.get("id") or 0),
         "typeName": str(draft.get("typeName") or ""),
@@ -749,7 +925,7 @@ def build_control_task_draft_view(
     target = binding.get("controlTarget") or {}
     target_label = str(target.get("label") or target.get("deviceId") or target.get("targetId") or "自动匹配控制对象")
     selected_target = next((item for item in target_options if item.get("value") == draft.get("controlTargetId")), None)
-    parameter_summary = "%s · %s" % (draft.get("paramPreset") or "控制参数", "执行等待")
+    parameter_summary = _control_parameter_summary(str(draft.get("paramPreset") or ""), draft.get("parameterValues") or {})
     algorithm = _control_algorithm_summary(algorithms, str(draft.get("algoKey") or ""), "未选择控制算法")
     can_save = bool(str(draft.get("typeName") or "").strip()) and bool(binding.get("canSave"))
     return {
@@ -778,6 +954,8 @@ def resolve_control_task_runtime(task: Dict[str, Any], scene: Optional[Dict[str,
         for device in devices
         if _is_control_device_available(device) and "signal_control" in (device.get("capabilities") or [])
     ]
+    if scene and _is_station_priority_scene(scene) and not signal_devices:
+        signal_devices = [_sumo_virtual_control_device(scene)]
     target = _find_control_binding_target(task, scene, signal_devices)
     selected_devices = [target["device"]] if target.get("device") else ([] if target.get("requestedTargetId") else signal_devices)
     issue = ""
@@ -857,7 +1035,8 @@ def _active_stage_index(status: str, feature_key: str, runtime: Optional[Dict[st
 
 
 def _stage_points_for_task(feature_key: str, status: str, runtime: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-    points = [dict(point) for point in CONTROL_STAGE_POINTS.get(feature_key) or CONTROL_STAGE_POINTS["chain"]]
+    source_points = STATION_PRIORITY_STAGE_POINTS.get(feature_key) or CONTROL_STAGE_POINTS.get(feature_key) or CONTROL_STAGE_POINTS["chain"]
+    points = [dict(point) for point in source_points]
     active_index = min(_active_stage_index(status, feature_key, runtime), max(len(points) - 1, 0))
     for index, point in enumerate(points):
         point["active"] = index == active_index
@@ -874,6 +1053,48 @@ def _format_runtime_time(value: Any) -> str:
 
 
 def _control_task_events(task: Dict[str, Any], runtime: Dict[str, Any]) -> List[Dict[str, str]]:
+    station_control = _station_control_from_runtime(runtime)
+    if station_control:
+        commands = station_control.get("commands") if isinstance(station_control.get("commands"), list) else []
+        effects = station_control.get("effects") if isinstance(station_control.get("effects"), list) else []
+        source_label = str(station_control.get("sourceLabel") or station_control.get("source") or "SUMO output")
+        events = [
+            {
+                "time": "仿真 %ss" % (station_control.get("simTimeS") or "-"),
+                "title": "进出站事件接入",
+                "detail": "%s · 读取虚拟站进/出事件 %s 条。" % (source_label, len(station_control.get("inputEvents") or [])),
+                "tone": "normal",
+            },
+            {
+                "time": _format_runtime_time(runtime.get("startedAt")),
+                "title": "控制策略生成",
+                "detail": "根据公交车进站触发、进口道排队和车道速度生成 %s 条控制指令。" % len(commands),
+                "tone": "good" if commands else "warn",
+            },
+            {
+                "time": _format_runtime_time(runtime.get("updatedAt")),
+                "title": "控制指令下发",
+                "detail": "首条指令：%s。" % (commands[0].get("instruction") if commands else "暂无可下发指令"),
+                "tone": "good" if commands else "warn",
+            },
+            {
+                "time": _format_runtime_time(runtime.get("updatedAt")),
+                "title": "保障效果回放",
+                "detail": "生成 %s 条公交保障效果记录，用于观察控制是否有效。" % len(effects),
+                "tone": "good" if effects else "normal",
+            },
+        ]
+        if runtime.get("stoppedAt") and str(runtime.get("status") or "") == "ready":
+            events.append(
+                {
+                    "time": _format_runtime_time(runtime.get("stoppedAt")),
+                    "title": "控制任务停止",
+                    "detail": "任务已停止，后续不再下发新的控制指令。",
+                    "tone": "normal",
+                }
+            )
+        return events
+
     events = [
         {
             "time": "--:--:--",
@@ -959,15 +1180,29 @@ def _control_task_events(task: Dict[str, Any], runtime: Dict[str, Any]) -> List[
     return events
 
 
+def _station_control_from_runtime(runtime: Dict[str, Any]) -> Dict[str, Any]:
+    latest_frame = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
+    summary = latest_frame.get("summary") if isinstance(latest_frame.get("summary"), dict) else {}
+    station_control = summary.get("stationControl") if isinstance(summary.get("stationControl"), dict) else {}
+    return station_control
+
+
 def control_task_view(task: Dict[str, Any], runtime: Dict[str, Any], feature_key: str = "chain") -> Dict[str, Any]:
     status = str(task.get("status") or runtime.get("status") or "ready")
-    key = feature_key if feature_key in CONTROL_STAGE_POINTS else "chain"
+    station_control = _station_control_from_runtime(runtime)
+    is_station_priority = str(task.get("algoKey") or "") == STATION_PRIORITY_CONTROL_ALGO_KEY
+    valid_stage_keys = STATION_PRIORITY_STAGE_POINTS if is_station_priority else CONTROL_STAGE_POINTS
+    default_key = "commands" if is_station_priority else "chain"
+    key = feature_key if feature_key in valid_stage_keys else default_key
     return {
         "taskId": task.get("id"),
         "status": status,
         "runtime": runtime,
         "stagePoints": _stage_points_for_task(key, status, runtime),
         "events": _control_task_events(task, runtime),
+        "commandRows": station_control.get("commands") if isinstance(station_control.get("commands"), list) else [],
+        "effectRows": station_control.get("effects") if isinstance(station_control.get("effects"), list) else [],
+        "stationControl": station_control,
     }
 
 
@@ -1039,14 +1274,20 @@ def control_page_view(
 
 
 def control_effects(algo_key: str = "") -> Dict[str, Any]:
-    features = [dict(feature) for feature in CONTROL_FEATURES]
+    if algo_key == STATION_PRIORITY_CONTROL_ALGO_KEY:
+        features = [dict(feature) for feature in STATION_PRIORITY_CONTROL_FEATURES]
+    else:
+        features = [dict(feature) for feature in CONTROL_FEATURES]
     if algo_key == "signal-opt":
         features = [feature for feature in features if feature["key"] != "candidate"]
     elif algo_key == "cmts-gen":
         features = [feature for feature in features if feature["key"] != "phase"]
+    stage_points = {key: [dict(point) for point in points] for key, points in CONTROL_STAGE_POINTS.items()}
+    for key, points in STATION_PRIORITY_STAGE_POINTS.items():
+        stage_points[key] = [dict(point) for point in points]
     return {
         "features": features,
-        "stagePoints": {key: [dict(point) for point in points] for key, points in CONTROL_STAGE_POINTS.items()},
+        "stagePoints": stage_points,
         "candidates": [
             {**candidate, "toneLabel": CONTROL_CANDIDATE_TONE_LABELS.get(candidate.get("tone") or "normal", "观测")}
             for candidate in CONTROL_EFFECT_CANDIDATES

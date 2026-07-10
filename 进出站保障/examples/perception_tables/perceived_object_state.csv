@@ -1,0 +1,4 @@
+﻿scene_id,timestamp,object_id,object_type,bus_id,obu_id,device_id,route_id,direction_id,online_status,confidence,source_task_id
+scene_j9_v3_03,100,v3_target_bus_01,bus,v3_target_bus_01,v3_target_obu_01,,v3_8_5_to_J9,edge_102_to_110,true,0.99,pt_motion_001
+scene_j9_v3_03,100,v3_target_bus_02,bus,v3_target_bus_02,v3_target_obu_02,,v3_8_5_to_J9,edge_102_to_110,true,0.99,pt_motion_001
+scene_j9_v3_03,100,v3_target_bus_03,bus,v3_target_bus_03,v3_target_obu_03,,v3_8_5_to_J9,edge_102_to_110,true,0.99,pt_motion_001

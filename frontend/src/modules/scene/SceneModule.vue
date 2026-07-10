@@ -137,6 +137,34 @@ const activeContextError = computed(() => {
   const sceneId = activeScene.value?.id
   return sceneId ? sceneContextErrors.value[sceneId] ?? '' : ''
 })
+const environmentConfig = computed(() => {
+  const semanticObjects = activeSceneContext.value?.semanticObjects ?? activeScene.value?.semanticObjects ?? {}
+  const value = semanticObjects.environment
+  if (value && typeof value === 'object') return value as Record<string, unknown>
+  return null
+})
+const perceptionSumoConfig = computed(() => {
+  const semanticObjects = activeSceneContext.value?.semanticObjects ?? activeScene.value?.semanticObjects ?? {}
+  const value = semanticObjects.perceptionSumo
+  if (!value || typeof value !== 'object') return null
+  return value as Record<string, unknown>
+})
+const environmentRows = computed(() => {
+  const environment = environmentConfig.value
+  const sumo = perceptionSumoConfig.value
+  const rows = [
+    {
+      label: '环境类型',
+      value: String(environment?.label || (sumo ? '仿真环境' : '真实环境')),
+    },
+  ]
+  if (!sumo) return rows
+  return [
+    ...rows,
+    { label: '仿真配置', value: String(sumo.sumocfgPath || '-') },
+    { label: '输出目录', value: String(sumo.outputDir || '-') },
+  ]
+})
 
 watch(
   () => activeScene.value?.id,
@@ -485,6 +513,18 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
       <div class="section-card scene-compact-card">
         <strong>{{ activeSceneView?.title ?? activeScene?.name ?? '场景详情' }}</strong>
         <span>{{ activeSceneView?.summary ?? `${activeScene?.roadnetFmt ?? '-'} · ${activeScene?.dataMode ?? '-'} · ${deviceRows.length} 台设备` }}</span>
+      </div>
+
+      <div v-if="environmentRows.length" class="section-card scene-device-main-card">
+        <div class="section-title scene-section-title-row">
+          <span>运行环境配置</span>
+        </div>
+        <div class="adapter-asset-list">
+          <article v-for="item in environmentRows" :key="item.label" class="adapter-asset-card">
+            <strong>{{ item.label }}</strong>
+            <small>{{ item.value }}</small>
+          </article>
+        </div>
       </div>
 
       <div class="section-card scene-device-main-card">

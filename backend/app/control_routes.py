@@ -128,14 +128,14 @@ def register_control_routes(
         if not task:
             return error("控制任务不存在。", 404)
         feature_key = str(request.args.get("featureKey") or "chain")
-        return ok(view=control_task_view(task, store.get_runtime(task_id), feature_key))
+        return ok(view=control_task_view(task, store.get_control_runtime_for_view(task), feature_key))
 
     @bp.get("/api/controller/tasks/<int:task_id>/results")
     def control_task_results(task_id: int):
         task = store.get_control_task(task_id)
         if not task:
             return error("控制任务不存在。", 404)
-        runtime = store.get_runtime(task_id)
+        runtime = store.get_control_runtime_for_view(task)
         return ok(result={"task": task, "runtime": runtime, "view": control_task_view(task, runtime, str(request.args.get("featureKey") or "chain"))})
 
     @bp.get("/api/controller/signals/<path:device_id>/status")

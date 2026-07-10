@@ -115,6 +115,7 @@ export interface TaskBinding {
   inputCapabilities?: DeviceCapability[]
   dataSource?: string
   parameterPreset?: string
+  parameterValues?: Record<string, number>
   controlTargetId?: string
   controlTargetType?: string
   signalDeviceId?: string
@@ -139,6 +140,20 @@ export interface PerceptionObjectItem {
     min_y: number
     max_y: number
   }
+  timestamp?: number
+  longitude?: number
+  latitude?: number
+  speedMps?: number
+  speedKph?: number
+  headingDeg?: number
+  roadSegment?: string
+  edgeId?: string
+  laneId?: string
+  lanePositionM?: number
+  positionM?: number
+  distanceToJ9StopLineM?: number
+  simTimeS?: number
+  stage?: string
 }
 
 export interface PerceptionTrackItem {
@@ -154,7 +169,16 @@ export interface PerceptionEventItem {
   label: string
   frameId?: string
   count?: number
-  active?: number
+  active?: number | boolean
+  busId?: string
+  stationId?: string
+  stationName?: string
+  eventKind?: string
+  fieldLabel?: string
+  simTimeS?: number
+  relativeSimTimeS?: number
+  eventTime?: number
+  timestamp?: number
 }
 
 export interface PerceptionZoneItem {
@@ -163,11 +187,28 @@ export interface PerceptionZoneItem {
   bounds?: Record<string, number>
 }
 
+export interface PerceptionStateItem {
+  id: string
+  type: string
+  label: string
+  timestamp?: number
+  approach?: string
+  laneId?: string
+  queueVehicleCount?: number
+  queueLengthM?: number
+  stoppedVehicleCount?: number
+  averageSpeedKph?: number
+  tailPositionM?: number
+  frontQueueVehicles?: string[]
+  runState?: string
+}
+
 export type PerceptionLayer =
   | { type: 'objects'; items: PerceptionObjectItem[] }
   | { type: 'tracks'; items: PerceptionTrackItem[] }
   | { type: 'events'; items: PerceptionEventItem[] }
   | { type: 'zones'; items: PerceptionZoneItem[] }
+  | { type: 'states'; items: PerceptionStateItem[] }
 
 export interface PerceptionResultFrame {
   taskId: number
@@ -180,7 +221,7 @@ export interface PerceptionResultFrame {
     cameraUrl?: string
     bevUrl?: string
     cameraType?: 'image' | 'video'
-    bevType?: 'image' | 'video'
+    bevType?: 'image' | 'video' | 'table'
     rawImagePath?: string
     schematicPath?: string
     schematicUrl?: string
@@ -191,6 +232,7 @@ export interface PerceptionResultFrame {
     frame: string
     objectCount: number
     eventCount: number
+    stateCount?: number
     riskLevel?: string
     message: string
   }
@@ -415,6 +457,7 @@ export const senseDeviceCategories: SenseDeviceCategory[] = [
   { key: 'roadside-camera', label: '路侧摄像头', capabilities: ['camera_stream'] },
   { key: 'radar', label: '雷达', capabilities: ['radar_fusion'] },
   { key: 'drone', label: '无人机', capabilities: ['drone_stream'] },
+  { key: 'sumo-traci', label: 'SUMO 回放', capabilities: ['data_replay'] },
 ]
 
 export const senseTaskSceneBindingOptions: OptionItem[] = [
@@ -438,10 +481,10 @@ export const senseTaskDataSourceOptions: OptionItem[] = [
 ]
 
 export const controlTaskTypeOptions: OptionItem[] = [
-  { value: 'straight-left', label: '直左冲突保护' },
-  { value: 'uturn', label: '掉头冲突保护' },
-  { value: 'signal-gen', label: '信号方案生成' },
-  { value: 'signal-apply', label: '信号方案下发' },
+  { value: 'station-priority', label: '进出站保障' },
+  { value: 'section-priority', label: '区段保障' },
+  { value: 'site-priority', label: '站点保障' },
+  { value: 'integrated-priority', label: '综合保障' },
 ]
 
 export const algoEntries: AlgoEntry[] = [
@@ -473,9 +516,41 @@ export const algoEntries: AlgoEntry[] = [
     output: '交通参与者 + 目标轨迹',
     metric: '检测率 / 帧率',
   },
+  {
+    domain: 'sense',
+    key: 'sumo-object-perception',
+    name: 'SUMO 对象感知算法',
+    input: 'SUMO TraCI 车辆状态',
+    output: '车辆位置、速度、航向角、时间戳',
+    metric: '车辆数 / 刷新延迟',
+  },
+  {
+    domain: 'sense',
+    key: 'sumo-event-perception',
+    name: '虚拟站台进出算法',
+    input: 'OBU / SUMO 虚拟站触发记录',
+    output: '进入虚拟站时刻、离开虚拟站时刻',
+    metric: '事件时刻 / 时间一致性',
+  },
+  {
+    domain: 'sense',
+    key: 'sumo-state-perception',
+    name: 'SUMO 状态感知算法',
+    input: 'SUMO 车道与车辆运行状态',
+    output: '排队车辆数、进口道排队、车道运行状态',
+    metric: '排队长度 / 车道状态',
+  },
   { domain: 'control', key: 'llm-conflict', name: 'LLM 冲突检测', input: '场景图 + 信号状态', output: '冲突判定 + 修复方案', metric: '检出率 / 误报率' },
   { domain: 'control', key: 'rule-engine', name: '规则引擎', input: '相位冲突表', output: '安全校验结果', metric: '覆盖率' },
   { domain: 'control', key: 'signal-opt', name: '信号优化模型', input: '流量数据', output: '相位时长方案', metric: '延误降低率' },
+  {
+    domain: 'control',
+    key: 'station-priority-control',
+    name: '进出站保障控制',
+    input: '虚拟站进出事件 + 车道状态',
+    output: '信号优先指令 + 保障效果评估',
+    metric: '延误降低 / 指令命中率',
+  },
   { domain: 'control', key: 'cmts-gen', name: 'CMTS 方案生成', input: '相位配置 JSON', output: '.cmts 文件', metric: '方案合规率' },
 ]
 

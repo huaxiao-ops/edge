@@ -1,0 +1,9 @@
+﻿case_id,expected_theoretical_request,actual_theoretical_request,passed,predicted_headway_s,predicted_status,eta_clearance_s,nominal_green_end_s,clearance_margin_s,max_extension_available_s,next_phase_reducible_s,predicted_executable_extension_s,can_clear_without_extension,can_clear_with_extension,request_deadline_s,countdown_active,request_reason
+should_request,True,True,True,230.0,predicted_late,205.0,200.0,-5.0,8.0,8.0,8.0,False,True,188.0,False,eligible_fixed_green_extension_request
+no_request_already_clear,False,False,True,222.5,predicted_late,197.5,210.0,12.5,8.0,8.0,8.0,True,True,198.0,False,can_clear_without_extension
+no_request_supply_insufficient,False,False,True,238.0,predicted_late,213.0,200.0,-13.0,8.0,8.0,8.0,False,False,188.0,False,supply_side_insufficient
+no_request_past_deadline,False,False,True,230.0,predicted_late,205.0,200.0,-5.0,8.0,8.0,8.0,False,True,188.0,False,past_request_deadline
+no_request_countdown_forbidden,False,False,True,230.0,predicted_late,205.0,200.0,-5.0,8.0,8.0,8.0,False,True,188.0,True,green_countdown_active
+no_request_signal_missing,False,False,True,230.0,predicted_late,205.0,,,8.0,8.0,8.0,False,False,,False,signal_missing_or_eta_unavailable;supply_side_insufficient;past_request_deadline;not_target_priority_phase
+no_request_not_late,False,False,True,-35.0,predicted_early,205.0,200.0,-5.0,8.0,8.0,8.0,False,True,188.0,False,pair_not_late
+partial_supply,True,True,True,227.5,predicted_late,202.5,200.0,-2.5,3.0,3.0,3.0,False,True,188.0,False,eligible_fixed_green_extension_request

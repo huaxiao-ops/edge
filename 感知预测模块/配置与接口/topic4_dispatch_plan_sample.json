@@ -1,0 +1,23 @@
+[
+  {
+    "bus_id": "topic4_bus_001",
+    "planned_departure_time_s": 0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "planned_headway_s": 180,
+    "plan_version": "topic4_sample_stub",
+    "source": "Topic4DispatchPlanAdapterStub",
+    "effective_time_s": 0,
+    "last_update_time_s": 0
+  }
+]

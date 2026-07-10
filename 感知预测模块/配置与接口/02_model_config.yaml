@@ -1,0 +1,33 @@
+prediction:
+  bus_speed_window_s: 5
+  lane_speed_window_s: 5
+  bus_speed_weight: 0.7
+  lane_speed_weight: 0.3
+  v_min_mps: 2.0
+  queue_delay_per_vehicle_s: 2.0
+  queue_delay_cap_s: 60.0
+  startup_lost_time_s: 2.0
+  discharge_rate_veh_per_s: 0.5
+  average_vehicle_length_m: 6.0
+  average_stopped_gap_m: 2.0
+  planned_base_dwell_s: 30.0
+  near_threshold_margin_s: 10.0
+  low_confidence_horizon_s: 60.0
+  medium_confidence_horizon_s: 30.0
+  eta_volatility_high_s: 20.0
+  eta_volatility_medium_s: 10.0
+  data_stale_threshold_s: 3.0
+  queue_observation_range_m: 150.0
+  queue_halting_speed_threshold_mps: 0.1
+signal_priority:
+  delta_green_requested_s: 8.0
+  delta_green_fixed_s: 8.0
+  max_extension_available_s: 8.0
+  next_phase_reducible_s: 8.0
+  green_countdown_s: 10.0
+  request_lead_time_s: 12.0
+  signal_transition_model: same_cycle_next_phase_reduction
+headway:
+  planned_headway_s: 180.0
+  on_time_min_s: 150.0
+  on_time_max_s: 210.0

@@ -96,6 +96,7 @@ export interface AdapterSceneDraftValidation {
     roadnetSourceType: RoadnetSourceType
     roadnetFormat: SupportedRoadnetFormat
     sumoImportMode: 'package-path' | 'package-zip' | 'net-file'
+    environmentType: 'real' | 'simulation'
     dataSourceName: string
     dataSourceType: SceneDataSource['sourceType']
   }
@@ -111,6 +112,7 @@ export interface AdapterSceneDraft {
   sumoImportMode: 'package-path' | 'package-zip' | 'net-file'
   sumoPackagePath: string
   sumoPackageFileName: string
+  environmentType: 'real' | 'simulation'
   dataSourceName: string
   dataSourceEndpoint: string
   dataSourceType: SceneDataSource['sourceType']
@@ -125,6 +127,7 @@ export interface AdapterSceneDraftView {
   summary: {
     roadnet: string
     dataSource: string
+    environment?: string
     device: string
     check: string
   }
@@ -147,11 +150,23 @@ export interface AdapterSceneDraftCheckInput {
   sumoPackagePath?: string
   sumoPackageFileName?: string
   sumoPackageFileSelected?: boolean
+  environmentType?: 'real' | 'simulation'
   dataSourceName?: string
   dataSourceEndpoint?: string
   dataSourceType?: SceneDataSource['sourceType']
   dataMode?: string
+  obuDeviceName?: string
+  obuVehicleId?: string
+  obuEndpoint?: string
   devices?: Partial<SceneDevice>[]
+  perceptionSumoEnabled?: boolean
+  perceptionModuleRoot?: string
+  perceptionSumocfgPath?: string
+  perceptionModelConfigPath?: string
+  perceptionDispatchPlanPath?: string
+  perceptionObuDevicesPath?: string
+  perceptionOutputDir?: string
+  perceptionUseGui?: boolean
 }
 
 interface SceneDraftEnvelope extends AdapterEnvelope {
@@ -369,7 +384,14 @@ async function readEnvelope<T extends AdapterEnvelope>(response: Response): Prom
 }
 
 async function requestAdapter<T extends AdapterEnvelope>(path: string, init?: RequestInit) {
-  return readEnvelope<T>(await fetch(getAdapterApiUrl(path), init))
+  try {
+    return await readEnvelope<T>(await fetch(getAdapterApiUrl(path), init))
+  } catch (error) {
+    if (error instanceof TypeError && /fetch/i.test(error.message)) {
+      throw new Error(`无法连接后端服务 ${getMonitorApiBaseUrl()}，请确认后端已启动后刷新页面。`)
+    }
+    throw error
+  }
 }
 
 export async function fetchSceneContext(sceneId: number) {

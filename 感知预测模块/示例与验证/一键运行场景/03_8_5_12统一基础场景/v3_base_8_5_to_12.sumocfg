@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<configuration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/sumoConfiguration.xsd">
+    <input>
+        <net-file value="v3_base_8_5_to_12.net.xml" />
+        <route-files value="v3_base_8_5_to_12.rou.xml,v3_background_enterflow_medium.rou.xml,v3_original_busline.rou.xml" />
+        <additional-files value="v3_original_busstop.add.xml,v3_background_morning_hour_flow.add.xml,v3_base_8_5_to_12.add.xml" />
+    </input>
+    <time>
+        <begin value="0" />
+        <end value="7200" />
+    </time>
+    <processing>
+        <ignore-route-errors value="false" />
+        <time-to-teleport value="600" />
+    </processing>
+    <output>
+        <tripinfo-output value="../07_无控制验证运行/v3_base_tripinfo.xml" />
+        <summary-output value="../07_无控制验证运行/v3_base_summary.xml" />
+        <vehroute-output value="../07_无控制验证运行/v3_base_vehroutes.xml" />
+    </output>
+    <report>
+        <no-step-log value="true" />
+        <duration-log.statistics value="true" />
+    </report>
+</configuration>

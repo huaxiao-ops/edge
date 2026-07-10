@@ -1,0 +1,25 @@
+# run_summary
+
+- requested_input_mode: table_replay
+- input_mode: table_replay
+- executor_mode: dry_run
+- dry_run: True
+- steps: 3
+- target_bus_count: 3
+- pair_count: 2
+- control_command_row_count: 6
+- command_count: 1
+- non_monitor_command_count: 1
+- recovered_pair_count: 0
+- perception_table_dir: C:\lyb\agent_workplace\sumo_case_jd\active\算法开发\outputs\阶段成果\第二阶段\v3_03_算法各模块最终整合\进出站保障\examples\perception_tables
+- perception_table_written_row_count: 0
+- perception_table_loaded_row_count: 21
+- perception_table_selected_row_count: 33
+- perception_table_timestamp_min_s: 100.0
+- perception_table_timestamp_max_s: 102.0
+- perception_table_reader_calls: 3
+- target_teleport_count: 
+- background_teleport_count: 
+- run_dir: C:\lyb\agent_workplace\sumo_case_jd\active\算法开发\outputs\阶段成果\第二阶段\v3_03_算法各模块最终整合\进出站保障\runs\table_replay_20260704_125707
+- error: 
+- constraints: five_eta;150_210;target_180;fixed_green_8s;speed<=40kmh;no_red_cut;no_lane_advice;no_phase_skip

@@ -92,6 +92,9 @@ export interface ControlTaskView {
   runtime: ControlTaskRuntimeSnapshot
   stagePoints: ControlStagePoint[]
   events: LiveSignalEvent[]
+  commandRows: StationControlCommandRow[]
+  effectRows: StationControlEffectRow[]
+  stationControl?: StationControlSummary
 }
 
 export interface ControlPageFooterStat {
@@ -234,9 +237,9 @@ export interface LiveSignalView extends LiveSignalReplay {
   summaryRows: Array<{ label: string; value: string; note: string }>
 }
 
-export type ControlFeatureKey = 'chain' | 'phase' | 'verify' | 'candidate' | 'event'
+export type ControlFeatureKey = 'chain' | 'phase' | 'verify' | 'candidate' | 'event' | 'commands' | 'effects'
 export type ControlStageMode = 'chain' | 'phase' | 'verify' | 'table' | 'timeline'
-export type ControlResultPanel = 'phase' | 'verify' | 'candidate' | 'event'
+export type ControlResultPanel = 'phase' | 'verify' | 'candidate' | 'event' | 'command-table' | 'effect-table'
 
 export interface ControlEffectMetric {
   label: string
@@ -268,6 +271,152 @@ export interface ControlStagePoint {
   title: string
   detail: string
   active?: boolean
+}
+
+export interface StationControlCommandRow {
+  commandId: string
+  caseId?: string
+  pairId?: string
+  busId: string
+  frontBusId?: string
+  stationName: string
+  triggerSimTimeS?: number
+  triggerTime: string
+  target: string
+  targetPhase: number
+  phase: string
+  classification?: 'on_time' | 'early' | 'late'
+  classificationLabel?: string
+  tone?: 'good' | 'warn' | 'normal'
+  actionType?: string
+  actionLabel?: string
+  command: string
+  commandItems?: StationControlCommandItem[]
+  requestedSeconds: number
+  holdSeconds?: number
+  targetSpeedMps?: number
+  targetSpeedKph?: number
+  signalRequest?: boolean
+  status: string
+  statusLabel: string
+  instruction: string
+  reason: string
+}
+
+export interface StationControlEffectRow {
+  commandId: string
+  caseId?: string
+  busId: string
+  stationName: string
+  downstreamStationName?: string
+  classification?: 'on_time' | 'early' | 'late'
+  classificationLabel?: string
+  commandSummary?: string
+  expectedDownstreamArrivalSimTimeS?: number
+  actualDownstreamArrivalSimTimeS?: number
+  expectedDownstreamArrivalTime?: string
+  actualDownstreamArrivalTime?: string
+  optimizationSeconds?: number
+  optimizationTime?: string
+  enterSimTimeS?: number
+  leaveSimTimeS?: number
+  enterTime: string
+  leaveTime: string
+  queueBefore: string
+  queueAfter: string
+  speedBefore: string
+  speedAfter: string
+  delayBefore: string
+  delayAfter: string
+  savedSeconds: string
+  effective: boolean
+  result: string
+  evidence: string
+}
+
+export interface StationControlCommandItem {
+  label: string
+  value: string
+  tone?: 'good' | 'warn' | 'normal'
+}
+
+export interface StationControlClassification {
+  caseId: string
+  pairId?: string
+  busId: string
+  frontBusId?: string
+  stationName: string
+  triggerSimTimeS?: number
+  triggerTime: string
+  status: 'on_time' | 'early' | 'late'
+  statusLabel: string
+  tone: 'good' | 'warn' | 'normal'
+  predictedStatus?: string
+  headwayS?: number | null
+  headwayText: string
+  expectedHeadwayS?: number | null
+  expectedHeadwayText: string
+  actualHeadwayS?: number | null
+  actualHeadwayText: string
+  recovered?: boolean
+  actionType: string
+  actionLabel: string
+  policy: string
+  commandSummary: string
+  commandItems: StationControlCommandItem[]
+  instruction: string
+  issueCommand: boolean
+  target: string
+  targetPhase?: number
+  requestedSeconds?: number
+  holdSeconds?: number
+  targetSpeedMps?: number
+  targetSpeedKph?: number
+  reason: string
+  source?: string
+}
+
+export interface StationControlClassificationGroup {
+  key: 'on_time' | 'early' | 'late'
+  label: string
+  policy: string
+  tone: 'good' | 'warn' | 'normal'
+  count: number
+  rows: StationControlClassification[]
+}
+
+export interface StationControlSummary {
+  taskId?: number
+  sceneId?: number
+  simTimeS?: number
+  playbackTimeCompensationS?: number
+  playbackStepS?: number
+  playbackSpeed?: number
+  source?: string
+  sourceLabel?: string
+  media?: {
+    cameraUrl?: string
+    cameraType?: string
+    bevUrl?: string
+    bevType?: string
+  }
+  simulationSummary?: Record<string, unknown>
+  inputEvents?: unknown[]
+  inputStates?: unknown[]
+  vehicles?: unknown[]
+  classifications?: StationControlClassification[]
+  classificationGroups?: StationControlClassificationGroup[]
+  commands?: StationControlCommandRow[]
+  effects?: StationControlEffectRow[]
+  allClassifications?: StationControlClassification[]
+  allCommands?: StationControlCommandRow[]
+  allEffects?: StationControlEffectRow[]
+  currentClassificationCount?: number
+  totalClassificationCount?: number
+  currentCommandCount?: number
+  currentEffectCount?: number
+  totalCommandCount?: number
+  totalEffectCount?: number
 }
 
 export interface ControlEffects {

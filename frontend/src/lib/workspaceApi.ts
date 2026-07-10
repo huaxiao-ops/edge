@@ -38,6 +38,7 @@ export interface WorkspaceSceneDraft {
   roadnetId?: string
   dataMode: string
   devices?: Partial<SceneRecord['devices'][number]>[]
+  semanticObjects?: SceneRecord['semanticObjects']
   dataSourceDraft?: {
     name?: string
     endpoint?: string
@@ -108,7 +109,15 @@ async function readEnvelope(response: Response) {
 }
 
 async function requestWorkspace(path: string, init?: RequestInit) {
-  const response = await fetch(getMonitorApiUrl(path), init)
+  let response: Response
+  try {
+    response = await fetch(getMonitorApiUrl(path), init)
+  } catch (error) {
+    if (error instanceof TypeError && /fetch/i.test(error.message)) {
+      throw new Error(`无法连接后端服务 ${getMonitorApiBaseUrl()}，请确认后端已启动后刷新页面。`)
+    }
+    throw error
+  }
   const payload = await readEnvelope(response)
   return payload.workspace
 }

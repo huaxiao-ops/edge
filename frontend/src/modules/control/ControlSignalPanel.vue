@@ -1,7 +1,16 @@
 <script setup lang="ts">
-import type { ControlEffectCandidate, ControlTaskFeature, LiveSignalEvent, LiveSignalFrame } from '../../lib/controlApi'
+import { computed } from 'vue'
+import type {
+  ControlEffectCandidate,
+  ControlTaskFeature,
+  LiveSignalEvent,
+  LiveSignalFrame,
+  StationControlCommandRow,
+  StationControlEffectRow,
+  StationControlSummary,
+} from '../../lib/controlApi'
 
-defineProps<{
+const props = defineProps<{
   feature: ControlTaskFeature
   currentFrame: LiveSignalFrame
   lampLabel: string
@@ -12,11 +21,17 @@ defineProps<{
   summaryRows: Array<{ label: string; value: string; note: string }>
   candidates: ControlEffectCandidate[]
   events: LiveSignalEvent[]
+  commandRows: StationControlCommandRow[]
+  effectRows: StationControlEffectRow[]
+  stationControl?: StationControlSummary | null
 }>()
 
 defineEmits<{
   setFrame: [index: number]
 }>()
+
+const classificationGroups = computed(() => props.stationControl?.classificationGroups ?? [])
+const hasClassificationGroups = computed(() => classificationGroups.value.some((group) => group.count > 0))
 
 </script>
 
@@ -100,6 +115,173 @@ defineEmits<{
         </tbody>
       </table>
     </div>
+  </div>
+
+  <div v-if="feature.resultPanel === 'command-table'" class="section-card station-control-combined-card">
+    <div class="section-title">进出站保障控制结果</div>
+    <div class="station-control-stack">
+      <section class="station-control-block station-control-classification-block">
+        <div class="station-control-block-head">
+          <strong>公交分类与控制策略</strong>
+          <span>{{ stationControl?.classifications?.length ?? 0 }} 辆/对</span>
+        </div>
+        <div v-if="hasClassificationGroups" class="station-control-class-grid">
+          <article
+            v-for="group in classificationGroups"
+            :key="group.key"
+            class="station-control-class-card"
+            :class="group.tone"
+          >
+            <div class="station-control-class-head">
+              <strong>{{ group.label }}</strong>
+              <span>{{ group.count }} 辆</span>
+            </div>
+            <div class="station-control-class-policy">{{ group.policy }}</div>
+            <div v-if="group.rows.length" class="station-control-class-list">
+              <div v-for="row in group.rows" :key="row.caseId" class="station-control-class-row">
+                <div>
+                  <strong>{{ row.busId }}</strong>
+                  <span>{{ row.pairId || row.frontBusId || '-' }} · {{ row.headwayText }}</span>
+                </div>
+                <div>
+                  <span class="control-candidate-tone" :class="row.tone">{{ row.commandSummary }}</span>
+                  <small>{{ row.instruction }}</small>
+                </div>
+              </div>
+            </div>
+            <div v-else class="empty-panel compact">当前时刻暂无该类公交。</div>
+          </article>
+        </div>
+        <div v-else class="empty-panel compact">启动进出站保障任务后显示准点、早到、晚到分类。</div>
+      </section>
+
+      <section class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>控制指令</strong>
+          <span>{{ commandRows.length }} 条</span>
+        </div>
+        <div v-if="commandRows.length" class="table-wrap station-control-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>车辆ID</th>
+                <th>分类</th>
+                <th>触发站台</th>
+                <th>指令</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in commandRows" :key="row.commandId">
+                <td><span class="control-candidate-id">{{ row.busId }}</span></td>
+                <td>
+                  <span class="control-candidate-tone" :class="row.tone || 'normal'">{{ row.classificationLabel || '-' }}</span>
+                  <small>{{ row.pairId || row.frontBusId }}</small>
+                </td>
+                <td>
+                  {{ row.stationName }}
+                  <small>{{ row.triggerTime }}</small>
+                </td>
+                <td>
+                  {{ row.command }}
+                  <div v-if="row.commandItems?.length" class="station-command-chips">
+                    <span
+                      v-for="item in row.commandItems"
+                      :key="`${row.commandId}-${item.label}`"
+                      class="control-candidate-tone"
+                      :class="item.tone || 'normal'"
+                    >
+                      {{ item.label }} {{ item.value }}
+                    </span>
+                  </div>
+                  <small>{{ row.instruction }}</small>
+                  <small>{{ row.reason }}</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty-panel compact">当前仿真时刻暂无已触发控制指令。</div>
+      </section>
+
+      <section class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>控制效果</strong>
+          <span>{{ effectRows.length }} 条</span>
+        </div>
+        <div v-if="effectRows.length" class="table-wrap station-control-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>车辆ID</th>
+                <th>预计到达下游站时间</th>
+                <th>实际到达时间</th>
+                <th>优化时间</th>
+                <th>优化有效</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in effectRows" :key="`${row.commandId}-${row.busId}`">
+                <td><span class="control-candidate-id">{{ row.busId }}</span></td>
+                <td>
+                  {{ row.expectedDownstreamArrivalTime ?? '-' }}
+                  <small>{{ row.downstreamStationName || 'J9下游虚拟站' }}</small>
+                </td>
+                <td>
+                  {{ row.actualDownstreamArrivalTime ?? '-' }}
+                  <small>车辆到达后生成</small>
+                </td>
+                <td>
+                  {{ row.optimizationTime ?? '-' }}
+                </td>
+                <td>
+                  <span class="control-candidate-tone" :class="row.effective ? 'good' : 'warn'">{{ row.effective ? '有效' : '待复核' }}</span>
+                  <small>{{ row.evidence }}</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty-panel compact">当前仿真时刻暂无已完成效果评估。</div>
+      </section>
+    </div>
+  </div>
+
+  <div v-if="feature.resultPanel === 'effect-table'" class="section-card">
+    <div class="section-title">控制效果表</div>
+    <div v-if="effectRows.length" class="table-wrap station-control-table">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>车辆ID</th>
+            <th>预计到达下游站时间</th>
+            <th>实际到达时间</th>
+            <th>优化时间</th>
+            <th>优化有效</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in effectRows" :key="`${row.commandId}-${row.busId}`">
+            <td><span class="control-candidate-id">{{ row.busId }}</span></td>
+            <td>
+              {{ row.expectedDownstreamArrivalTime ?? '-' }}
+              <small>{{ row.downstreamStationName || 'J9下游虚拟站' }}</small>
+            </td>
+            <td>
+              {{ row.actualDownstreamArrivalTime ?? '-' }}
+              <small>车辆到达后生成</small>
+            </td>
+            <td>
+              {{ row.optimizationTime ?? '-' }}
+            </td>
+            <td>
+              <span class="control-candidate-tone" :class="row.effective ? 'good' : 'warn'">{{ row.effective ? '有效' : '待复核' }}</span>
+              <small>{{ row.evidence }}</small>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty-panel">当前仿真时刻暂无已完成效果评估。</div>
   </div>
 
   <div v-if="feature.resultPanel === 'event'" class="section-card">

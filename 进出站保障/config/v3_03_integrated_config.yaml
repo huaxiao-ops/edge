@@ -1,0 +1,24 @@
+input_mode: sumo_online_table_loop
+executor_mode: traci
+max_steps: 6000
+sampling_interval_s: 1.0
+output_dir: runs
+sumo_tools: C:\lyb\sumo\tools
+scene_mapping_file: config/scene_mapping.yaml
+control_model_params_file: config/control_model_params.yaml
+perception_table_schema_file: config/perception_table_schema.yaml
+executor_config_file: config/executor_config.yaml
+
+input_modes:
+  default: sumo_online_table_loop
+  aliases:
+    sumo_online: sumo_online_table_loop
+
+perception_tables:
+  write_enabled: true
+  table_dir_name: perception_tables
+  timestamp_policy: latest_not_after_current
+  freshness_threshold_s: 2.0
+
+control_input:
+  source: perception_tables

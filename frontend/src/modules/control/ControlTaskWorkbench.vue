@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import type { ControlFeatureKey, ControlPageView } from '../../lib/controlApi'
 
-defineProps<{
+const controlTaskTabs = ['进出站保障', '区段保障', '站点保障', '综合保障'] as const
+
+const props = defineProps<{
   taskRows: ControlPageView['tasks']
   activeTaskId: number | null
   activeFeatureKey: ControlFeatureKey
@@ -21,39 +24,86 @@ defineEmits<{
 function actionButtonClass(actionKey: string) {
   return actionKey === 'stop' ? 'task-delete-btn' : 'panel-action-btn'
 }
+
+const activeControlCategory = ref<(typeof controlTaskTabs)[number]>('进出站保障')
+
+const controlCategoryCounts = computed(() =>
+  controlTaskTabs.map((label) => {
+    const rows = props.taskRows.filter((task) => getControlTaskCategory(task.typeName) === label)
+    const running = rows.filter(isRunningControlTask).length
+    return {
+      label,
+      count: `${running}/${rows.length}`,
+    }
+  }),
+)
+
+const controlListSummary = computed(() =>
+  props.taskRows.filter((task) => getControlTaskCategory(task.typeName) === activeControlCategory.value),
+)
+
+const controlTaskEmptyText = computed(() =>
+  props.taskRows.length ? `暂无${activeControlCategory.value}任务` : props.emptyText,
+)
+
+function getControlTaskCategory(typeName: string) {
+  if (typeName.includes('区段')) return '区段保障'
+  if (typeName.includes('站点')) return '站点保障'
+  if (typeName.includes('综合')) return '综合保障'
+  return '进出站保障'
+}
+
+function isRunningControlTask(task: { status?: string; statusLabel?: string }) {
+  return task.status === 'running' || task.statusLabel === '运行中'
+}
+
+watch(
+  () => props.activeTaskId,
+  (taskId) => {
+    const task = props.taskRows.find((item) => item.id === taskId)
+    if (!task) return
+    activeControlCategory.value = getControlTaskCategory(task.typeName)
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <div class="section-card control-workbench">
-    <div class="section-head">
-      <h3>任务编排</h3>
-      <div class="section-head-actions">
-        <span class="section-stat">{{ taskRows.length }} 项</span>
-        <button class="panel-action-btn" type="button" @click="$emit('addTask')">新增任务</button>
+    <div class="sense-task-panel-head">
+      <div class="panel-count-title">
+        <strong>{{ taskRows.length }}</strong>
+        <span>项</span>
       </div>
+      <button class="sense-task-add" type="button" @click="$emit('addTask')">新增任务</button>
     </div>
 
-    <div v-if="taskRows.length" class="control-task-list">
-      <article v-for="task in taskRows" :key="task.id" class="control-task-row" :class="{ active: activeTaskId === task.id }">
+    <div class="sense-category-tabs" aria-label="控制任务类型">
+      <button
+        v-for="item in controlCategoryCounts"
+        :key="item.label"
+        type="button"
+        :class="{ active: activeControlCategory === item.label }"
+        @click="activeControlCategory = item.label"
+      >
+        <strong>{{ item.label }}</strong>
+        <span>{{ item.count }}</span>
+      </button>
+    </div>
+
+    <div v-if="controlListSummary.length" class="control-task-list">
+      <article v-for="task in controlListSummary" :key="task.id" class="control-task-row" :class="{ active: activeTaskId === task.id }">
         <div class="control-task-row-head">
-          <button class="control-task-main" type="button" @click="$emit('selectTaskFeature', task.id, 'chain')">
+          <button
+            class="control-task-main"
+            type="button"
+            @click="$emit('selectTaskFeature', task.id, task.features[0]?.key ?? 'chain')"
+          >
             <strong>{{ task.typeName }}</strong>
             <span>{{ task.algoName }}{{ task.sceneName ? ` · ${task.sceneName}` : '' }}</span>
           </button>
           <span class="status-chip" :class="task.status">{{ task.statusLabel }}</span>
           <button class="task-delete-btn" type="button" @click="$emit('deleteTask', task.id, task.typeName)">删除</button>
-        </div>
-        <div class="control-task-feature-grid" aria-label="任务功能">
-          <button
-            v-for="feature in task.features"
-            :key="`${task.id}-${feature.key}`"
-            class="control-feature-btn"
-            :class="{ active: activeTaskId === task.id && activeFeatureKey === feature.key }"
-            type="button"
-            @click="$emit('selectTaskFeature', task.id, feature.key)"
-          >
-            {{ feature.label }}
-          </button>
         </div>
         <div class="control-task-actions">
           <span v-if="task.issue" class="control-task-issue">{{ task.issue }}</span>
@@ -77,6 +127,6 @@ function actionButtonClass(actionKey: string) {
         </div>
       </article>
     </div>
-    <div v-else class="empty-panel">{{ emptyText }}</div>
+    <div v-else class="empty-panel">{{ controlTaskEmptyText }}</div>
   </div>
 </template>

@@ -20,3 +20,20 @@ tmp/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Local runtime data and generated artifacts
+backend/.tmp/
+frontend/public/results/
+
+# Algorithm run outputs and review deliverables
+感知预测模块/示例与验证/总启动运行结果/
+进出站保障/runs/
+进出站保障/reports/
+
+# Editor/application temporary files
+_tmp_*
+~$*.xlsx
+/工作簿1.xlsx
+
+# This repository deploys with npm ci and package-lock.json
+/frontend/pnpm-lock.yaml

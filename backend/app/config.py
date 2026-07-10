@@ -116,6 +116,7 @@ def build_platform_config() -> Dict[str, Any]:
             {"key": "roadside-camera", "label": "路侧摄像头", "capabilities": ["camera_stream"]},
             {"key": "radar", "label": "雷达", "capabilities": ["radar_fusion"]},
             {"key": "drone", "label": "无人机", "capabilities": ["drone_stream"]},
+            {"key": "sumo-traci", "label": "SUMO 回放", "capabilities": ["data_replay"]},
         ],
         "senseTaskSceneBindingOptions": [
             option("current", "当前场景"),
@@ -135,10 +136,10 @@ def build_platform_config() -> Dict[str, Any]:
             option("scene-file", "场景文件数据"),
         ],
         "controlTaskTypeOptions": [
-            option("straight-left", "直左冲突保护"),
-            option("uturn", "掉头冲突保护"),
-            option("signal-gen", "信号方案生成"),
-            option("signal-apply", "信号方案下发"),
+            option("station-priority", "进出站保障"),
+            option("section-priority", "区段保障"),
+            option("site-priority", "站点保障"),
+            option("integrated-priority", "综合保障"),
         ],
         "algoEntries": seed.ALGORITHMS,
         "signalHeads": SIGNAL_HEADS,

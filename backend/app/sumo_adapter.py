@@ -18,6 +18,14 @@ STAGE_PADDING = 54
 DEFAULT_LANE_WIDTH = 3.5
 SUMO_PACKAGE_ROOT = "sumo-packages"
 SUMO_ZIP_ROOT = "_sumo_zip_uploads"
+SUMO_CONVERTED_ROADNET_FORMAT = "geojson"
+SUMO_CONVERTED_ROADNET_LABEL = "SUMO 转 GeoJSON 路网"
+SUMO_VIRTUAL_STATION_IDS = {
+    "v3_bs_8_5_j9_upstream_virtual": "上游虚拟站",
+    "v3_bs_j9_downstream_virtual": "J9下游虚拟站",
+}
+SUMO_STATION_FOCUS_PADDING = 100.0
+SUMO_STATION_FOCUS_MIN_SIZE = 420.0
 
 
 Point = Tuple[float, float]
@@ -81,9 +89,16 @@ class SumoPackageService:
         manifest = self.inspect_root(root)
         scenario = self._select_scenario(manifest, str(scene_patch.get("scenarioId") or ""))
         net_path = root / scenario["netFile"]
+        sumocfg_path = root / scenario["sumocfg"] if scenario.get("sumocfg") else None
         roadnet_id = "sumo-%s" % manifest["packageId"]
-        asset = build_roadnet_asset(net_path, roadnet_id, str(scene_patch.get("name") or manifest["name"]))
+        asset = build_roadnet_asset(
+            net_path,
+            roadnet_id,
+            str(scene_patch.get("name") or manifest["name"]),
+            sumocfg_path=sumocfg_path,
+        )
         result_tables = read_result_tables(root, manifest)
+        semantic_objects = scene_patch.get("semanticObjects") if isinstance(scene_patch.get("semanticObjects"), dict) else {}
         sumo_context = {
             "manifest": manifest,
             "primaryScenario": scenario,
@@ -100,8 +115,8 @@ class SumoPackageService:
         scene = {
             "name": str(scene_patch.get("name") or manifest["name"]),
             "roadnetId": roadnet_id,
-            "roadnetFormat": "sumo",
-            "roadnetFmt": "场景文件路网",
+            "roadnetFormat": SUMO_CONVERTED_ROADNET_FORMAT,
+            "roadnetFmt": SUMO_CONVERTED_ROADNET_LABEL,
             "roadnetSourceType": "imported",
             "roadnetFileName": Path(scenario["sumocfg"]).name,
             "dataMode": str(scene_patch.get("dataMode") or "离线场景数据"),
@@ -112,6 +127,7 @@ class SumoPackageService:
             "dataSources": data_sources,
             "spatialBindings": build_sumo_spatial_bindings(root, scenario, asset),
             "semanticObjects": {
+                **semantic_objects,
                 "sumo": sumo_context,
                 "busLines": manifest.get("busLines", []),
                 "busStops": manifest.get("busStops", []),
@@ -128,7 +144,9 @@ class SumoPackageService:
                 "fileName": Path(scenario["netFile"]).name,
                 "savedPath": str(net_path),
                 "uploadedAt": now_iso(),
-                "format": "sumo",
+                "format": SUMO_CONVERTED_ROADNET_FORMAT,
+                "sourceFormat": "sumo",
+                "sumocfgPath": str(sumocfg_path) if sumocfg_path else "",
                 "packageRoot": str(root),
                 "packageId": manifest["packageId"],
             },
@@ -434,11 +452,17 @@ def parse_additional_file(path: Path) -> Dict[str, Any]:
     }
 
 
-def build_roadnet_asset(net_path: Path, key: str, name: str) -> Dict[str, Any]:
+def build_roadnet_asset(
+    net_path: Path,
+    key: str,
+    name: str,
+    sumocfg_path: Optional[Path] = None,
+) -> Dict[str, Any]:
     root = parse_xml(net_path)
     raw_lines: List[Dict[str, Any]] = []
     raw_areas: List[Dict[str, Any]] = []
     raw_triggers: List[Dict[str, Any]] = []
+    raw_lane_meta: Dict[str, Dict[str, Any]] = {}
     longest_path: List[Point] = []
 
     for edge in iter_tag(root, "edge"):
@@ -452,6 +476,15 @@ def build_roadnet_asset(net_path: Path, key: str, name: str) -> Dict[str, Any]:
             if len(points) < 2:
                 continue
             width = to_float(lane.get("width"), DEFAULT_LANE_WIDTH)
+            geom_length = path_length(points)
+            sumo_length = to_float(lane.get("length"), geom_length) or geom_length
+            raw_lane_meta[lane_id] = {
+                "id": lane_id,
+                "edgeId": edge_id,
+                "points": points,
+                "geomLength": geom_length,
+                "sumoLength": sumo_length,
+            }
             raw_lines.append({"id": "%s-center" % lane_id, "lane_id": lane_id, "kind": "center_line", "points": points})
             area = lane_area(points, width)
             if area:
@@ -475,7 +508,34 @@ def build_roadnet_asset(net_path: Path, key: str, name: str) -> Dict[str, Any]:
             box = close_ring([(x - 3, y - 3), (x + 3, y - 3), (x + 3, y + 3), (x - 3, y + 3)])
             raw_triggers.append({"id": junction_id, "name": junction_id, "source": net_path.name, "center": (x, y), "rings": [box]})
 
-    bounds = expand_bounds(points_bounds(all_points(raw_lines, raw_areas, raw_triggers)))
+    virtual_stations = build_virtual_station_focuses(net_path, sumocfg_path, raw_lane_meta)
+    for station in virtual_stations:
+        raw_triggers.append(station_trigger_area(station, net_path.name))
+
+    station_bounds = station_focus_bounds(virtual_stations)
+    if station_bounds:
+        clipped_lines = [
+            line for line in raw_lines if points_intersect_bounds(line.get("points") or [], station_bounds, padding=90.0)
+        ]
+        clipped_areas = [
+            area for area in raw_areas if rings_intersect_bounds(area.get("rings") or [], station_bounds, padding=90.0)
+        ]
+        clipped_triggers = [
+            trigger
+            for trigger in raw_triggers
+            if points_intersect_bounds([trigger.get("center")], station_bounds, padding=90.0)
+            or rings_intersect_bounds(trigger.get("rings") or [], station_bounds, padding=90.0)
+        ]
+        if clipped_lines or clipped_areas or clipped_triggers:
+            raw_lines = clipped_lines
+            raw_areas = clipped_areas
+            raw_triggers = clipped_triggers
+            bounds = station_bounds
+        else:
+            bounds = expand_bounds(points_bounds(all_points(raw_lines, raw_areas, raw_triggers)))
+    else:
+        bounds = expand_bounds(points_bounds(all_points(raw_lines, raw_areas, raw_triggers)))
+
     lane_lines = [
         {**line, "points": [project(point, bounds) for point in line["points"]]}
         for line in raw_lines
@@ -493,10 +553,39 @@ def build_roadnet_asset(net_path: Path, key: str, name: str) -> Dict[str, Any]:
         for area in raw_triggers
     ]
     primary_path = [project(point, bounds) for point in longest_path] if longest_path else longest_lane_path(lane_lines)
-    focus_points = build_focus_points(trigger_areas, primary_path)
+    station_focus_points = [
+        {
+            "id": station["id"],
+            "name": station["name"],
+            "pin": index + 1,
+            "x": project(station["point"], bounds)[0],
+            "y": project(station["point"], bounds)[1],
+        }
+        for index, station in enumerate(virtual_stations[:8])
+    ]
+    focus_points = station_focus_points or build_focus_points(trigger_areas, primary_path)
+    projected_stations = [
+        {
+            "id": station["id"],
+            "sourceId": station.get("sourceId") or station["id"],
+            "name": station["name"],
+            "label": station.get("label") or station["name"],
+            "laneId": station.get("laneId") or "",
+            "x": project(station["point"], bounds)[0],
+            "y": project(station["point"], bounds)[1],
+            "worldPosition": {
+                "x": round(station["point"][0], 3),
+                "y": round(station["point"][1], 3),
+            },
+        }
+        for station in virtual_stations
+    ]
     return {
         "key": key,
         "name": name,
+        "sourceKind": "sumo-converted-geojson",
+        "sourceFormat": "sumo",
+        "focusMode": "virtual-station-neighborhood" if virtual_stations else "full-map",
         "viewport": {"width": STAGE_WIDTH, "height": STAGE_HEIGHT, "padding": STAGE_PADDING},
         "sourceBounds": {
             "min_lng": round(bounds["minX"], 9),
@@ -509,13 +598,188 @@ def build_roadnet_asset(net_path: Path, key: str, name: str) -> Dict[str, Any]:
             "lane_area_count": len(lane_areas),
             "trigger_area_count": len(trigger_areas),
             "focus_count": len(focus_points),
+            "virtual_station_count": len(virtual_stations),
         },
         "laneLines": lane_lines,
         "laneAreas": lane_areas,
         "triggerAreas": trigger_areas,
         "focusPoints": focus_points,
+        "virtualStations": projected_stations,
         "primaryPath": primary_path,
     }
+
+
+def build_virtual_station_focuses(
+    net_path: Path,
+    sumocfg_path: Optional[Path],
+    lane_by_id: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    stations: List[Dict[str, Any]] = []
+    primary_candidates: List[Tuple[Dict[str, Any], Path]] = []
+    fallback_candidates: List[Tuple[Dict[str, Any], Path]] = []
+    seen: set[str] = set()
+    for additional_path in sumo_additional_paths(net_path, sumocfg_path):
+        for stop in parse_additional_file(additional_path).get("busStops", []):
+            if not is_virtual_station_stop(stop):
+                continue
+            if str(stop.get("id") or "") in SUMO_VIRTUAL_STATION_IDS:
+                primary_candidates.append((stop, additional_path))
+            else:
+                fallback_candidates.append((stop, additional_path))
+
+    for stop, additional_path in primary_candidates or fallback_candidates:
+        station_id = str(stop.get("id") or stop.get("name") or "").strip()
+        if not station_id or station_id in seen:
+            continue
+        lane = lane_by_id.get(str(stop.get("lane") or ""))
+        if not lane:
+            continue
+        point = point_on_lane_position(
+            lane.get("points") or [],
+            station_lane_position(stop, lane),
+            float(lane.get("sumoLength") or lane.get("geomLength") or 1.0),
+        )
+        if not point:
+            continue
+        seen.add(station_id)
+        label = SUMO_VIRTUAL_STATION_IDS.get(station_id) or str(stop.get("name") or station_id)
+        stations.append(
+            {
+                "id": station_id,
+                "sourceId": station_id,
+                "name": label,
+                "label": label,
+                "laneId": lane.get("id") or stop.get("lane") or "",
+                "point": point,
+                "source": str(additional_path),
+            }
+        )
+    return stations
+
+
+def is_virtual_station_stop(stop: Dict[str, Any]) -> bool:
+    stop_id = str(stop.get("id") or "")
+    text = "%s %s" % (stop_id, stop.get("name") or "")
+    lower = text.lower()
+    return stop_id in SUMO_VIRTUAL_STATION_IDS or "virtual" in lower or "虚拟" in text
+
+
+def sumo_additional_paths(net_path: Path, sumocfg_path: Optional[Path]) -> List[Path]:
+    paths: List[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path) -> None:
+        if not path.is_file():
+            return
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        if key in seen:
+            return
+        seen.add(key)
+        paths.append(path)
+
+    if sumocfg_path and sumocfg_path.is_file():
+        try:
+            xml = parse_xml(sumocfg_path)
+            input_node = first_child(xml, "input")
+            for path in resolve_value_paths(sumocfg_path.parent, sumocfg_path.parent, node_value(first_child(input_node, "additional-files"))):
+                add(path)
+        except ValueError:
+            pass
+
+    for pattern in ("*.add.xml", "*additional*.xml", "*bus*.xml"):
+        for path in sorted(net_path.parent.rglob(pattern)):
+            add(path)
+    return paths
+
+
+def station_lane_position(stop: Dict[str, Any], lane: Dict[str, Any]) -> float:
+    lane_length = float(lane.get("sumoLength") or lane.get("geomLength") or 0.0)
+    positions = [
+        value
+        for value in [to_float(stop.get("startPos")), to_float(stop.get("endPos"))]
+        if value is not None
+    ]
+    if not positions:
+        return lane_length * 0.5
+    position = sum(positions) / len(positions)
+    if position < 0 and lane_length:
+        position = lane_length + position
+    return max(0.0, min(lane_length or position, position))
+
+
+def point_on_lane_position(points: List[Point], lane_position: float, sumo_length: float) -> Optional[Point]:
+    if len(points) < 2:
+        return None
+    geom_length = path_length(points) or 1.0
+    target = max(0.0, min(geom_length, lane_position / max(sumo_length, 1e-9) * geom_length))
+    walked = 0.0
+    for start, end in zip(points, points[1:]):
+        segment = path_length([start, end])
+        if segment <= 0:
+            continue
+        if walked + segment >= target:
+            ratio = (target - walked) / segment
+            return (start[0] + (end[0] - start[0]) * ratio, start[1] + (end[1] - start[1]) * ratio)
+        walked += segment
+    return points[-1]
+
+
+def station_trigger_area(station: Dict[str, Any], source: str) -> Dict[str, Any]:
+    x, y = station["point"]
+    size = 9.0
+    ring = close_ring([(x - size, y - size), (x + size, y - size), (x + size, y + size), (x - size, y + size)])
+    return {
+        "id": "virtual-station-%s" % station["id"],
+        "name": station["name"],
+        "source": source,
+        "center": station["point"],
+        "rings": [ring],
+    }
+
+
+def station_focus_bounds(stations: List[Dict[str, Any]]) -> Optional[Dict[str, float]]:
+    points = [station.get("point") for station in stations if station.get("point")]
+    if not points:
+        return None
+    bounds = points_bounds(points)
+    width = bounds["maxX"] - bounds["minX"]
+    height = bounds["maxY"] - bounds["minY"]
+    if width < SUMO_STATION_FOCUS_MIN_SIZE:
+        extra = (SUMO_STATION_FOCUS_MIN_SIZE - width) / 2
+        bounds["minX"] -= extra
+        bounds["maxX"] += extra
+    if height < SUMO_STATION_FOCUS_MIN_SIZE:
+        extra = (SUMO_STATION_FOCUS_MIN_SIZE - height) / 2
+        bounds["minY"] -= extra
+        bounds["maxY"] += extra
+    bounds["minX"] -= SUMO_STATION_FOCUS_PADDING
+    bounds["maxX"] += SUMO_STATION_FOCUS_PADDING
+    bounds["minY"] -= SUMO_STATION_FOCUS_PADDING
+    bounds["maxY"] += SUMO_STATION_FOCUS_PADDING
+    return bounds
+
+
+def points_intersect_bounds(points: List[Any], bounds: Dict[str, float], padding: float = 0.0) -> bool:
+    cleaned = [point for point in points if isinstance(point, (list, tuple)) and len(point) >= 2]
+    if not cleaned:
+        return False
+    point_bounds = points_bounds([(float(point[0]), float(point[1])) for point in cleaned])
+    return not (
+        point_bounds["maxX"] < bounds["minX"] - padding
+        or point_bounds["minX"] > bounds["maxX"] + padding
+        or point_bounds["maxY"] < bounds["minY"] - padding
+        or point_bounds["minY"] > bounds["maxY"] + padding
+    )
+
+
+def rings_intersect_bounds(rings: List[List[Point]], bounds: Dict[str, float], padding: float = 0.0) -> bool:
+    for ring in rings:
+        if points_intersect_bounds(ring, bounds, padding):
+            return True
+    return False
 
 
 def build_sumo_devices(root: Path, scenario: Dict[str, Any]) -> List[Dict[str, Any]]:

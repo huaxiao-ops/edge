@@ -2,6 +2,20 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from .sumo_perception import SUMO_SENSOR_ALGORITHMS
+
+
+STATION_PRIORITY_CONTROL_ALGORITHM: Dict[str, Any] = {
+    "key": "station-priority-control",
+    "name": "进出站保障控制",
+    "domain": "control",
+    "input": "虚拟站进出事件 + 车道状态",
+    "output": "信号优先指令 + 保障效果评估",
+    "metric": "延误降低 / 指令命中率",
+    "status": "registered",
+    "implementation": "station_priority_control",
+}
+
 
 ALGORITHMS: List[Dict[str, Any]] = [
     {
@@ -54,6 +68,7 @@ ALGORITHMS: List[Dict[str, Any]] = [
         "status": "registered",
         "implementation": "not_connected",
     },
+    *SUMO_SENSOR_ALGORITHMS,
     {
         "key": "signal-opt",
         "name": "信号优化模型",
@@ -64,6 +79,7 @@ ALGORITHMS: List[Dict[str, Any]] = [
         "status": "defined",
         "implementation": "result_provider",
     },
+    STATION_PRIORITY_CONTROL_ALGORITHM,
 ]
 
 

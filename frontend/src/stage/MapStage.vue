@@ -140,7 +140,7 @@ function buildLocalBundle(asset: RoadnetSceneAsset) {
       },
       properties: {
         junctionId: point.id,
-        type: 'focus',
+        type: point.id.toLowerCase().includes('virtual') ? 'virtual-station' : 'focus',
         tlLogicId: '',
         phaseCount: 0,
         name: point.name,
@@ -245,10 +245,29 @@ function applySources(
     filter: ['==', ['geometry-type'], 'Point'],
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 2.5, 16, 5, 20, 9],
-      'circle-color': '#26d5ff',
+      'circle-color': ['match', ['get', 'type'], 'virtual-station', '#facc15', '#26d5ff'],
       'circle-opacity': 0.8,
       'circle-stroke-color': '#e9fbff',
       'circle-stroke-width': 1,
+    },
+  })
+  map.addLayer({
+    id: 'node-labels',
+    type: 'symbol',
+    source: 'nodes',
+    layout: {
+      'text-field': ['get', 'name'],
+      'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 16, 13, 20, 16],
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+      'text-ignore-placement': false,
+    },
+    paint: {
+      'text-color': '#dff8ff',
+      'text-halo-color': '#061324',
+      'text-halo-width': 1.6,
+      'text-halo-blur': 0.4,
     },
   })
   map.addLayer({
@@ -288,7 +307,7 @@ function addOrUpdateSource(map: MaplibreMap, id: string, data: RoadnetFeatureCol
 }
 
 function clearRoadnetLayers(map: MaplibreMap) {
-  for (const layerId of ['device-points', 'node-points', 'lane-core', 'lane-glow']) {
+  for (const layerId of ['device-points', 'node-labels', 'node-points', 'lane-core', 'lane-glow']) {
     if (map.getLayer(layerId)) {
       map.removeLayer(layerId)
     }

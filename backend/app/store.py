@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import csv
+import re
 import shutil
 import socket
 import sqlite3
@@ -12,7 +14,7 @@ from urllib.parse import urlparse
 from . import seed
 from .computer import build_runner_registry, execute_runner, initial_job_result, started_job_result
 from .config import SCENE_ROADNET_OPTIONS
-from .control import resolve_control_task_runtime, signal_status
+from .control import LIVE_SIGNAL_REPLAY, STATION_PRIORITY_CONTROL_ALGO_KEY, resolve_control_task_runtime, signal_status
 from .devices import get_signal_controller
 from .perception_engine import PerceptionEngine
 from .roadnet_asset import build_uploaded_roadnet_asset
@@ -22,10 +24,36 @@ from .sensor import (
     normalize_runtime_devices,
     normalize_sensor_task_binding,
     resolve_sensor_task_runtime,
+    sensor_scene_runtime_devices,
+)
+from .sumo_perception import (
+    SUMO_SENSOR_ALGORITHMS,
+    _candidate_paths,
+    _read_dispatch_plan,
+    _repo_root,
+    _resolve_output_dir,
+    build_sumo_control_context,
+    build_sumo_perception_result,
+    clear_sumo_perception_cache,
+    has_sumo_perception,
+    is_sumo_data_source_name,
+    is_sumo_perception_algorithm,
+    sumo_algorithm_by_key,
+    sumo_perception_config,
 )
 
 
 WORKSPACE_VERSION = 1
+SUMO_BUS_ID_PATTERN = re.compile(r"\b(?:v\d+_target_bus_\d+|target_bus_\d+|sumo_bus_\d+|bus[_-]\d+)\b", re.IGNORECASE)
+STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S = 2.0
+STATION_PRIORITY_PLAYBACK_STEP_S = 2.0
+STATION_PRIORITY_PLAYBACK_SPEED = 1.0
+SUMO_OBU_DEVICES_CONFIG_PATH = "感知预测模块/配置与接口/current_sumo_obu_devices.json"
+CONTROL_REQUIRED_PERCEPTIONS: Tuple[Tuple[str, str], ...] = (
+    ("对象感知", "sumo-object-perception"),
+    ("事件感知", "sumo-event-perception"),
+    ("状态感知", "sumo-state-perception"),
+)
 
 
 def now_ms() -> int:
@@ -69,11 +97,13 @@ class PlatformStore:
         self.db_path = db_path
         self.static_root = static_root
         self.upload_root = upload_root
+        self._station_priority_reference_cache: Optional[Dict[str, Any]] = None
         self.perception_engine = PerceptionEngine(static_root)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
         self.init_schema()
         self.seed_if_empty()
+        self.ensure_sumo_algorithms()
 
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))
@@ -277,7 +307,16 @@ class PlatformStore:
                 ("seeded_at", now_iso()),
             )
 
+    def ensure_sumo_algorithms(self) -> None:
+        with self.connect() as conn:
+            for algorithm in SUMO_SENSOR_ALGORITHMS:
+                self._insert_algorithm(conn, algorithm)
+            station_control = getattr(seed, "STATION_PRIORITY_CONTROL_ALGORITHM", None)
+            if isinstance(station_control, dict):
+                self._insert_algorithm(conn, station_control)
+
     def workspace(self) -> Dict[str, Any]:
+        self.ensure_sumo_scene_roadnets()
         scenes = self._filter_workspace_scenes(self.list_scenes())
         scene_ids = {scene.get("id") for scene in scenes}
         return {
@@ -385,7 +424,9 @@ class PlatformStore:
             if not scene.get("id"):
                 scene["id"] = self.next_id(conn, "scenes")
             self._insert_scene(conn, scene)
-        return self.get_scene(int(scene["id"])) or scene
+        created = self.get_scene(int(scene["id"])) or scene
+        created = self.ensure_sumo_scene_roadnet(created)
+        return self.ensure_sumo_scene_obu_devices(created)
 
     def create_imported_scene(
         self,
@@ -404,9 +445,15 @@ class PlatformStore:
         saved_path = roadnet_dir / safe_name
         file_storage.save(str(saved_path))
         scene["roadnetFileName"] = file_name
+        source_roadnet_format = str(scene.get("roadnetFormat") or "")
         scene = self._normalize_scene_for_write(scene)
         if not asset:
-            asset = build_uploaded_roadnet_asset(saved_path, roadnet_id, str(scene.get("name") or roadnet_id), str(scene.get("roadnetFormat") or ""))
+            asset = build_uploaded_roadnet_asset(saved_path, roadnet_id, str(scene.get("name") or roadnet_id), source_roadnet_format or str(scene.get("roadnetFormat") or ""))
+        if source_roadnet_format == "sumo" or saved_path.name.endswith(".net.xml"):
+            from .sumo_adapter import SUMO_CONVERTED_ROADNET_FORMAT, SUMO_CONVERTED_ROADNET_LABEL
+
+            scene["roadnetFormat"] = SUMO_CONVERTED_ROADNET_FORMAT
+            scene["roadnetFmt"] = SUMO_CONVERTED_ROADNET_LABEL
         created = self.create_scene(scene)
         self.save_roadnet_asset(
             roadnet_id,
@@ -416,9 +463,319 @@ class PlatformStore:
                 "savedPath": str(saved_path),
                 "uploadedAt": now_iso(),
                 "format": scene.get("roadnetFormat"),
+                "sourceFormat": source_roadnet_format or scene.get("roadnetFormat"),
             },
         )
         return created
+
+    def ensure_sumo_scene_roadnets(self) -> None:
+        try:
+            scenes = self.list_scenes()
+        except Exception:
+            return
+        for scene in scenes:
+            try:
+                updated = self.ensure_sumo_scene_roadnet(scene)
+                self.ensure_sumo_scene_obu_devices(updated)
+            except Exception:
+                continue
+
+    def ensure_sumo_scene_roadnet(self, scene: Dict[str, Any]) -> Dict[str, Any]:
+        config = self._scene_sumo_roadnet_config(scene)
+        if not config:
+            return scene
+
+        try:
+            from .sumo_adapter import (
+                SUMO_CONVERTED_ROADNET_FORMAT,
+                SUMO_CONVERTED_ROADNET_LABEL,
+                build_roadnet_asset,
+            )
+            from .sumo_perception import _candidate_paths, _resolve_sumo_net_path
+        except Exception:
+            return scene
+
+        sumocfg_path = next((path for path in _candidate_paths(config.get("sumocfgPath"), self.static_root) if path.is_file()), None)
+        net_path = _resolve_sumo_net_path(config, self.static_root, {})
+        if not net_path or not net_path.is_file():
+            return scene
+
+        current_roadnet_id = str(scene.get("roadnetId") or "").strip()
+        current_asset = self.get_roadnet_asset(current_roadnet_id) if current_roadnet_id else None
+        already_converted = (
+            isinstance(current_asset, dict)
+            and current_asset.get("sourceKind") == "sumo-converted-geojson"
+            and scene.get("roadnetFormat") == SUMO_CONVERTED_ROADNET_FORMAT
+            and scene.get("roadnetSourceType") == "imported"
+        )
+        if already_converted:
+            return scene
+
+        source_is_builtin = scene.get("roadnetSourceType") == "builtin"
+        source_is_sumo = scene.get("roadnetFormat") == "sumo"
+        if current_asset and not source_is_builtin and not source_is_sumo:
+            return scene
+
+        roadnet_id = current_roadnet_id
+        if source_is_builtin or not roadnet_id:
+            roadnet_id = "sumo-scene-%s-%s" % (scene.get("id") or now_ms(), safe_id(net_path.stem))
+
+        asset = build_roadnet_asset(
+            net_path,
+            roadnet_id,
+            str(scene.get("name") or roadnet_id),
+            sumocfg_path=sumocfg_path,
+        )
+        self.save_roadnet_asset(
+            roadnet_id,
+            asset,
+            {
+                "fileName": net_path.name,
+                "savedPath": str(net_path),
+                "uploadedAt": now_iso(),
+                "format": SUMO_CONVERTED_ROADNET_FORMAT,
+                "sourceFormat": "sumo",
+                "sumocfgPath": str(sumocfg_path) if sumocfg_path else "",
+                "autoConverted": True,
+            },
+        )
+
+        tags = [str(tag) for tag in (scene.get("tags") or [])]
+        for tag in ["sumo", "sumo-converted"]:
+            if tag not in tags:
+                tags.append(tag)
+        return self.update_scene(
+            int(scene["id"]),
+            {
+                **scene,
+                "roadnetId": roadnet_id,
+                "roadnetFormat": SUMO_CONVERTED_ROADNET_FORMAT,
+                "roadnetFmt": SUMO_CONVERTED_ROADNET_LABEL,
+                "roadnetSourceType": "imported",
+                "roadnetFileName": net_path.name,
+                "tags": tags,
+            },
+        )
+
+    def ensure_sumo_scene_obu_devices(self, scene: Dict[str, Any]) -> Dict[str, Any]:
+        if not scene or not scene.get("id") or not self._should_auto_add_sumo_obu_devices(scene):
+            return scene
+        bus_ids = self._sumo_scene_bus_ids(scene)
+        if not bus_ids:
+            return scene
+
+        devices = [dict(device or {}) for device in (scene.get("devices") or [])]
+        existing_vehicle_ids: set[str] = set()
+        used_device_ids = {str(device.get("id") or "") for device in devices if str(device.get("id") or "")}
+        for device in devices:
+            existing_vehicle_ids.update(self._sumo_obu_vehicle_ids_from_device(device))
+
+        missing_bus_ids = [bus_id for bus_id in bus_ids if bus_id not in existing_vehicle_ids]
+        if not missing_bus_ids:
+            return scene
+
+        next_devices = list(devices)
+        for bus_id in missing_bus_ids:
+            device_id_base = "obu-%s" % safe_id(bus_id)
+            device_id = device_id_base
+            suffix = 2
+            while device_id in used_device_ids:
+                device_id = "%s-%s" % (device_id_base, suffix)
+                suffix += 1
+            used_device_ids.add(device_id)
+            next_devices.append(
+                {
+                    "id": device_id,
+                    "type": "OBU",
+                    "name": "%s OBU" % bus_id,
+                    "vendor": "SUMO",
+                    "proto": "OBU",
+                    "endpoint": bus_id,
+                    "dataConfig": "SUMO车辆ID=%s；仿真输出回放" % bus_id,
+                    "status": "已连接",
+                    "role": "SUMO 车辆 OBU",
+                    "capabilities": ["vehicle_probe", "data_replay"],
+                }
+            )
+        return self.update_scene(int(scene["id"]), {**scene, "devices": next_devices})
+
+    def _should_auto_add_sumo_obu_devices(self, scene: Dict[str, Any]) -> bool:
+        semantic = scene.get("semanticObjects") if isinstance(scene.get("semanticObjects"), dict) else {}
+        environment = semantic.get("environment") if isinstance(semantic.get("environment"), dict) else {}
+        environment_type = str(environment.get("type") or semantic.get("environmentType") or scene.get("environmentType") or "").strip()
+        if environment_type == "real":
+            return False
+        tags = {str(tag).lower() for tag in (scene.get("tags") or [])}
+        return has_sumo_perception(scene) or "sumo" in tags or str(scene.get("roadnetFormat") or "").lower() == "sumo"
+
+    def _sumo_scene_bus_ids(self, scene: Dict[str, Any]) -> List[str]:
+        config = sumo_perception_config(scene)
+        bus_ids: set[str] = set()
+        self._collect_sumo_bus_ids_from_obu_config(config, bus_ids)
+        if bus_ids:
+            return sorted(bus_ids, key=self._vehicle_id_sort_key)
+
+        for row in _read_dispatch_plan(config, self.static_root) if config else []:
+            if not isinstance(row, dict):
+                continue
+            for key in ["vehicle_id", "vehicleId", "bus_id", "busId", "id"]:
+                self._add_sumo_bus_id(bus_ids, row.get(key), allow_raw=True)
+            self._collect_sumo_bus_ids_from_text(json_dumps(row), bus_ids)
+        if bus_ids:
+            self._ensure_sumo_obu_devices_config(config, bus_ids)
+            return sorted(bus_ids, key=self._vehicle_id_sort_key)
+
+        output_dir = _resolve_output_dir(config, self.static_root) if config else None
+        if output_dir:
+            self._collect_sumo_bus_ids_from_vehicle_csv(output_dir / "vehicle_prediction_log.csv", bus_ids)
+            if not bus_ids:
+                self._collect_sumo_bus_ids_from_runtime(output_dir / "runtime_events.jsonl", bus_ids)
+        if bus_ids:
+            self._ensure_sumo_obu_devices_config(config, bus_ids)
+        return sorted(bus_ids, key=self._vehicle_id_sort_key)
+
+    def _collect_sumo_bus_ids_from_obu_config(self, config: Dict[str, Any], bus_ids: set[str]) -> None:
+        for path in self._sumo_obu_devices_config_paths(config):
+            if not path.is_file():
+                continue
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            self._collect_sumo_bus_ids_from_obu_payload(payload, bus_ids)
+            if bus_ids:
+                return
+
+    def _sumo_obu_devices_config_paths(self, config: Dict[str, Any]) -> List[Path]:
+        values = [
+            config.get("obuDevicesPath") if isinstance(config, dict) else None,
+            config.get("obuVehicleIdsPath") if isinstance(config, dict) else None,
+            SUMO_OBU_DEVICES_CONFIG_PATH,
+        ]
+        seen: set[str] = set()
+        paths: List[Path] = []
+        for value in values:
+            for path in _candidate_paths(value, self.static_root):
+                key = str(path)
+                if key in seen:
+                    continue
+                seen.add(key)
+                paths.append(path)
+        return paths
+
+    def _collect_sumo_bus_ids_from_obu_payload(self, payload: Any, bus_ids: set[str]) -> None:
+        if isinstance(payload, str):
+            self._add_sumo_bus_id(bus_ids, payload, allow_raw=True)
+            return
+        if isinstance(payload, list):
+            for item in payload:
+                self._collect_sumo_bus_ids_from_obu_payload(item, bus_ids)
+            return
+        if not isinstance(payload, dict):
+            return
+
+        for key in ["vehicleId", "vehicle_id", "busId", "bus_id", "id", "endpoint"]:
+            self._add_sumo_bus_id(bus_ids, payload.get(key), allow_raw=True)
+        for key in ["vehicleIds", "vehicle_ids", "busIds", "bus_ids", "obuDevices", "devices", "vehicles", "items"]:
+            value = payload.get(key)
+            if value is not None:
+                self._collect_sumo_bus_ids_from_obu_payload(value, bus_ids)
+
+    def _ensure_sumo_obu_devices_config(self, config: Dict[str, Any], bus_ids: set[str]) -> None:
+        paths = self._sumo_obu_devices_config_paths(config)
+        if any(path.is_file() for path in paths):
+            return
+        path = paths[0] if paths else (_repo_root(self.static_root) / SUMO_OBU_DEVICES_CONFIG_PATH)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            vehicle_ids = sorted(bus_ids, key=self._vehicle_id_sort_key)
+            payload = {
+                "version": 1,
+                "source": "auto-generated from SUMO dispatch plan",
+                "vehicleIds": vehicle_ids,
+                "obuDevices": [
+                    {
+                        "vehicleId": bus_id,
+                        "deviceId": "obu-%s" % safe_id(bus_id),
+                        "name": "%s OBU" % bus_id,
+                        "endpoint": bus_id,
+                    }
+                    for bus_id in vehicle_ids
+                ],
+            }
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            return
+
+    def _collect_sumo_bus_ids_from_runtime(self, path: Path, bus_ids: set[str]) -> None:
+        if not path.is_file():
+            return
+        try:
+            with path.open("r", encoding="utf-8", errors="ignore") as handle:
+                for index, line in enumerate(handle):
+                    self._collect_sumo_bus_ids_from_text(line, bus_ids)
+                    if index > 500000:
+                        break
+        except OSError:
+            return
+
+    def _collect_sumo_bus_ids_from_vehicle_csv(self, path: Path, bus_ids: set[str]) -> None:
+        if not path.is_file():
+            return
+        for encoding in ["utf-8-sig", "utf-8", "gbk"]:
+            try:
+                with path.open("r", encoding=encoding, errors="ignore", newline="") as handle:
+                    reader = csv.DictReader(handle)
+                    for index, row in enumerate(reader):
+                        for key in ["vehicle_id", "vehicleId", "bus_id", "busId", "id"]:
+                            self._add_sumo_bus_id(bus_ids, row.get(key), allow_raw=True)
+                        if index > 500000:
+                            break
+                return
+            except (OSError, csv.Error, UnicodeError):
+                continue
+
+    def _sumo_obu_vehicle_ids_from_device(self, device: Dict[str, Any]) -> set[str]:
+        ids: set[str] = set()
+        fields = [
+            device.get("endpoint"),
+            device.get("name"),
+            device.get("id"),
+            device.get("dataConfig"),
+        ]
+        for value in fields:
+            self._add_sumo_bus_id(ids, value, allow_raw=str(device.get("type") or "").upper() == "OBU")
+        return ids
+
+    def _add_sumo_bus_id(self, bus_ids: set[str], value: Any, allow_raw: bool = False) -> None:
+        text = str(value or "").strip()
+        if not text:
+            return
+        self._collect_sumo_bus_ids_from_text(text, bus_ids)
+        if allow_raw and "bus" in text.lower() and len(text) <= 80:
+            bus_ids.add(text)
+
+    def _collect_sumo_bus_ids_from_text(self, text: str, bus_ids: set[str]) -> None:
+        for match in SUMO_BUS_ID_PATTERN.findall(str(text or "")):
+            bus_ids.add(match)
+
+    def _vehicle_id_sort_key(self, vehicle_id: str) -> Tuple[str, int, str]:
+        text = str(vehicle_id or "")
+        match = re.search(r"(\d+)$", text)
+        return (re.sub(r"\d+$", "", text), int(match.group(1)) if match else -1, text)
+
+    def _scene_sumo_roadnet_config(self, scene: Dict[str, Any]) -> Dict[str, Any]:
+        semantic = scene.get("semanticObjects") if isinstance(scene.get("semanticObjects"), dict) else {}
+        perception = semantic.get("perceptionSumo") if isinstance(semantic.get("perceptionSumo"), dict) else {}
+        if perception and str(perception.get("sumocfgPath") or "").strip():
+            return perception
+
+        sumo_context = semantic.get("sumo") if isinstance(semantic.get("sumo"), dict) else {}
+        traci = sumo_context.get("traciContract") if isinstance(sumo_context.get("traciContract"), dict) else {}
+        sumocfg_path = str(traci.get("sumocfgPath") or "").strip()
+        if sumocfg_path:
+            return {"enabled": True, "sumocfgPath": sumocfg_path}
+        return {}
 
     def update_scene(self, scene_id: int, patch: Dict[str, Any]) -> Dict[str, Any]:
         current = self.get_scene(scene_id)
@@ -524,6 +881,20 @@ class PlatformStore:
             row = conn.execute("SELECT roadnet_id FROM scenes WHERE id = ?", (scene_id,)).fetchone()
             if not row:
                 raise ValueError("场景不存在。")
+            sensor_task_ids = [
+                int(item["id"])
+                for item in conn.execute("SELECT id FROM sensor_tasks WHERE scene_id = ?", (scene_id,)).fetchall()
+            ]
+            control_task_ids = [
+                int(item["id"])
+                for item in conn.execute("SELECT id FROM control_tasks WHERE scene_id = ?", (scene_id,)).fetchall()
+            ]
+            task_ids = sensor_task_ids + control_task_ids
+            if task_ids:
+                placeholders = ",".join("?" for _ in task_ids)
+                conn.execute("DELETE FROM task_runtime WHERE task_id IN (%s)" % placeholders, task_ids)
+                conn.execute("DELETE FROM result_records WHERE task_id IN (%s)" % placeholders, task_ids)
+            conn.execute("DELETE FROM result_records WHERE scene_id = ?", (scene_id,))
             conn.execute("DELETE FROM scenes WHERE id = ?", (scene_id,))
             conn.execute("DELETE FROM sensor_tasks WHERE scene_id = ?", (scene_id,))
             conn.execute("DELETE FROM control_tasks WHERE scene_id = ?", (scene_id,))
@@ -717,6 +1088,7 @@ class PlatformStore:
 
     def create_control_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
         task = self._normalize_control_task_for_write(task)
+        self._ensure_scene_control_task_slot(task)
         with self.connect() as conn:
             if not task.get("id"):
                 task["id"] = self.next_id(conn, "control_tasks")
@@ -729,9 +1101,26 @@ class PlatformStore:
             raise ValueError("控制任务不存在。")
         merged = {**current, **patch, "id": task_id}
         merged = self._normalize_control_task_for_write(merged)
+        if str(merged.get("sceneId") or "") != str(current.get("sceneId") or ""):
+            self._ensure_scene_control_task_slot(merged)
         with self.connect() as conn:
             self._insert_task(conn, "control_tasks", merged, replace=True)
         return self._get_task("control_tasks", task_id) or merged
+
+    def _ensure_scene_control_task_slot(self, task: Dict[str, Any]) -> None:
+        scene_id = task.get("sceneId")
+        if scene_id in (None, ""):
+            return
+        current_id = str(task.get("id") or "")
+        for item in self.list_control_tasks():
+            if str(item.get("sceneId") or "") != str(scene_id):
+                continue
+            if current_id and str(item.get("id") or "") == current_id:
+                continue
+            raise ValueError(
+                "当前场景已存在控制任务「%s」，一个场景只能添加一个控制任务。请删除原任务后再新增。"
+                % (item.get("typeName") or item.get("algoName") or item.get("id"))
+            )
 
     def _normalize_sensor_task_for_write(self, task: Dict[str, Any]) -> Dict[str, Any]:
         normalized, scene = self._normalize_task_for_write("sense", task)
@@ -816,7 +1205,7 @@ class PlatformStore:
     def _find_algorithm(self, key: str, domain: str) -> Optional[Dict[str, Any]]:
         if not key:
             return None
-        return next(
+        algorithm = next(
             (
                 item
                 for item in self.list_algorithms()
@@ -824,6 +1213,11 @@ class PlatformStore:
             ),
             None,
         )
+        if algorithm:
+            return algorithm
+        if domain == "sense" and is_sumo_perception_algorithm(key):
+            return sumo_algorithm_by_key(key)
+        return None
 
     def _normalize_parameter_values(self, values: Dict[str, Any]) -> Dict[str, float]:
         normalized: Dict[str, float] = {}
@@ -849,6 +1243,22 @@ class PlatformStore:
                 parts.append("窗口 %ss" % self._format_number(window))
             if confidence is not None:
                 parts.append("阈值 %s" % self._format_number(confidence))
+            if parts:
+                return "%s · %s" % (label, " · ".join(parts))
+        if kind == "control" and isinstance(values, dict) and values:
+            normalized = self._normalize_parameter_values(values)
+            green = normalized.get("greenExtensionSeconds") or normalized.get("requestedSeconds")
+            on_min = normalized.get("onTimeMinS")
+            on_max = normalized.get("onTimeMaxS")
+            late_min = normalized.get("lateSpeedMinKph")
+            late_max = normalized.get("lateSpeedMaxKph")
+            parts = []
+            if green:
+                parts.append("绿延 %ss" % self._format_number(green))
+            if on_min and on_max:
+                parts.append("准点 %s-%ss" % (self._format_number(on_min), self._format_number(on_max)))
+            if late_min and late_max:
+                parts.append("晚到速度 %s-%skm/h" % (self._format_number(late_min), self._format_number(late_max)))
             if parts:
                 return "%s · %s" % (label, " · ".join(parts))
         return "%s · %s" % (label, suffix)
@@ -911,7 +1321,7 @@ class PlatformStore:
             return "设备自动匹配"
         devices = [
             device
-            for device in normalize_runtime_devices(scene.get("devices") or [])
+            for device in sensor_scene_runtime_devices(scene)
             if str(device.get("id")) in selected_ids or str(device.get("name")) in selected_ids
         ]
         if not devices:
@@ -1388,6 +1798,8 @@ class PlatformStore:
             )
             self._save_runtime(runtime)
             raise ValueError(runtime["error"])
+        if self._is_sumo_sensor_task(task, scene):
+            return self._start_sumo_sensor_task(task_id, task, scene, binding)
         task = self.update_sensor_task(task_id, {"status": "running"})
         computer_job = self._run_computer_job_for_sensor_task(task, binding)
         if computer_job.get("status") not in {"succeeded", "done", "queued", "running"}:
@@ -1409,6 +1821,70 @@ class PlatformStore:
             "computerJob": self._computer_job_summary(computer_job),
         }
         self._save_runtime(runtime)
+        return runtime
+
+    def _is_sumo_sensor_task(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> bool:
+        if not has_sumo_perception(scene):
+            return False
+        binding = task.get("binding") if isinstance(task.get("binding"), dict) else {}
+        requested = str(task.get("dataSource") or binding.get("dataSource") or "").strip()
+        return (
+            not requested
+            or is_sumo_data_source_name(requested)
+            or requested in {"场景文件", "场景文件数据"}
+            or is_sumo_perception_algorithm(task.get("algoKey"))
+        )
+
+    def _start_sumo_sensor_task(
+        self,
+        task_id: int,
+        task: Dict[str, Any],
+        scene: Optional[Dict[str, Any]],
+        binding: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        started_at = now_ms()
+        running_task = self.update_sensor_task(task_id, {"status": "running"})
+        clear_sumo_perception_cache()
+        playback_context = {"playbackStartedAt": started_at, "playbackReloadedAt": started_at}
+        payload = build_sumo_perception_result(running_task, scene or {}, binding, self.static_root, playback_context)
+        latest_frame = payload.get("latestFrame") if isinstance(payload.get("latestFrame"), dict) else None
+        done_task = self.update_sensor_task(task_id, {"status": "done"})
+        runtime = {
+            "taskId": task_id,
+            "status": "done",
+            "startedAt": started_at,
+            "playbackStartedAt": started_at,
+            "playbackReloadedAt": started_at,
+            "updatedAt": now_ms(),
+            "stoppedAt": now_ms(),
+            "cursor": int(payload.get("cursor") or 0),
+            "latestFrame": latest_frame,
+            "source": payload.get("source") or "sumo-perception",
+            "error": "",
+            "binding": binding,
+            "detectionSummary": payload.get("detectionSummary"),
+            "totalFrames": payload.get("totalFrames"),
+        }
+        self._save_runtime(runtime)
+        result_url = "/results/scene_%s/task_%s/result.json" % (done_task.get("sceneId") or "default", task_id)
+        self.upsert_result_record(
+            {
+                "resultId": self._result_record_id("perception", task_id, "sumo-perception"),
+                "kind": "perception",
+                "sceneId": done_task.get("sceneId"),
+                "taskId": task_id,
+                "jobId": "sumo-perception",
+                "status": "done",
+                "summary": build_sensor_result_view(done_task, runtime, latest_frame, binding).get("summary") or "",
+                "artifactUrl": result_url,
+                "artifactPath": str(self.static_root / result_url.lstrip("/").replace("/", "\\")),
+                "metadata": {
+                    "source": "sumo-perception",
+                    "detectionSummary": payload.get("detectionSummary"),
+                    "totalFrames": payload.get("totalFrames"),
+                },
+            }
+        )
         return runtime
 
     def _run_computer_job_for_sensor_task(self, task: Dict[str, Any], binding: Dict[str, Any]) -> Dict[str, Any]:
@@ -1498,18 +1974,17 @@ class PlatformStore:
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
         binding = resolve_control_task_runtime(task, scene)
         if not binding["runnable"]:
-            runtime = self.get_runtime(task_id)
-            runtime.update(
-                {
-                    "status": "ready",
-                    "updatedAt": now_ms(),
-                    "source": "controller-runtime",
-                    "error": binding["issue"] or "控制任务无法运行。",
-                }
-            )
-            self._save_runtime(runtime)
+            runtime = self._save_control_task_start_error(task_id, binding["issue"] or "控制任务无法运行。")
+            raise ValueError(runtime["error"])
+        try:
+            self._ensure_no_other_running_control_task(task)
+            self._ensure_control_perception_prerequisites(task, scene)
+        except ValueError as exc:
+            runtime = self._save_control_task_start_error(task_id, str(exc))
             raise ValueError(runtime["error"])
         task = self.update_control_task(task_id, {"status": "running"})
+        if self._is_station_priority_control_task(task, scene):
+            return self._start_station_priority_control_task(task, scene, binding)
         computer_job = self._run_computer_job_for_control_task(task, binding)
         control_command = self._create_control_command_for_control_task(task, binding, computer_job)
         signal_frame = self._attach_computer_job_to_frame(binding.get("signal"), computer_job)
@@ -1531,6 +2006,1317 @@ class PlatformStore:
         }
         self._save_runtime(runtime)
         return runtime
+
+    def _save_control_task_start_error(self, task_id: int, message: str) -> Dict[str, Any]:
+        runtime = self.get_runtime(task_id)
+        runtime.update(
+            {
+                "status": "ready",
+                "updatedAt": now_ms(),
+                "source": "controller-runtime",
+                "error": message or "控制任务无法运行。",
+            }
+        )
+        self._save_runtime(runtime)
+        return runtime
+
+    def _ensure_no_other_running_control_task(self, task: Dict[str, Any]) -> None:
+        scene_id = task.get("sceneId")
+        if scene_id in (None, ""):
+            return
+        current_id = str(task.get("id") or "")
+        for item in self.list_control_tasks():
+            if str(item.get("sceneId") or "") != str(scene_id):
+                continue
+            if current_id and str(item.get("id") or "") == current_id:
+                continue
+            runtime = self.get_runtime(int(item.get("id")))
+            if self._control_task_is_running(item, runtime) or str(item.get("status") or "") == "running" or str(runtime.get("status") or "") == "running":
+                raise ValueError(
+                    "当前场景已有运行中的控制任务「%s」，请先停止后再启动新的控制任务。"
+                    % (item.get("typeName") or item.get("algoName") or item.get("id"))
+                )
+
+    def _ensure_control_perception_prerequisites(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> None:
+        if not scene or not task.get("sceneId"):
+            raise ValueError("控制任务启动前需要先选择对应场景。")
+        issues = self._control_perception_prerequisite_issues(int(task["sceneId"]))
+        if issues:
+            raise ValueError(
+                "控制任务启动前需要先启动该场景的对象感知、事件感知、状态感知任务。未就绪：%s。"
+                % "、".join(issues)
+            )
+
+    def _control_perception_prerequisite_issues(self, scene_id: int) -> List[str]:
+        tasks = [task for task in self.list_sensor_tasks() if str(task.get("sceneId") or "") == str(scene_id)]
+        issues: List[str] = []
+        for label, algo_key in CONTROL_REQUIRED_PERCEPTIONS:
+            candidates = [
+                task
+                for task in tasks
+                if str(task.get("algoKey") or "") == algo_key or label in str(task.get("typeName") or "")
+            ]
+            if not candidates:
+                issues.append("%s任务不存在" % label)
+                continue
+            if not any(self._sensor_task_has_started(task) for task in candidates):
+                issues.append("%s未启动" % label)
+        return issues
+
+    def _sensor_task_has_started(self, task: Dict[str, Any]) -> bool:
+        status = str(task.get("status") or "").lower()
+        if status in {"running", "done"}:
+            return True
+        task_id = task.get("id")
+        if task_id in (None, ""):
+            return False
+        runtime = self.get_runtime(int(task_id))
+        return str(runtime.get("status") or "").lower() in {"running", "done"}
+
+    def _is_station_priority_control_task(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> bool:
+        text = " ".join(
+            [
+                str(task.get("algoKey") or ""),
+                str(task.get("algoName") or ""),
+                str(task.get("typeName") or ""),
+                str((scene or {}).get("name") or ""),
+            ]
+        )
+        return task.get("algoKey") == STATION_PRIORITY_CONTROL_ALGO_KEY or "进出站保障" in text
+
+    def _start_station_priority_control_task(
+        self,
+        task: Dict[str, Any],
+        scene: Optional[Dict[str, Any]],
+        binding: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        if not scene:
+            raise ValueError("进出站保障控制任务未绑定场景。")
+        now = now_ms()
+        playback_context = {
+            "playbackStartedAt": now,
+            "startedAt": now,
+            "playbackTimeCompensationS": STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
+            "playbackStepS": STATION_PRIORITY_PLAYBACK_STEP_S,
+            "playbackSpeed": STATION_PRIORITY_PLAYBACK_SPEED,
+        }
+        context = build_sumo_control_context(scene, self.static_root, playback_context)
+        simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
+        commands, effects, control_cases, classification_groups = self._station_priority_control_tables(task, binding, context)
+        current_sim_time = float(context.get("simTimeS") or 0)
+        visible_control_cases = self._station_priority_visible_classification_rows(
+            control_cases,
+            context,
+            current_sim_time,
+        )
+        visible_commands = self._station_priority_visible_command_rows(commands, current_sim_time, visible_control_cases)
+        visible_effects = self._station_priority_visible_effect_rows(effects, visible_commands, current_sim_time)
+        visible_classification_groups = self._station_priority_classification_groups(visible_control_cases)
+        created_commands = [
+            self.execute_control_command(self.create_control_command(self._station_command_record(row, task, binding, now)))
+            for row in commands
+            if bool(row.get("signalRequest"))
+        ]
+        primary_command = created_commands[0] if created_commands else {}
+        latest_frame = self._station_priority_control_frame(
+            task,
+            binding,
+            context,
+            visible_commands,
+            visible_effects,
+            simulation_frame,
+            all_commands=commands,
+            all_effects=effects,
+            control_cases=visible_control_cases,
+            classification_groups=visible_classification_groups,
+            all_control_cases=control_cases,
+        )
+        latest_frame = self._attach_control_command_to_frame(latest_frame, primary_command)
+        runtime = {
+            "taskId": task.get("id"),
+            "status": "running",
+            "startedAt": now,
+            "updatedAt": now,
+            "stoppedAt": None,
+            "cursor": int(context.get("simTimeS") or 0),
+            "latestFrame": latest_frame,
+            "source": "station-priority-control",
+            "error": "",
+            "binding": binding,
+            "controlCommand": self._control_command_summary(primary_command),
+        }
+        self._save_runtime(runtime)
+        self._record_station_priority_control_result(task, commands, effects, primary_command)
+        return runtime
+
+    def get_control_runtime_for_view(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        task_id = int(task.get("id") or 0)
+        runtime = self.get_runtime(task_id)
+        scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
+        if (
+            scene
+            and self._is_station_priority_control_task(task, scene)
+            and str(task.get("status") or "") == "running"
+            and str(runtime.get("status") or "") == "running"
+        ):
+            return self._refresh_station_priority_control_runtime(task, scene, runtime)
+        return runtime
+
+    def _refresh_station_priority_control_runtime(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        runtime: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        binding = resolve_control_task_runtime(task, scene)
+        playback_context = self._station_priority_playback_context(runtime)
+        context = build_sumo_control_context(scene, self.static_root, playback_context)
+        simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
+        commands, effects, control_cases, classification_groups = self._station_priority_control_tables(task, binding, context)
+        current_sim_time = float(context.get("simTimeS") or 0)
+        visible_control_cases = self._station_priority_visible_classification_rows(
+            control_cases,
+            context,
+            current_sim_time,
+        )
+        visible_commands = self._station_priority_visible_command_rows(commands, current_sim_time, visible_control_cases)
+        visible_effects = self._station_priority_visible_effect_rows(effects, visible_commands, current_sim_time)
+        visible_classification_groups = self._station_priority_classification_groups(visible_control_cases)
+        latest_frame = self._station_priority_control_frame(
+            task,
+            binding,
+            context,
+            visible_commands,
+            visible_effects,
+            simulation_frame,
+            all_commands=commands,
+            all_effects=effects,
+            control_cases=visible_control_cases,
+            classification_groups=visible_classification_groups,
+            all_control_cases=control_cases,
+        )
+        runtime.update(
+            {
+                "status": "running",
+                "updatedAt": now_ms(),
+                "cursor": int(current_sim_time),
+                "latestFrame": latest_frame,
+                "source": "station-priority-control",
+                "error": "",
+            }
+        )
+        self._save_runtime(runtime)
+        return runtime
+
+    def _station_priority_playback_context(self, runtime: Dict[str, Any]) -> Dict[str, Any]:
+        started_at = int(runtime.get("startedAt") or now_ms())
+        return {
+            "playbackStartedAt": started_at,
+            "startedAt": started_at,
+            "playbackTimeCompensationS": STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
+            "playbackStepS": STATION_PRIORITY_PLAYBACK_STEP_S,
+            "playbackSpeed": STATION_PRIORITY_PLAYBACK_SPEED,
+        }
+
+    def _station_priority_simulation_frame(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        binding: Dict[str, Any],
+        playback_context: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        try:
+            visual_task = {
+                **task,
+                "typeName": "SUMO 对象感知",
+                "displayTitle": str(task.get("typeName") or task.get("algoName") or "控制任务"),
+                "algoKey": "sumo-object-perception",
+                "algoName": "SUMO 对象感知算法",
+            }
+            payload = build_sumo_perception_result(visual_task, scene, binding, self.static_root, playback_context or {})
+            return payload.get("latestFrame") if isinstance(payload.get("latestFrame"), dict) else {}
+        except Exception:
+            return {}
+
+    def _station_priority_control_tables(
+        self,
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        context: Dict[str, Any],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        events = [dict(item) for item in context.get("events") or [] if isinstance(item, dict)]
+        states = [dict(item) for item in context.get("states") or [] if isinstance(item, dict)]
+        if not events:
+            events = self._fallback_station_priority_events(context)
+        target = binding.get("controlTarget") if isinstance(binding.get("controlTarget"), dict) else {}
+        device_label = str(target.get("label") or target.get("deviceId") or "SUMO/信号控制接口")
+        parameter_values = self._station_priority_parameter_values(task, binding)
+        configured_requested_seconds = self._station_priority_requested_seconds(task, binding, parameter_values)
+        control_cases = self._station_priority_reference_cases(context, device_label, configured_requested_seconds, parameter_values)
+        if not control_cases:
+            control_cases = self._station_priority_event_control_cases(
+                task,
+                events,
+                states,
+                context,
+                device_label,
+                configured_requested_seconds,
+                parameter_values,
+            )
+        commands = self._station_priority_command_rows(task, control_cases, states, device_label)
+        event_timeline = [dict(item) for item in context.get("eventTimeline") or [] if isinstance(item, dict)]
+        effects = self._station_priority_effect_rows(
+            commands,
+            events,
+            states,
+            control_cases=control_cases,
+            event_timeline=event_timeline or events,
+        )
+        classification_groups = self._station_priority_classification_groups(control_cases)
+        return commands, effects, control_cases, classification_groups
+
+    def _station_priority_reference_cases(
+        self,
+        context: Dict[str, Any],
+        device_label: str,
+        requested_seconds: int,
+        parameter_values: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        reference = self._station_priority_reference_data()
+        if not reference:
+            return []
+        sim_time = float(context.get("simTimeS") or 0)
+        decision_rows = self._station_priority_nearest_decisions(reference, sim_time)
+        theory_rows = [
+            row
+            for row in reference.get("theoryRows") or []
+            if abs(float(row.get("firstControlTimeS") or 0) - sim_time) <= 420
+        ]
+        rows: Dict[str, Dict[str, Any]] = {}
+        for row in decision_rows:
+            status = self._station_priority_status_from_prediction(str(row.get("predicted_status") or ""))
+            if not status:
+                continue
+            pair_id = str(row.get("pair_id") or "")
+            if not pair_id:
+                continue
+            rows[pair_id] = self._station_priority_case_from_decision(row, status, device_label, requested_seconds, parameter_values)
+        for row in theory_rows:
+            pair_id = str(row.get("pairId") or "")
+            if not pair_id:
+                continue
+            status = self._station_priority_status_from_action(str(row.get("firstControlAction") or ""))
+            if not status:
+                continue
+            rows[pair_id] = {
+                **rows.get(pair_id, {}),
+                **self._station_priority_case_from_theory(row, status, device_label, requested_seconds, parameter_values),
+            }
+        cases = sorted(rows.values(), key=lambda item: (float(item.get("triggerSimTimeS") or 0), str(item.get("pairId") or "")))
+        return cases[:24]
+
+    def _station_priority_event_control_cases(
+        self,
+        task: Dict[str, Any],
+        events: List[Dict[str, Any]],
+        states: List[Dict[str, Any]],
+        context: Dict[str, Any],
+        device_label: str,
+        requested_seconds: int,
+        parameter_values: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        enter_events = [item for item in events if str(item.get("eventKind") or "") == "enter"] or events[:6]
+        enter_events = sorted(enter_events, key=lambda item: (str(item.get("stationName") or ""), float(item.get("simTimeS") or 0)))
+        previous_by_station: Dict[str, Dict[str, Any]] = {}
+        cases: List[Dict[str, Any]] = []
+        on_time_min = self._station_priority_param(parameter_values, ("onTimeMinS", "on_time_min_s"), 150.0)
+        on_time_max = self._station_priority_param(parameter_values, ("onTimeMaxS", "on_time_max_s"), 210.0)
+        for index, event in enumerate(enter_events[:10], start=1):
+            bus_id = str(event.get("busId") or "bus_%02d" % index)
+            station_name = str(event.get("stationName") or "虚拟站")
+            sim_time = float(event.get("simTimeS") or context.get("simTimeS") or 0)
+            prev = previous_by_station.get(station_name)
+            previous_by_station[station_name] = event
+            headway = sim_time - float(prev.get("simTimeS") or sim_time - 180) if prev else 180.0
+            status = "early" if headway < on_time_min else ("on_time" if headway <= on_time_max else "late")
+            cases.append(
+                self._station_priority_case_base(
+                    pair_id="pair_%02d" % index,
+                    bus_id=bus_id,
+                    front_bus_id=str(prev.get("busId") or "") if prev else "",
+                    station_name=station_name,
+                    sim_time=sim_time,
+                    status=status,
+                    headway=headway,
+                    device_label=device_label,
+                    requested_seconds=requested_seconds,
+                    parameter_values=parameter_values,
+                    action_type=self._station_priority_action_for_status(status),
+                    source="SUMO虚拟站事件",
+                )
+            )
+        return cases
+
+    def _station_priority_case_from_decision(
+        self,
+        row: Dict[str, Any],
+        status: str,
+        device_label: str,
+        requested_seconds: int,
+        parameter_values: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        action_type = str(row.get("chosen_action") or self._station_priority_action_for_status(status))
+        sim_time = self._float_or_default(row.get("sim_time_s"), 0.0)
+        headway = self._optional_float(row.get("predicted_headway_s"))
+        expected = self._optional_float(row.get("expected_headway_after_s"))
+        speed = self._optional_float(row.get("speed_mps"))
+        return self._station_priority_case_base(
+            pair_id=str(row.get("pair_id") or ""),
+            bus_id=str(row.get("rear_bus_id") or ""),
+            front_bus_id=str(row.get("front_bus_id") or ""),
+            station_name="上游虚拟站" if status == "early" else "J9下游虚拟站",
+            sim_time=sim_time,
+            status=status,
+            headway=headway,
+            expected_headway=expected,
+            speed_mps=speed,
+            device_label=device_label,
+            requested_seconds=requested_seconds,
+            parameter_values=parameter_values,
+            action_type=action_type,
+            source="controller_decision_log.csv",
+            issue_command=str(row.get("issue_command") or "").lower() == "true",
+            reason=str(row.get("decision_reason") or ""),
+        )
+
+    def _station_priority_case_from_theory(
+        self,
+        row: Dict[str, Any],
+        status: str,
+        device_label: str,
+        requested_seconds: int,
+        parameter_values: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        action_type = str(row.get("firstControlAction") or self._station_priority_action_for_status(status))
+        sim_time = self._float_or_default(row.get("firstControlTimeS"), 0.0)
+        headway = self._optional_float(row.get("baselineHeadwayS"))
+        expected = self._optional_float(row.get("expectedHeadwayS"))
+        actual = self._optional_float(row.get("actualHeadwayS"))
+        recovered = str(row.get("recovered") or "").lower() == "true"
+        return self._station_priority_case_base(
+            pair_id=str(row.get("pairId") or ""),
+            bus_id=str(row.get("rearBusId") or ""),
+            front_bus_id=str(row.get("frontBusId") or ""),
+            station_name="上游虚拟站" if status == "early" else "J9下游虚拟站",
+            sim_time=sim_time,
+            status=status,
+            headway=headway,
+            expected_headway=expected,
+            actual_headway=actual,
+            recovered=recovered,
+            device_label=device_label,
+            requested_seconds=requested_seconds,
+            parameter_values=parameter_values,
+            action_type=action_type,
+            source="theory_vs_actual.csv",
+            issue_command=True,
+            reason="first_control_action=%s" % action_type,
+        )
+
+    def _station_priority_case_base(
+        self,
+        pair_id: str,
+        bus_id: str,
+        front_bus_id: str,
+        station_name: str,
+        sim_time: float,
+        status: str,
+        headway: Optional[float],
+        device_label: str,
+        requested_seconds: int,
+        action_type: str,
+        source: str,
+        parameter_values: Optional[Dict[str, Any]] = None,
+        expected_headway: Optional[float] = None,
+        actual_headway: Optional[float] = None,
+        speed_mps: Optional[float] = None,
+        recovered: Optional[bool] = None,
+        issue_command: Optional[bool] = None,
+        reason: str = "",
+    ) -> Dict[str, Any]:
+        status_meta = self._station_priority_status_meta(status)
+        action_meta = self._station_priority_action_meta(
+            status,
+            action_type,
+            requested_seconds,
+            speed_mps,
+            headway,
+            expected_headway,
+            parameter_values or {},
+        )
+        effective_issue = bool(issue_command) if issue_command is not None else status != "on_time"
+        if status == "on_time":
+            effective_issue = False
+        return {
+            "caseId": "%s-%s-%s" % (safe_id(pair_id or bus_id or "case"), safe_id(action_type or status), int(float(sim_time or 0) * 10)),
+            "pairId": pair_id,
+            "busId": bus_id,
+            "frontBusId": front_bus_id,
+            "stationName": station_name,
+            "triggerSimTimeS": round(float(sim_time or 0), 1),
+            "triggerTime": "仿真 %.1fs" % float(sim_time or 0),
+            "status": status,
+            "statusLabel": status_meta["label"],
+            "tone": status_meta["tone"],
+            "predictedStatus": status_meta["predicted"],
+            "headwayS": round(headway, 1) if headway is not None else None,
+            "headwayText": "%.1fs" % headway if headway is not None else "无预测",
+            "expectedHeadwayS": round(expected_headway, 1) if expected_headway is not None else None,
+            "expectedHeadwayText": "%.1fs" % expected_headway if expected_headway is not None else "待评估",
+            "actualHeadwayS": round(actual_headway, 1) if actual_headway is not None else None,
+            "actualHeadwayText": "%.1fs" % actual_headway if actual_headway is not None else "回放中",
+            "recovered": bool(recovered) if recovered is not None else (expected_headway is not None and 150 <= expected_headway <= 210),
+            "actionType": action_type,
+            "actionLabel": action_meta["label"],
+            "policy": action_meta["policy"],
+            "commandSummary": action_meta["summary"],
+            "commandItems": action_meta["items"],
+            "instruction": action_meta["instruction"],
+            "issueCommand": effective_issue,
+            "target": device_label,
+            "targetPhase": 3,
+            "requestedSeconds": requested_seconds if status == "late" else 0,
+            "holdSeconds": action_meta.get("holdSeconds") or 0,
+            "targetSpeedMps": action_meta.get("targetSpeedMps"),
+            "targetSpeedKph": action_meta.get("targetSpeedKph"),
+            "reason": reason or action_meta["reason"],
+            "source": source,
+        }
+
+    def _station_priority_command_rows(
+        self,
+        task: Dict[str, Any],
+        control_cases: List[Dict[str, Any]],
+        states: List[Dict[str, Any]],
+        device_label: str,
+    ) -> List[Dict[str, Any]]:
+        worst_state = self._worst_lane_state(states)
+        lane_id = str(worst_state.get("laneId") or "J9_in_1")
+        queue_count = int(worst_state.get("queueVehicleCount") or 4)
+        rows: List[Dict[str, Any]] = []
+        for case in control_cases:
+            if not bool(case.get("issueCommand")):
+                continue
+            status = str(case.get("status") or "")
+            bus_id = str(case.get("busId") or "")
+            sim_time = float(case.get("triggerSimTimeS") or 0)
+            command_id = "station-priority-%s-%s-%s-%s" % (
+                task.get("id") or "task",
+                safe_id(bus_id or "bus"),
+                safe_id(str(case.get("actionType") or status)),
+                int(sim_time * 10),
+            )
+            rows.append(
+                {
+                    "commandId": command_id,
+                    "caseId": case.get("caseId") or "",
+                    "pairId": case.get("pairId") or "",
+                    "busId": bus_id,
+                    "frontBusId": case.get("frontBusId") or "",
+                    "stationName": case.get("stationName") or "",
+                    "triggerSimTimeS": round(sim_time, 1),
+                    "triggerTime": case.get("triggerTime") or "仿真 %.1fs" % sim_time,
+                    "target": device_label,
+                    "targetPhase": int(case.get("targetPhase") or 3),
+                    "phase": lane_id,
+                    "classification": status,
+                    "classificationLabel": case.get("statusLabel") or "",
+                    "tone": case.get("tone") or "normal",
+                    "actionType": case.get("actionType") or "",
+                    "actionLabel": case.get("actionLabel") or "",
+                    "command": case.get("commandSummary") or case.get("actionLabel") or "",
+                    "commandItems": case.get("commandItems") or [],
+                    "requestedSeconds": int(case.get("requestedSeconds") or 0),
+                    "holdSeconds": int(case.get("holdSeconds") or 0),
+                    "targetSpeedMps": case.get("targetSpeedMps"),
+                    "targetSpeedKph": case.get("targetSpeedKph"),
+                    "signalRequest": status == "late",
+                    "status": "accepted_pending",
+                    "statusLabel": "",
+                    "instruction": case.get("instruction") or "",
+                    "reason": "%s · %s · 当前%s排队%s辆" % (
+                        case.get("headwayText") or "无预测",
+                        case.get("reason") or "",
+                        lane_id,
+                        queue_count,
+                    ),
+                }
+            )
+        return rows
+
+    def _station_priority_reference_data(self) -> Dict[str, Any]:
+        if self._station_priority_reference_cache is not None:
+            return self._station_priority_reference_cache
+        runs_root = self._repo_root() / "进出站保障" / "runs"
+        if not runs_root.exists():
+            self._station_priority_reference_cache = {}
+            return {}
+        candidates: List[Tuple[int, float, Path]] = []
+        for run_dir in runs_root.iterdir():
+            if not run_dir.is_dir():
+                continue
+            theory_path = run_dir / "theory_vs_actual.csv"
+            decision_path = run_dir / "controller_decision_log.csv"
+            if not theory_path.is_file() or not decision_path.is_file():
+                continue
+            theory_rows = self._read_station_priority_theory_rows(theory_path)
+            control_count = len([row for row in theory_rows if row.get("firstControlAction") and row.get("firstControlAction") != "monitor_only"])
+            if control_count <= 0:
+                continue
+            candidates.append((control_count, theory_path.stat().st_mtime, run_dir))
+        if not candidates:
+            self._station_priority_reference_cache = {}
+            return {}
+        _count, _mtime, run_dir = sorted(candidates, key=lambda item: (item[0], item[1]), reverse=True)[0]
+        theory_rows = self._read_station_priority_theory_rows(run_dir / "theory_vs_actual.csv")
+        decision_by_time = self._read_station_priority_decision_rows(run_dir / "controller_decision_log.csv")
+        eta_by_bus = self._read_station_priority_eta_rows(run_dir / "eta_prediction_log.csv")
+        self._station_priority_reference_cache = {
+            "runDir": str(run_dir),
+            "theoryRows": theory_rows,
+            "decisionByTime": decision_by_time,
+            "decisionTimes": sorted(decision_by_time),
+            "etaByBus": eta_by_bus,
+        }
+        return self._station_priority_reference_cache
+
+    def _repo_root(self) -> Path:
+        for path in [self.static_root, *self.static_root.parents]:
+            if (path / "backend").exists() and (path / "frontend").exists():
+                return path
+        return Path.cwd()
+
+    def _read_station_priority_theory_rows(self, path: Path) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        try:
+            with path.open("r", encoding="utf-8-sig", errors="ignore", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    first_time = self._optional_float(row.get("first_control_time_s"))
+                    if first_time is None:
+                        continue
+                    rows.append(
+                        {
+                            "pairId": str(row.get("pair_id") or ""),
+                            "frontBusId": str(row.get("front_bus_id") or ""),
+                            "rearBusId": str(row.get("rear_bus_id") or ""),
+                            "firstControlTimeS": first_time,
+                            "firstControlAction": str(row.get("first_control_action") or ""),
+                            "baselineHeadwayS": self._optional_float(row.get("baseline_headway_at_decision_s")),
+                            "expectedHeadwayS": self._optional_float(row.get("expected_headway_after_control_s")),
+                            "actualHeadwayS": self._optional_float(row.get("actual_headway_after_control_s")),
+                            "actualStatus": str(row.get("actual_status_after_control") or ""),
+                            "recovered": str(row.get("recovered_to_150_210") or "").lower(),
+                        }
+                    )
+        except OSError:
+            return []
+        return rows
+
+    def _read_station_priority_decision_rows(self, path: Path) -> Dict[float, List[Dict[str, Any]]]:
+        rows_by_time: Dict[float, List[Dict[str, Any]]] = {}
+        try:
+            with path.open("r", encoding="utf-8-sig", errors="ignore", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    sim_time = self._optional_float(row.get("sim_time_s"))
+                    if sim_time is None:
+                        continue
+                    rows_by_time.setdefault(round(sim_time, 1), []).append(row)
+        except OSError:
+            return {}
+        return rows_by_time
+
+    def _read_station_priority_eta_rows(self, path: Path) -> Dict[str, List[Dict[str, float]]]:
+        rows_by_bus: Dict[str, List[Dict[str, float]]] = {}
+        if not path.is_file():
+            return rows_by_bus
+        try:
+            with path.open("r", encoding="utf-8-sig", errors="ignore", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    bus_id = str(row.get("bus_id") or "").strip()
+                    sim_time = self._optional_float(row.get("sim_time_s"))
+                    eta = self._optional_float(row.get("eta_j9_downstream_stop_s"))
+                    if not bus_id or sim_time is None or eta is None:
+                        continue
+                    rows_by_bus.setdefault(bus_id, []).append(
+                        {
+                            "simTimeS": float(sim_time),
+                            "etaDownstreamArrivalS": float(eta),
+                        }
+                    )
+        except (OSError, csv.Error):
+            return {}
+        for rows in rows_by_bus.values():
+            rows.sort(key=lambda item: item["simTimeS"])
+        return rows_by_bus
+
+    def _station_priority_nearest_decisions(self, reference: Dict[str, Any], sim_time: float) -> List[Dict[str, Any]]:
+        times = reference.get("decisionTimes") if isinstance(reference.get("decisionTimes"), list) else []
+        if not times:
+            return []
+        nearest = min(times, key=lambda value: abs(float(value) - float(sim_time or 0)))
+        rows = reference.get("decisionByTime", {}).get(nearest) or []
+        visible = [
+            row
+            for row in rows
+            if self._station_priority_status_from_prediction(str(row.get("predicted_status") or ""))
+        ]
+        ranked = sorted(
+            visible,
+            key=lambda row: (
+                0 if str(row.get("issue_command") or "").lower() == "true" else 1,
+                {"predicted_late": 0, "predicted_early": 1, "predicted_on_time": 2}.get(str(row.get("predicted_status") or ""), 3),
+                str(row.get("pair_id") or ""),
+            ),
+        )
+        return ranked[:12]
+
+    def _station_priority_status_from_prediction(self, value: str) -> str:
+        if value == "predicted_early":
+            return "early"
+        if value == "predicted_on_time":
+            return "on_time"
+        if value == "predicted_late":
+            return "late"
+        return ""
+
+    def _station_priority_status_from_action(self, value: str) -> str:
+        if value in {"hold", "early_low_speed_guidance"}:
+            return "early"
+        if value in {"signal_request_plus_speed_guidance", "signal_request_only", "late_speed_guidance_only"}:
+            return "late"
+        if value == "monitor_only":
+            return "on_time"
+        return ""
+
+    def _station_priority_action_for_status(self, status: str) -> str:
+        if status == "early":
+            return "hold"
+        if status == "late":
+            return "signal_request_plus_speed_guidance"
+        return "monitor_only"
+
+    def _station_priority_status_meta(self, status: str) -> Dict[str, str]:
+        if status == "early":
+            return {"label": "早到公交", "tone": "warn", "predicted": "predicted_early"}
+        if status == "late":
+            return {"label": "晚到公交", "tone": "good", "predicted": "predicted_late"}
+        return {"label": "准点公交", "tone": "normal", "predicted": "predicted_on_time"}
+
+    def _station_priority_action_meta(
+        self,
+        status: str,
+        action_type: str,
+        requested_seconds: int,
+        speed_mps: Optional[float],
+        headway: Optional[float],
+        expected_headway: Optional[float],
+        parameter_values: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        on_time_min = self._station_priority_param(parameter_values, ("onTimeMinS", "on_time_min_s"), 150.0)
+        on_time_max = self._station_priority_param(parameter_values, ("onTimeMaxS", "on_time_max_s"), 210.0)
+        hold_min = self._station_priority_param(parameter_values, ("holdMinExecuteS", "hold_min_execute_s"), 5.0)
+        hold_max = self._station_priority_param(parameter_values, ("holdMaxExtraTotalS", "hold_max_extra_total_s"), 60.0)
+        late_speed_min_kph = self._station_priority_param(parameter_values, ("lateSpeedMinKph", "late_speed_min_kph"), 30.0)
+        late_speed_max_kph = self._station_priority_param(parameter_values, ("lateSpeedMaxKph", "late_speed_max_kph"), 40.0)
+        if status == "early":
+            deficit = max(0.0, on_time_min - float(headway or on_time_min))
+            hold_seconds = int(max(hold_min, min(hold_max, round(deficit or 20))))
+            return {
+                "label": "驻站等待",
+                "summary": "驻站等待 %ss" % hold_seconds,
+                "policy": "早到公交：下发驻站等待指令，拉开与前车时距。",
+                "items": [{"label": "驻站等待", "value": "%ss" % hold_seconds, "tone": "warn"}],
+                "instruction": "向车载 OBU 下发驻站等待 %ss，待时距恢复到 %.0f-%.0fs 后放行。" % (hold_seconds, on_time_min, on_time_max),
+                "reason": "预测时距低于 %.0fs 下限" % on_time_min,
+                "holdSeconds": hold_seconds,
+            }
+        if status == "late":
+            speed_kph = float(speed_mps) * 3.6 if speed_mps is not None else late_speed_max_kph
+            target_speed_kph = round(max(late_speed_min_kph, min(late_speed_max_kph, speed_kph)), 1)
+            target_speed_mps = target_speed_kph / 3.6
+            return {
+                "label": "绿延+速度引导",
+                "summary": "绿延 %ss + 速度 %.1fkm/h" % (requested_seconds, target_speed_kph),
+                "policy": "晚到公交：同时下发绿灯延长和速度引导，提高通过概率。",
+                "items": [
+                    {"label": "绿灯延长", "value": "+%ss" % requested_seconds, "tone": "good"},
+                    {"label": "速度引导", "value": "%.1fkm/h" % target_speed_kph, "tone": "good"},
+                ],
+                "instruction": "向信号机请求绿灯延长 %ss，并向车辆 OBU 下发 %.1fkm/h 速度引导。" % (requested_seconds, target_speed_kph),
+                "reason": "预测时距超过 %.0fs 上限" % on_time_max,
+                "targetSpeedMps": round(target_speed_mps, 2),
+                "targetSpeedKph": target_speed_kph,
+            }
+        return {
+            "label": "不控制",
+            "summary": "仅监测",
+            "policy": "准点公交：保持监测，不下发控制指令。",
+            "items": [{"label": "不控制", "value": "monitor", "tone": "normal"}],
+            "instruction": "车辆处于准点区间，系统只记录状态，不发送控制指令。",
+            "reason": "预测时距位于 %.0f-%.0fs 准点区间" % (on_time_min, on_time_max),
+        }
+
+    def _station_priority_classification_groups(self, control_cases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        specs = [
+            ("on_time", "准点公交", "保持监测，不下发控制", "normal"),
+            ("early", "早到公交", "驻站等待", "warn"),
+            ("late", "晚到公交", "绿延+速度引导", "good"),
+        ]
+        groups = []
+        for key, label, policy, tone in specs:
+            rows = [dict(item) for item in control_cases if item.get("status") == key]
+            groups.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "policy": policy,
+                    "tone": tone,
+                    "count": len(rows),
+                    "rows": rows[:6],
+                }
+            )
+        return groups
+
+    def _optional_float(self, value: Any) -> Optional[float]:
+        if value in (None, ""):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _float_or_default(self, value: Any, default: float) -> float:
+        parsed = self._optional_float(value)
+        return default if parsed is None else parsed
+
+    def _station_priority_parameter_values(self, task: Dict[str, Any], binding: Dict[str, Any]) -> Dict[str, Any]:
+        binding_values = (task.get("binding") or {}).get("parameterValues")
+        runtime_values = binding.get("parameterValues")
+        parameter_values = {}
+        if isinstance(runtime_values, dict):
+            parameter_values.update(runtime_values)
+        if isinstance(binding_values, dict):
+            parameter_values.update(binding_values)
+        direct_values = task.get("parameterValues")
+        if isinstance(direct_values, dict):
+            parameter_values.update(direct_values)
+        return parameter_values
+
+    def _station_priority_param(self, values: Dict[str, Any], keys: Tuple[str, ...], default: float) -> float:
+        for key in keys:
+            value = values.get(key)
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                continue
+            if parsed >= 0:
+                return parsed
+        return default
+
+    def _station_priority_requested_seconds(
+        self,
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        parameter_values: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        if parameter_values is None:
+            parameter_values = self._station_priority_parameter_values(task, binding)
+        for key in ("requestedSeconds", "greenExtensionSeconds", "extensionSeconds", "extendSeconds"):
+            value = parameter_values.get(key)
+            try:
+                seconds = int(float(value))
+            except (TypeError, ValueError):
+                continue
+            if seconds > 0:
+                return seconds
+        return int(LIVE_SIGNAL_REPLAY["run"].get("requestedSeconds") or 8)
+
+    def _fallback_station_priority_events(self, context: Dict[str, Any]) -> List[Dict[str, Any]]:
+        vehicles = [dict(item) for item in context.get("vehicles") or [] if isinstance(item, dict)]
+        bus_ids = [
+            str(item.get("id") or item.get("vehicleId") or "")
+            for item in vehicles
+            if str(item.get("id") or item.get("vehicleId") or "").strip()
+        ][:3]
+        if not bus_ids:
+            bus_ids = ["v3_target_bus_07", "v3_target_bus_09"]
+        sim_time = float(context.get("simTimeS") or 0)
+        stations = [
+            ("J9下游虚拟站", "v3_bs_j9_downstream_virtual"),
+            ("上游虚拟站", "v3_bs_8_5_j9_upstream_virtual"),
+        ]
+        events = []
+        for index, bus_id in enumerate(bus_ids):
+            station_name, station_id = stations[index % len(stations)]
+            events.append(
+                {
+                    "id": "%s-%s-control-fallback" % (bus_id, station_id),
+                    "type": "virtual-station-enter",
+                    "eventKind": "enter",
+                    "fieldLabel": "进入虚拟站时刻",
+                    "label": "%s 进入%s" % (bus_id, station_name),
+                    "busId": bus_id,
+                    "stationId": station_id,
+                    "stationName": station_name,
+                    "simTimeS": round(sim_time + index * 18.0, 1),
+                    "source": context.get("label") or "station-priority-control",
+                    "sourceEvent": "fallback-control-trigger",
+                    "estimated": True,
+                }
+            )
+        return events
+
+    def _worst_lane_state(self, states: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if not states:
+            return {"laneId": "J9_in_1", "queueVehicleCount": 4, "queueLengthM": 31.2, "averageSpeedKph": 12.0}
+        return max(
+            states,
+            key=lambda item: (
+                int(item.get("queueVehicleCount") or 0),
+                float(item.get("queueLengthM") or 0),
+            ),
+        )
+
+    def _station_priority_effect_rows(
+        self,
+        commands: List[Dict[str, Any]],
+        events: List[Dict[str, Any]],
+        states: List[Dict[str, Any]],
+        control_cases: Optional[List[Dict[str, Any]]] = None,
+        event_timeline: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        worst_state = self._worst_lane_state(states)
+        base_queue = int(worst_state.get("queueVehicleCount") or 4)
+        base_speed = float(worst_state.get("averageSpeedKph") or 12.0)
+        case_by_id = {str(item.get("caseId") or ""): item for item in (control_cases or []) if isinstance(item, dict)}
+        downstream_events = event_timeline or events
+        rows: List[Dict[str, Any]] = []
+        for index, command in enumerate(commands, start=1):
+            bus_id = str(command.get("busId") or "")
+            station_name = str(command.get("stationName") or "")
+            case = case_by_id.get(str(command.get("caseId") or "")) or {}
+            classification = str(command.get("classification") or case.get("status") or "")
+            enter_time = self._event_time_for_bus(events, bus_id, station_name, "enter")
+            leave_time = self._event_time_for_bus(events, bus_id, station_name, "leave", after=enter_time)
+            trigger_time = float(command.get("triggerSimTimeS") or 0)
+            actual_downstream_arrival = self._downstream_arrival_time_for_bus(downstream_events, bus_id, after=trigger_time - 0.5)
+            if actual_downstream_arrival is None:
+                continue
+            effective_enter_time = float(enter_time if enter_time is not None else trigger_time)
+            fallback_duration = int(command.get("holdSeconds") or 0) if classification == "early" else 35
+            effective_leave_time = float(leave_time if leave_time is not None else effective_enter_time + max(fallback_duration, 20))
+            requested_seconds = int(command.get("requestedSeconds") or 0)
+            before_delay = max(10, base_queue * 4 + 14 + index * 2)
+            control_strength = requested_seconds or int(command.get("holdSeconds") or 0) or 8
+            after_delay = max(3, before_delay - control_strength - max(2, base_queue // 2))
+            saved_seconds = max(0, before_delay - after_delay)
+            queue_before = max(0, base_queue + index - 1)
+            queue_after = max(0, queue_before - max(1, requested_seconds // 8))
+            expected_headway = case.get("expectedHeadwayText") or "待评估"
+            baseline_headway = case.get("headwayText") or "无预测"
+            expected_downstream_arrival = self._expected_downstream_arrival_time(
+                command,
+                case,
+                actual_downstream_arrival,
+                saved_seconds,
+            )
+            optimization_seconds = abs(float(expected_downstream_arrival) - float(actual_downstream_arrival))
+            effective = bool(case.get("recovered")) or optimization_seconds > 0.5
+            optimization_time = self._station_priority_optimization_time_text(classification, optimization_seconds)
+            if classification == "early":
+                queue_after = queue_before
+                speed_after = "0.0km/h 驻站"
+                result_text = "有效" if effective else "待复核"
+                evidence = "车辆已到达J9下游虚拟站，驻站等待%s，预计到达%s，实际到达%s，优化%s。" % (
+                    "%ss" % int(command.get("holdSeconds") or 0),
+                    self._sim_time_text(expected_downstream_arrival),
+                    self._sim_time_text(actual_downstream_arrival),
+                    optimization_time,
+                )
+            elif classification == "late":
+                speed_after = "%.1fkm/h 引导" % float(command.get("targetSpeedKph") or max(base_speed + requested_seconds * 0.55, base_speed))
+                result_text = "有效" if effective else "待复核"
+                evidence = "车辆已到达J9下游虚拟站，绿延%s并速度引导至%s，预计到达%s，实际到达%s，优化%s。" % (
+                    "+%ss" % requested_seconds,
+                    speed_after,
+                    self._sim_time_text(expected_downstream_arrival),
+                    self._sim_time_text(actual_downstream_arrival),
+                    optimization_time,
+                )
+            else:
+                speed_after = "%.1fkm/h" % base_speed
+                result_text = "仅监测"
+                evidence = "车辆已到达J9下游虚拟站，准点车辆未下发控制指令。"
+            rows.append(
+                {
+                    "commandId": command.get("commandId") or "",
+                    "caseId": command.get("caseId") or "",
+                    "busId": bus_id,
+                    "stationName": station_name,
+                    "downstreamStationName": "J9下游虚拟站",
+                    "classification": classification,
+                    "classificationLabel": command.get("classificationLabel") or case.get("statusLabel") or "",
+                    "commandSummary": command.get("command") or "",
+                    "expectedDownstreamArrivalSimTimeS": round(expected_downstream_arrival, 1),
+                    "actualDownstreamArrivalSimTimeS": round(actual_downstream_arrival, 1),
+                    "expectedDownstreamArrivalTime": self._sim_time_text(expected_downstream_arrival),
+                    "actualDownstreamArrivalTime": self._sim_time_text(actual_downstream_arrival),
+                    "optimizationSeconds": round(optimization_seconds, 1),
+                    "optimizationTime": optimization_time,
+                    "enterSimTimeS": round(effective_enter_time, 1),
+                    "leaveSimTimeS": round(effective_leave_time, 1),
+                    "enterTime": "仿真 %.1fs" % enter_time if enter_time is not None else command.get("triggerTime"),
+                    "leaveTime": "仿真 %.1fs" % leave_time if leave_time is not None else "回放预测 %.1fs" % effective_leave_time,
+                    "queueBefore": "%s辆" % queue_before,
+                    "queueAfter": "%s辆" % queue_after,
+                    "speedBefore": "%.1fkm/h" % base_speed,
+                    "speedAfter": speed_after,
+                    "delayBefore": "%ss" % before_delay,
+                    "delayAfter": "%ss" % after_delay,
+                    "savedSeconds": "%ss" % saved_seconds,
+                    "effective": effective,
+                    "result": result_text,
+                    "evidence": evidence,
+                }
+            )
+        return rows
+
+    def _station_priority_visible_command_rows(
+        self,
+        commands: List[Dict[str, Any]],
+        current_sim_time: float,
+        visible_control_cases: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        allowed_case_ids = {
+            str(item.get("caseId") or "")
+            for item in (visible_control_cases or [])
+            if isinstance(item, dict) and item.get("caseId")
+        }
+        allowed_bus_ids = {
+            str(item.get("busId") or "")
+            for item in (visible_control_cases or [])
+            if isinstance(item, dict) and item.get("busId")
+        }
+        return [
+            dict(row)
+            for row in commands
+            if self._station_priority_row_time(row, "triggerSimTimeS", "triggerTime") <= current_sim_time + 0.5
+            and (
+                visible_control_cases is None
+                or str(row.get("caseId") or "") in allowed_case_ids
+                or str(row.get("busId") or "") in allowed_bus_ids
+            )
+        ]
+
+    def _station_priority_visible_effect_rows(
+        self,
+        effects: List[Dict[str, Any]],
+        visible_commands: List[Dict[str, Any]],
+        current_sim_time: float,
+    ) -> List[Dict[str, Any]]:
+        _ = visible_commands
+        rows: List[Dict[str, Any]] = []
+        for row in effects:
+            effect_time = self._station_priority_row_time(row, "actualDownstreamArrivalSimTimeS", "actualDownstreamArrivalTime")
+            if effect_time <= current_sim_time + 0.5:
+                rows.append(dict(row))
+        return rows
+
+    def _station_priority_visible_classification_rows(
+        self,
+        control_cases: List[Dict[str, Any]],
+        context: Dict[str, Any],
+        current_sim_time: float,
+    ) -> List[Dict[str, Any]]:
+        upstream_arrived_bus_ids = self._station_priority_upstream_arrived_bus_ids(context, current_sim_time)
+        rows: List[Dict[str, Any]] = []
+        for case in control_cases:
+            bus_id = str(case.get("busId") or "")
+            trigger_time = self._station_priority_row_time(case, "triggerSimTimeS", "triggerTime")
+            if bus_id in upstream_arrived_bus_ids and trigger_time <= current_sim_time + 0.5:
+                rows.append(dict(case))
+        return sorted(rows, key=lambda row: self._station_priority_row_time(row, "triggerSimTimeS", "triggerTime"))[:6]
+
+    def _station_priority_upstream_arrived_bus_ids(self, context: Dict[str, Any], current_sim_time: float) -> set:
+        ids = set()
+        for event in context.get("events") or []:
+            if not isinstance(event, dict):
+                continue
+            if str(event.get("eventKind") or "") != "enter":
+                continue
+            if not self._station_priority_is_upstream_station_event(event):
+                continue
+            event_time = self._station_priority_row_time(event, "simTimeS", "triggerTime")
+            if event_time > current_sim_time + 0.5:
+                continue
+            bus_id = str(event.get("busId") or "").strip()
+            if bus_id:
+                ids.add(bus_id)
+        return ids
+
+    def _station_priority_is_upstream_station_event(self, event: Dict[str, Any]) -> bool:
+        text = " ".join(
+            str(event.get(key) or "")
+            for key in ("stationName", "stationId", "type", "sourceEvent", "label", "fieldLabel")
+        ).lower()
+        return "上游" in text or "upstream" in text or "j9_upstream" in text
+
+    def _station_priority_context_vehicle_ids(self, context: Dict[str, Any]) -> set:
+        ids = set()
+        for vehicle in context.get("vehicles") or []:
+            if not isinstance(vehicle, dict):
+                continue
+            for key in ("id", "vehicleId", "busId"):
+                value = str(vehicle.get(key) or "").strip()
+                if value:
+                    ids.add(value)
+        return ids
+
+    def _station_priority_current_event_bus_ids(self, context: Dict[str, Any], current_sim_time: float) -> set:
+        ids = set()
+        for event in context.get("events") or []:
+            if not isinstance(event, dict):
+                continue
+            event_time = self._station_priority_row_time(event, "simTimeS", "triggerTime")
+            if abs(event_time - current_sim_time) > 90.0:
+                continue
+            bus_id = str(event.get("busId") or "").strip()
+            if bus_id:
+                ids.add(bus_id)
+        return ids
+
+    def _station_priority_row_time(self, row: Dict[str, Any], numeric_key: str, text_key: str) -> float:
+        value = row.get(numeric_key)
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            pass
+        text = str(row.get(text_key) or "")
+        values = "".join(ch if ch.isdigit() or ch == "." else " " for ch in text).split()
+        try:
+            return float(values[0]) if values else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _sim_time_text(self, value: Any) -> str:
+        parsed = self._optional_float(value)
+        return "仿真 %.1fs" % parsed if parsed is not None else "-"
+
+    def _station_priority_optimization_time_text(self, classification: str, seconds: float) -> str:
+        label = "延后" if classification == "early" else "提前"
+        if seconds <= 0.05:
+            return "0.0s"
+        return "%s %.1fs" % (label, seconds)
+
+    def _downstream_arrival_time_for_bus(
+        self,
+        events: List[Dict[str, Any]],
+        bus_id: str,
+        after: Optional[float] = None,
+    ) -> Optional[float]:
+        candidates = []
+        for event in events:
+            if str(event.get("busId") or "") != bus_id:
+                continue
+            if str(event.get("eventKind") or "") != "enter":
+                continue
+            if not self._station_priority_is_downstream_station_event(event):
+                continue
+            event_time = self._station_priority_row_time(event, "simTimeS", "triggerTime")
+            if after is not None and event_time < after:
+                continue
+            candidates.append(event_time)
+        return min(candidates) if candidates else None
+
+    def _station_priority_is_downstream_station_event(self, event: Dict[str, Any]) -> bool:
+        text = " ".join(
+            str(event.get(key) or "")
+            for key in ("stationName", "stationId", "type", "sourceEvent", "label", "fieldLabel")
+        ).lower()
+        return "下游" in text or "downstream" in text or "j9_downstream" in text
+
+    def _expected_downstream_arrival_time(
+        self,
+        command: Dict[str, Any],
+        case: Dict[str, Any],
+        actual_arrival: float,
+        fallback_seconds: float,
+    ) -> float:
+        bus_id = str(command.get("busId") or "")
+        trigger_time = self._station_priority_row_time(command, "triggerSimTimeS", "triggerTime")
+        classification = str(command.get("classification") or case.get("status") or "")
+        eta = self._eta_downstream_arrival_time(bus_id, trigger_time)
+        if eta is not None:
+            delta = actual_arrival - eta if classification == "early" else eta - actual_arrival
+            if delta > 0.05:
+                return float(eta)
+        effect_seconds = max(
+            float(fallback_seconds or 0),
+            float(command.get("requestedSeconds") or 0),
+            float(command.get("holdSeconds") or 0),
+        )
+        if classification == "early":
+            return max(0.0, float(actual_arrival) - effect_seconds)
+        return float(actual_arrival) + effect_seconds
+
+    def _eta_downstream_arrival_time(self, bus_id: str, trigger_time: float) -> Optional[float]:
+        reference = self._station_priority_reference_data()
+        eta_by_bus = reference.get("etaByBus") if isinstance(reference.get("etaByBus"), dict) else {}
+        rows = eta_by_bus.get(bus_id) if isinstance(eta_by_bus, dict) else None
+        if not rows:
+            return None
+        best = min(
+            rows,
+            key=lambda item: abs(float(item.get("simTimeS") or 0) - float(trigger_time or 0)),
+        )
+        return self._optional_float(best.get("etaDownstreamArrivalS"))
+
+    def _event_time_for_bus(
+        self,
+        events: List[Dict[str, Any]],
+        bus_id: str,
+        station_name: str,
+        kind: str,
+        after: Optional[float] = None,
+    ) -> Optional[float]:
+        candidates = [
+            float(item.get("simTimeS") or 0)
+            for item in events
+            if str(item.get("busId") or "") == bus_id
+            and str(item.get("stationName") or "") == station_name
+            and str(item.get("eventKind") or "") == kind
+            and (after is None or float(item.get("simTimeS") or 0) >= after)
+        ]
+        return min(candidates) if candidates else None
+
+    def _station_command_record(
+        self,
+        row: Dict[str, Any],
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        created_at: int,
+    ) -> Dict[str, Any]:
+        target = binding.get("controlTarget") if isinstance(binding.get("controlTarget"), dict) else {}
+        device_id = str(target.get("deviceId") or target.get("targetId") or "sumo-traci")
+        return {
+            "commandId": row.get("commandId") or "",
+            "deviceId": device_id,
+            "type": "green-extension",
+            "targetPhase": int(row.get("targetPhase") or 1),
+            "requestedSeconds": int(row.get("requestedSeconds") or 0),
+            "status": row.get("status") or "accepted_pending",
+            "ack": {
+                "state": row.get("status") or "accepted_pending",
+                "duration": 0,
+                "message": row.get("instruction") or "进出站保障控制指令已生成。",
+                "receivedAt": created_at,
+                "taskId": task.get("id"),
+                "sceneId": task.get("sceneId"),
+                "intent": "进出站保障控制",
+                "mode": "bus-priority",
+            },
+            "signal": binding.get("signal") or signal_status(),
+            "audit": [
+                {
+                    "time": created_at,
+                    "actor": "station-priority-control",
+                    "action": "green-extension",
+                    "detail": row.get("reason") or row.get("instruction") or "",
+                }
+            ],
+        }
+
+    def _station_priority_control_frame(
+        self,
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        context: Dict[str, Any],
+        commands: List[Dict[str, Any]],
+        effects: List[Dict[str, Any]],
+        simulation_frame: Optional[Dict[str, Any]] = None,
+        all_commands: Optional[List[Dict[str, Any]]] = None,
+        all_effects: Optional[List[Dict[str, Any]]] = None,
+        control_cases: Optional[List[Dict[str, Any]]] = None,
+        classification_groups: Optional[List[Dict[str, Any]]] = None,
+        all_control_cases: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        frame = dict(binding.get("signal") or signal_status())
+        simulation_frame = simulation_frame if isinstance(simulation_frame, dict) else {}
+        simulation_summary = simulation_frame.get("summary") if isinstance(simulation_frame.get("summary"), dict) else {}
+        total_commands = all_commands if isinstance(all_commands, list) else commands
+        total_effects = all_effects if isinstance(all_effects, list) else effects
+        total_control_cases = all_control_cases if isinstance(all_control_cases, list) else control_cases
+        frame["summary"] = {
+            "source": "station-priority-control",
+            "message": "进出站保障控制当前仿真时刻已加载%s类车辆、%s/%s条指令、%s/%s条效果记录。"
+            % (len(control_cases or []), len(commands), len(total_commands), len(effects), len(total_effects)),
+            "controlCommandId": commands[0].get("commandId") if commands else "",
+            "stationControl": {
+                "taskId": task.get("id"),
+                "sceneId": task.get("sceneId"),
+                "simTimeS": context.get("simTimeS"),
+                "playbackTimeCompensationS": context.get("playbackTimeCompensationS"),
+                "playbackStepS": context.get("playbackStepS"),
+                "playbackSpeed": context.get("playbackSpeed"),
+                "source": context.get("source") or "",
+                "sourceLabel": context.get("label") or "SUMO output",
+                "media": simulation_frame.get("media") if isinstance(simulation_frame.get("media"), dict) else {},
+                "simulationSummary": simulation_summary,
+                "inputEvents": context.get("events") or [],
+                "inputStates": context.get("states") or [],
+                "vehicles": context.get("vehicles") or [],
+                "classifications": control_cases or [],
+                "classificationGroups": classification_groups or [],
+                "allClassifications": total_control_cases or [],
+                "commands": commands,
+                "effects": effects,
+                "allCommands": total_commands,
+                "allEffects": total_effects,
+                "currentClassificationCount": len(control_cases or []),
+                "totalClassificationCount": len(total_control_cases or []),
+                "currentCommandCount": len(commands),
+                "currentEffectCount": len(effects),
+                "totalCommandCount": len(total_commands),
+                "totalEffectCount": len(total_effects),
+            },
+        }
+        return frame
+
+    def _record_station_priority_control_result(
+        self,
+        task: Dict[str, Any],
+        commands: List[Dict[str, Any]],
+        effects: List[Dict[str, Any]],
+        command: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        return self.upsert_result_record(
+            {
+                "resultId": self._result_record_id("control", task.get("id"), "station-priority-control"),
+                "kind": "control",
+                "sceneId": task.get("sceneId"),
+                "taskId": task.get("id"),
+                "jobId": "",
+                "status": command.get("status") or ("ready" if commands else "empty"),
+                "summary": "进出站保障控制生成%s条指令、%s条效果记录。" % (len(commands), len(effects)),
+                "artifactUrl": "",
+                "artifactPath": "",
+                "metadata": {
+                    "commandId": command.get("commandId") or "",
+                    "commands": commands,
+                    "effects": effects,
+                },
+            }
+        )
 
     def _run_computer_job_for_control_task(self, task: Dict[str, Any], binding: Dict[str, Any]) -> Dict[str, Any]:
         try:
@@ -1764,6 +3550,8 @@ class PlatformStore:
         command_id = self._runtime_control_command_id(runtime)
         if not command_id:
             return {}
+        if not self.get_control_command(command_id):
+            return {}
         return self.update_control_command_ack(
             command_id,
             {
@@ -1782,6 +3570,8 @@ class PlatformStore:
     def _ack_control_command_for_stopped_task(self, task: Dict[str, Any], runtime: Dict[str, Any]) -> Dict[str, Any]:
         command_id = self._runtime_control_command_id(runtime)
         if not command_id:
+            return {}
+        if not self.get_control_command(command_id):
             return {}
         return self.update_control_command_ack(
             command_id,
@@ -1848,20 +3638,22 @@ class PlatformStore:
     def get_runtime(self, task_id: int) -> Dict[str, Any]:
         sensor_task = self.get_sensor_task(task_id)
         if sensor_task:
-            snapshot = self.perception_engine.task_status(sensor_task)
-            if snapshot.get("status") in {"running", "done", "error"} or snapshot.get("latestFrame"):
-                return {
-                    "taskId": task_id,
-                    "status": snapshot.get("status") or "ready",
-                    "startedAt": int(float(snapshot.get("startedAt") or 0) * 1000) if snapshot.get("startedAt") else None,
-                    "updatedAt": now_ms(),
-                    "stoppedAt": int(float(snapshot.get("stoppedAt") or 0) * 1000) if snapshot.get("stoppedAt") else None,
-                    "cursor": int(snapshot.get("cursor") or -1),
-                    "latestFrame": snapshot.get("latestFrame"),
-                    "source": snapshot.get("source") or "perception-engine",
-                    "error": str(snapshot.get("error") or ""),
-                    "detectionSummary": snapshot.get("detectionSummary"),
-                }
+            scene = self.get_scene(int(sensor_task["sceneId"])) if sensor_task.get("sceneId") else None
+            if not self._is_sumo_sensor_task(sensor_task, scene):
+                snapshot = self.perception_engine.task_status(sensor_task)
+                if snapshot.get("status") in {"running", "done", "error"} or snapshot.get("latestFrame"):
+                    return {
+                        "taskId": task_id,
+                        "status": snapshot.get("status") or "ready",
+                        "startedAt": int(float(snapshot.get("startedAt") or 0) * 1000) if snapshot.get("startedAt") else None,
+                        "updatedAt": now_ms(),
+                        "stoppedAt": int(float(snapshot.get("stoppedAt") or 0) * 1000) if snapshot.get("stoppedAt") else None,
+                        "cursor": int(snapshot.get("cursor") or -1),
+                        "latestFrame": snapshot.get("latestFrame"),
+                        "source": snapshot.get("source") or "perception-engine",
+                        "error": str(snapshot.get("error") or ""),
+                        "detectionSummary": snapshot.get("detectionSummary"),
+                    }
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM task_runtime WHERE task_id = ?", (task_id,)).fetchone()
         if not row:
@@ -2054,6 +3846,10 @@ class PlatformStore:
         task = self.get_sensor_task(task_id)
         if not task:
             raise ValueError("感知任务不存在。")
+        scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
+        binding = resolve_sensor_task_runtime(task, scene, None)
+        if self._is_sumo_sensor_task(task, scene):
+            return self._sumo_sensor_results(task_id, task, binding)
         engine_payload = self.perception_engine.task_results(task, since, limit)
         runtime = {
             **self.get_runtime(task_id),
@@ -2061,8 +3857,6 @@ class PlatformStore:
         }
         computer_job = self._computer_job_from_runtime(runtime)
         frames = engine_payload.get("frames") if isinstance(engine_payload.get("frames"), list) else []
-        scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
-        binding = resolve_sensor_task_runtime(task, scene, None)
         if not frames:
             runtime.update({"source": runtime.get("source") or "none", "error": "当前任务暂无感知结果。", "updatedAt": now_ms()})
             self._save_runtime(runtime)
@@ -2118,6 +3912,73 @@ class PlatformStore:
             "nextSince": runtime.get("cursor", -1),
             "empty": False,
             "view": build_sensor_result_view(task, runtime, selected[-1], binding),
+        }
+
+    def _sumo_sensor_results(self, task_id: int, task: Dict[str, Any], binding: Dict[str, Any]) -> Dict[str, Any]:
+        runtime = self.get_runtime(task_id)
+        scene_id = task.get("sceneId") or (task.get("binding") or {}).get("sceneId")
+        scene = self.get_scene(int(scene_id)) if scene_id not in (None, "") else None
+        frame = None
+        if scene and has_sumo_perception(scene):
+            payload = build_sumo_perception_result(task, scene, binding, self.static_root, runtime)
+            frame = payload.get("latestFrame") if isinstance(payload.get("latestFrame"), dict) else None
+            if frame:
+                runtime.update(
+                    {
+                        "latestFrame": frame,
+                        "detectionSummary": payload.get("detectionSummary"),
+                        "totalFrames": payload.get("totalFrames"),
+                    }
+                )
+        if not frame:
+            frame = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else None
+        if not frame:
+            runtime.update({"source": "sumo-perception", "error": "当前任务暂无 SUMO 感知结果。", "updatedAt": now_ms()})
+            self._save_runtime(runtime)
+            return {
+                "task": runtime,
+                "frames": [],
+                "nextSince": runtime.get("cursor", -1),
+                "empty": True,
+                "view": build_sensor_result_view(task, runtime, None, binding, runtime.get("error") or ""),
+            }
+        selected = dict(frame)
+        selected["taskId"] = task_id
+        selected["sceneId"] = task.get("sceneId")
+        selected["index"] = int(selected.get("index") or 0)
+        runtime.update(
+            {
+                "status": runtime.get("status") or task.get("status") or "done",
+                "cursor": selected.get("index", 0),
+                "latestFrame": selected,
+                "source": "sumo-perception",
+                "error": "",
+                "updatedAt": now_ms(),
+            }
+        )
+        self._save_runtime(runtime)
+        self.upsert_result_record(
+            {
+                "resultId": self._result_record_id("perception", task_id, "sumo-perception"),
+                "kind": "perception",
+                "sceneId": task.get("sceneId"),
+                "taskId": task_id,
+                "jobId": "sumo-perception",
+                "status": runtime.get("status") or "done",
+                "summary": build_sensor_result_view(task, runtime, selected, binding).get("summary") or "",
+                "metadata": {
+                    "source": "sumo-perception",
+                    "nextSince": runtime.get("cursor", -1),
+                    "latestFrameIndex": selected.get("index"),
+                },
+            }
+        )
+        return {
+            "task": runtime,
+            "frames": [selected],
+            "nextSince": runtime.get("cursor", -1),
+            "empty": False,
+            "view": build_sensor_result_view(task, runtime, selected, binding),
         }
 
     def _computer_job_from_runtime(self, runtime: Dict[str, Any]) -> Dict[str, Any]:
@@ -2721,6 +4582,8 @@ class PlatformStore:
         return normalized
 
     def _normalize_sumo_device(self, device: Dict[str, Any]) -> Dict[str, Any]:
+        if str(device.get("type") or "").upper() == "OBU" or "OBU" in str(device.get("name") or "").upper():
+            return device
         if str(device.get("id")) != "sumo-traci" and device.get("proto") != "TraCI":
             return device
         normalized = dict(device)

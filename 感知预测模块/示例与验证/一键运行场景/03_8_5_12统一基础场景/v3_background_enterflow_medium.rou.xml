@@ -1,0 +1,50 @@
+<?xml version="1.0" ?>
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+  <vType id="flow" vClass="passenger" maxSpeed="15.30"/>
+  <flow id="chengbei-E" type="flow" begin="0.00" departLane="best" from="63" to="63" end="1000000000.00" vehsPerHour="952"/>
+  <flow id="chengbei-N" type="flow" begin="0.00" departLane="best" from="65" to="65" end="1000000000.00" vehsPerHour="204"/>
+  <flow id="chengbei-S" type="flow" begin="0.00" departLane="best" from="64" to="64" end="1000000000.00" vehsPerHour="204"/>
+  <flow id="heshuo-S" type="flow" begin="0.00" departLane="best" from="50" to="50" end="1000000000.00" vehsPerHour="146"/>
+  <flow id="panan-N" type="flow" begin="0.00" departLane="best" from="37" to="37" end="1000000000.00" vehsPerHour="62"/>
+  <flow id="panan-S" type="flow" begin="0.00" departLane="best" from="35" to="35" end="1000000000.00" vehsPerHour="296"/>
+  <flow id="hongshi-N" type="flow" begin="0.00" departLane="best" from="25" to="25" end="1000000000.00" vehsPerHour="161"/>
+  <flow id="hongshi-S" type="flow" begin="0.00" departLane="best" from="22" to="22" end="1000000000.00" vehsPerHour="508"/>
+  <flow id="shengxin-N" type="flow" begin="0.00" departLane="best" from="12" to="12" end="1000000000.00" vehsPerHour="445"/>
+  <flow id="shengxin-S" type="flow" begin="0.00" departLane="best" from="14" to="14" end="1000000000.00" vehsPerHour="984"/>
+  <flow id="qiuzhu-N" type="flow" begin="0.00" departLane="best" from="73" to="73" end="1000000000.00" vehsPerHour="302"/>
+  <flow id="qiuzhu-S" type="flow" begin="0.00" departLane="best" from="74" to="74" end="1000000000.00" vehsPerHour="336"/>
+  <flow id="huocheng-N" type="flow" begin="0.00" departLane="best" from="83" to="83" end="1000000000.00" vehsPerHour="426"/>
+  <flow id="yongzhu-N" type="flow" begin="0.00" departLane="best" from="98" to="98" end="1000000000.00" vehsPerHour="268"/>
+  <flow id="yongzhu-S" type="flow" begin="0.00" departLane="best" from="99" to="99" end="1000000000.00" vehsPerHour="312"/>
+  <flow id="cizhu-N" type="flow" begin="0.00" departLane="best" from="E2" to="E2" end="1000000000.00" vehsPerHour="34"/>
+  <flow id="cizhu-S" type="flow" begin="0.00" departLane="best" from="E3" to="E3" end="1000000000.00" vehsPerHour="56"/>
+  <flow id="shisheng-S" type="flow" begin="0.00" departLane="best" from="105" to="105" end="1000000000.00" vehsPerHour="900"/>
+  <flow id="zhangxiao-E" type="flow" begin="0.00" departLane="best" from="224" to="224" end="1000000000.00" vehsPerHour="8"/>
+  <flow id="zhangxiao-W" type="flow" begin="0.00" departLane="best" from="225" to="225" end="1000000000.00" vehsPerHour="66"/>
+  <flow id="huiwang-E" type="flow" begin="0.00" departLane="best" from="121" to="121" end="1000000000.00" vehsPerHour="374"/>
+  <flow id="huiwang-N" type="flow" begin="0.00" departLane="best" from="115" to="115" end="1000000000.00" vehsPerHour="340"/>
+  <flow id="zhubao-N" type="flow" begin="0.00" departLane="best" from="137" to="137" end="1000000000.00" vehsPerHour="331"/>
+  <flow id="zhubao-S" type="flow" begin="0.00" departLane="best" from="136" to="136" end="1000000000.00" vehsPerHour="335"/>
+  <flow id="jingyi-N" type="flow" begin="0.00" departLane="best" from="145" to="145" end="1000000000.00" vehsPerHour="54"/>
+  <flow id="jingyi-S" type="flow" begin="0.00" departLane="best" from="144" to="144" end="1000000000.00" vehsPerHour="57"/>
+  <flow id="hechen-N" type="flow" begin="0.00" departLane="best" from="141" to="141" end="1000000000.00" vehsPerHour="334"/>
+  <flow id="hechen-S" type="flow" begin="0.00" departLane="best" from="140" to="140" end="1000000000.00" vehsPerHour="363"/>
+  <flow id="huide-N" type="flow" begin="0.00" departLane="best" from="165" to="165" end="1000000000.00" vehsPerHour="37"/>
+  <flow id="huide-S" type="flow" begin="0.00" departLane="best" from="159" to="159" end="1000000000.00" vehsPerHour="34"/>
+  <flow id="huixian-N" type="flow" begin="0.00" departLane="best" from="181" to="181" end="1000000000.00" vehsPerHour="37"/>
+  <flow id="huixian-S" type="flow" begin="0.00" departLane="best" from="183" to="183" end="1000000000.00" vehsPerHour="44"/>
+  <flow id="huibao-N" type="flow" begin="0.00" departLane="best" from="206" to="206" end="1000000000.00" vehsPerHour="40"/>
+  <flow id="huibao-S" type="flow" begin="0.00" departLane="best" from="194" to="194" end="1000000000.00" vehsPerHour="33"/>
+  <flow id="huyi-N" type="flow" begin="0.00" departLane="best" from="291" to="291" end="1000000000.00" vehsPerHour="1135"/>
+  <flow id="huyi-S" type="flow" begin="0.00" departLane="best" from="279" to="279" end="1000000000.00" vehsPerHour="1051"/>
+  <flow id="xigangshen-N" type="flow" begin="0.00" departLane="best" from="294" to="294" end="1000000000.00" vehsPerHour="54"/>
+  <flow id="xigangshen-S" type="flow" begin="0.00" departLane="best" from="268" to="268" end="1000000000.00" vehsPerHour="57"/>
+  <flow id="baian-N" type="flow" begin="0.00" departLane="best" from="324" to="324" end="1000000000.00" vehsPerHour="334"/>
+  <flow id="xiquan-W" type="flow" begin="0.00" departLane="best" from="179" to="179" end="1000000000.00" vehsPerHour="232"/>
+  <flow id="xiquan-N" type="flow" begin="0.00" departLane="best" from="353" to="353" end="1000000000.00" vehsPerHour="284"/>
+  <flow id="henfei-E" type="flow" begin="0.00" departLane="best" from="359" to="359" end="1000000000.00" vehsPerHour="188"/>
+  <flow id="henfei-W" type="flow" begin="0.00" departLane="best" from="190" to="190" end="1000000000.00" vehsPerHour="626"/>
+  <flow id="qumen-E" type="flow" begin="0.00" departLane="best" from="365" to="365" end="1000000000.00" vehsPerHour="114"/>
+  <flow id="qumen-W" type="flow" begin="0.00" departLane="best" from="362" to="362" end="1000000000.00" vehsPerHour="386"/>
+  <flow id="qumen-S" type="flow" begin="0.00" departLane="best" from="373" to="373" end="1000000000.00" vehsPerHour="660"/>
+</routes>

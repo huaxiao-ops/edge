@@ -64,6 +64,7 @@ import {
   deleteControlTask,
   fetchControlPageView,
   fetchControlSceneRuntime,
+  fetchControlTasks,
   fetchControlTaskDraft,
   fetchControlTaskDraftView,
   fetchControlTaskView,
@@ -232,6 +233,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   const senseParameterSchema = ref<SensorParameterSchema | null>(null)
   const senseDraftRuntimeError = ref('')
   const senseParameterSchemaError = ref('')
+  let senseDraftViewRequestId = 0
   const controlSceneRuntimes = ref<Record<number, ControlSceneRuntime>>({})
   const controlDraftTaskTypeOptions = ref<OptionItem[]>([])
   const controlDraftAlgorithmOptions = ref<AlgoEntry[]>([])
@@ -276,6 +278,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   const activeSenseTaskId = ref<number | null>(senseTasks.value[0]?.id ?? null)
   let clockId: number | null = null
   let noticeTimer: number | null = null
+  let adapterScenePageViewRequestId = 0
   const perceptionPollers: Record<number, number> = {}
   const controlTaskBusy = ref<Record<number, boolean>>({})
 
@@ -352,8 +355,13 @@ export const useMonitorStore = defineStore('monitor', () => {
       ? controlTaskViews.value[controlTaskViewKey(activeControlTask.value.id, activeControlFeatureKey.value)] ?? null
       : null,
   )
+  const activeControlTaskStatus = computed(
+    () => activeControlPageTask.value?.status ?? activeControlTask.value?.status ?? 'ready',
+  )
   const activeControlStagePoints = computed(() => activeControlTaskView.value?.stagePoints ?? [])
   const activeControlEvents = computed(() => activeControlTaskView.value?.events ?? liveSignalView.value.events)
+  const activeControlCommandRows = computed(() => activeControlTaskView.value?.commandRows ?? [])
+  const activeControlEffectRows = computed(() => activeControlTaskView.value?.effectRows ?? [])
   const connectedComputerAlgorithms = computed(() =>
     computerAlgorithms.value.filter((item) => item.status === 'registered'),
   )
@@ -608,10 +616,19 @@ export const useMonitorStore = defineStore('monitor', () => {
       sumoPackagePath: sceneDraft.value.sumoPackagePath,
       sumoPackageFileName: sceneDraft.value.sumoPackageFileName,
       sumoPackageFileSelected: !!sceneDraft.value.sumoPackageFile,
-      dataSourceName: sceneDraft.value.dataSourceName,
-      dataSourceEndpoint: sceneDraft.value.dataSourceEndpoint,
-      dataSourceType: sceneDraft.value.dataSourceType,
+      environmentType: sceneDraft.value.environmentType,
+      obuDeviceName: sceneDraft.value.obuDeviceName,
+      obuVehicleId: sceneDraft.value.obuVehicleId,
+      obuEndpoint: sceneDraft.value.obuEndpoint,
       dataMode: sceneDraft.value.dataMode,
+      perceptionSumoEnabled: sceneDraft.value.perceptionSumoEnabled,
+      perceptionModuleRoot: sceneDraft.value.perceptionModuleRoot,
+      perceptionSumocfgPath: sceneDraft.value.perceptionSumocfgPath,
+      perceptionModelConfigPath: sceneDraft.value.perceptionModelConfigPath,
+      perceptionDispatchPlanPath: sceneDraft.value.perceptionDispatchPlanPath,
+      perceptionObuDevicesPath: sceneDraft.value.perceptionObuDevicesPath,
+      perceptionOutputDir: sceneDraft.value.perceptionOutputDir,
+      perceptionUseGui: sceneDraft.value.perceptionUseGui,
       devices: tempDevices.value.map(sanitizeDeviceDraft),
       deviceDraft: sanitizeDeviceDraft(deviceDraft.value as SceneDevice),
     }
@@ -648,9 +665,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         sumoImportMode: draft.sumoImportMode,
         sumoPackagePath: sceneDraft.value.sumoPackagePath || draft.sumoPackagePath,
         sumoPackageFileName: sceneDraft.value.sumoPackageFileName || draft.sumoPackageFileName,
-        dataSourceName: sceneDraft.value.dataSourceName || draft.dataSourceName,
-        dataSourceEndpoint: sceneDraft.value.dataSourceEndpoint || draft.dataSourceEndpoint,
-        dataSourceType: draft.dataSourceType,
+        environmentType: sceneDraft.value.environmentType || draft.environmentType,
       }
       const view = await fetchAdapterSceneDraftView(buildAdapterSceneDraftCheckInput())
       adapterSceneDraftView.value = view
@@ -696,8 +711,14 @@ export const useMonitorStore = defineStore('monitor', () => {
         mode === 'scene-options'
           ? {
               ...senseDraft.value,
-              sceneBinding: taskDraft.sceneBinding,
+              sceneBinding:
+                senseDraft.value.sceneBinding === 'select' || taskDraft.sceneId !== activeScene.value?.id
+                  ? 'select'
+                  : taskDraft.sceneBinding,
               sceneId: taskDraft.sceneId,
+              algoKey: taskDraft.algoKey || senseDraft.value.algoKey,
+              paramPreset: taskDraft.paramPreset || senseDraft.value.paramPreset,
+              parameterValues: taskDraft.parameterValues || senseDraft.value.parameterValues,
               dataSource: taskDraft.dataSource,
             }
           : {
@@ -757,6 +778,9 @@ export const useMonitorStore = defineStore('monitor', () => {
       void applyRemoteSenseTaskDraft()
     } else {
       resetTaskDraft('control')
+      if (workspaceMode.value === 'remote') {
+        void refreshControlTasks()
+      }
       void applyRemoteControlTaskDraft()
     }
   }
@@ -833,8 +857,6 @@ export const useMonitorStore = defineStore('monitor', () => {
         sceneDraft.value = {
           ...sceneDraft.value,
           dataMode: 'offline',
-          dataSourceType: 'offline',
-          dataSourceName: '场景文件',
         }
       }
     }
@@ -980,6 +1002,23 @@ export const useMonitorStore = defineStore('monitor', () => {
     scenes.value = nextScenes
     senseTasks.value = workspace.senseTasks ?? []
     controlTasks.value = workspace.controlTasks ?? []
+    const senseTaskIds = new Set(senseTasks.value.map((task) => task.id))
+    const controlTaskIds = new Set(controlTasks.value.map((task) => task.id))
+    perceptionSnapshots.value = Object.fromEntries(
+      Object.entries(perceptionSnapshots.value).filter(([taskId]) => senseTaskIds.has(Number(taskId))),
+    )
+    perceptionFrames.value = Object.fromEntries(
+      Object.entries(perceptionFrames.value).filter(([taskId]) => senseTaskIds.has(Number(taskId))),
+    )
+    perceptionErrors.value = Object.fromEntries(
+      Object.entries(perceptionErrors.value).filter(([taskId]) => senseTaskIds.has(Number(taskId))),
+    )
+    sensorResultViews.value = Object.fromEntries(
+      Object.entries(sensorResultViews.value).filter(([taskId]) => senseTaskIds.has(Number(taskId))),
+    )
+    controlTaskViews.value = Object.fromEntries(
+      Object.entries(controlTaskViews.value).filter(([key]) => controlTaskIds.has(Number(key.split(":")[0]))),
+    )
     roadnetAssets.value = Object.fromEntries(
       Object.entries(workspace.roadnetAssets ?? {}).filter(([roadnetId]) => !isBuiltinRoadnet(roadnetId)),
     )
@@ -989,12 +1028,16 @@ export const useMonitorStore = defineStore('monitor', () => {
       if (activeSenseTaskId.value && !senseTasks.value.some((task) => task.id === activeSenseTaskId.value)) {
         activeSenseTaskId.value = senseTasks.value[0]?.id ?? null
       }
+      if (activeControlTaskId.value && !controlTasks.value.some((task) => task.id === activeControlTaskId.value)) {
+        activeControlTaskId.value = controlTasks.value[0]?.id ?? null
+      }
       return
     }
 
     activeSceneId.value = scenes.value[0]?.id ?? null
     activeSenseHotspotId.value = null
     activeSenseTaskId.value = senseTasks.value[0]?.id ?? null
+    activeControlTaskId.value = controlTasks.value[0]?.id ?? null
   }
 
   function buildWorkspaceSnapshot(): MonitorWorkspaceSnapshot {
@@ -1008,30 +1051,35 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function buildLocalSceneDataSources(sceneId: number): SceneDataSource[] {
-    const name = sceneDraft.value.dataSourceName.trim()
-    const endpoint = sceneDraft.value.dataSourceEndpoint.trim()
-    if (!name && !endpoint) return []
-    return [
-      {
-        id: `${sceneId}-source-1`,
-        sceneId,
-        name: name || '场景数据源',
-        sourceType: sceneDraft.value.dataSourceType,
-        endpoint,
-        status: endpoint ? 'ready' : 'pending',
-        config: {
-          mode: sceneDraft.value.dataMode,
-        },
-      },
-    ]
+    void sceneId
+    return []
   }
 
   function buildSceneDataSourceDraft() {
-    return {
-      name: sceneDraft.value.dataSourceName.trim(),
-      endpoint: sceneDraft.value.dataSourceEndpoint.trim(),
-      sourceType: sceneDraft.value.dataSourceType,
+    return {}
+  }
+
+  function buildPerceptionSumoSemanticObject() {
+    const environmentType = sceneDraft.value.environmentType || 'simulation'
+    const semantic: Record<string, unknown> = {
+      environment: {
+        type: environmentType,
+        label: environmentType === 'simulation' ? '仿真环境' : '真实环境',
+      },
     }
+    if (environmentType !== 'simulation') return semantic
+    semantic.perceptionSumo = {
+      enabled: true,
+      moduleRoot: sceneDraft.value.perceptionModuleRoot.trim(),
+      sumocfgPath: sceneDraft.value.perceptionSumocfgPath.trim(),
+      modelConfigPath: sceneDraft.value.perceptionModelConfigPath.trim(),
+      dispatchPlanPath: sceneDraft.value.perceptionDispatchPlanPath.trim(),
+      obuDevicesPath: sceneDraft.value.perceptionObuDevicesPath.trim(),
+      outputDir: sceneDraft.value.perceptionOutputDir.trim(),
+      useGui: sceneDraft.value.perceptionUseGui,
+      runner: 'run_full_prediction_module.py',
+    }
+    return semantic
   }
 
   function createEmptyWorkspaceSnapshot(): MonitorWorkspaceSnapshot {
@@ -1167,7 +1215,7 @@ export const useMonitorStore = defineStore('monitor', () => {
           devices: [...tempDevices.value],
           dataSources: buildLocalSceneDataSources(nextId),
           spatialBindings: [],
-          semanticObjects: {},
+          semanticObjects: buildPerceptionSumoSemanticObject(),
         }
 
         scenes.value = [...scenes.value, newScene]
@@ -1186,6 +1234,7 @@ export const useMonitorStore = defineStore('monitor', () => {
             dataMode: '离线场景数据',
             devices: tempDevices.value.map(sanitizeDeviceDraft),
             dataSourceDraft: buildSceneDataSourceDraft(),
+            semanticObjects: buildPerceptionSumoSemanticObject(),
           },
           packagePath:
             sceneDraft.value.sumoImportMode === 'package-path' ? sceneDraft.value.sumoPackagePath.trim() : undefined,
@@ -1216,7 +1265,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         devices: [...tempDevices.value],
         dataSources: buildLocalSceneDataSources(nextId),
         spatialBindings: [],
-        semanticObjects: {},
+        semanticObjects: buildPerceptionSumoSemanticObject(),
       }
 
       let asset: RoadnetSceneAsset
@@ -1395,11 +1444,20 @@ export const useMonitorStore = defineStore('monitor', () => {
           void refreshControlSceneRuntime(boundScene.id)
         }
       } else {
-        await createSensorTask(createRemoteTaskDraft(kind, boundScene, draft))
-        applyWorkspaceSnapshot(await fetchMonitorWorkspace())
+        const createdTask = await createSensorTask(createRemoteTaskDraft(kind, boundScene, draft))
         if (boundScene) {
-          void refreshSensorSceneRuntime(boundScene.id)
+          activeSceneId.value = boundScene.id
         }
+        activeSenseTaskId.value = createdTask.id
+        applyWorkspaceSnapshot(await fetchMonitorWorkspace())
+        activeSenseTaskId.value = createdTask.id
+        if (typeof createdTask.sceneId === 'number') {
+          activeSceneId.value = createdTask.sceneId
+        }
+        if (boundScene) {
+          await refreshSensorSceneRuntime(boundScene.id)
+        }
+        await refreshSensorPageView()
       }
       closeModal()
       showNotice('任务已创建')
@@ -1420,12 +1478,13 @@ export const useMonitorStore = defineStore('monitor', () => {
     workspaceSaving.value = true
 
     try {
-      senseTasks.value
-        .filter((task) => task.sceneId === sceneId)
-        .forEach((task) => {
-          stopSensePolling(task.id)
-          clearPerceptionTaskState(task.id)
-        })
+      const sceneSenseTaskIds = senseTasks.value.filter((task) => task.sceneId === sceneId).map((task) => task.id)
+      const sceneControlTaskIds = controlTasks.value.filter((task) => task.sceneId === sceneId).map((task) => task.id)
+      sceneSenseTaskIds.forEach((taskId) => {
+        stopSensePolling(taskId)
+        clearPerceptionTaskState(taskId)
+      })
+      sceneControlTaskIds.forEach(clearControlTaskState)
 
       if (workspaceMode.value === 'local') {
         scenes.value = scenes.value.filter((item) => item.id !== sceneId)
@@ -1445,6 +1504,9 @@ export const useMonitorStore = defineStore('monitor', () => {
         if (activeSenseTaskId.value && !senseTasks.value.some((task) => task.id === activeSenseTaskId.value)) {
           activeSenseTaskId.value = senseTasks.value[0]?.id ?? null
         }
+        if (activeControlTaskId.value && !controlTasks.value.some((task) => task.id === activeControlTaskId.value)) {
+          activeControlTaskId.value = controlTasks.value[0]?.id ?? null
+        }
 
         activeSenseHotspotId.value = null
         persistLocalWorkspaceSnapshot(buildWorkspaceSnapshot())
@@ -1456,6 +1518,12 @@ export const useMonitorStore = defineStore('monitor', () => {
       applyWorkspaceSnapshot(workspace)
       if (activeSceneId.value === sceneId) {
         activeSceneId.value = scenes.value[0]?.id ?? null
+      }
+      if (activeSenseTaskId.value && !senseTasks.value.some((task) => task.id === activeSenseTaskId.value)) {
+        activeSenseTaskId.value = senseTasks.value[0]?.id ?? null
+      }
+      if (activeControlTaskId.value && !controlTasks.value.some((task) => task.id === activeControlTaskId.value)) {
+        activeControlTaskId.value = controlTasks.value[0]?.id ?? null
       }
       activeSenseHotspotId.value = null
       showNotice('场景已删除')
@@ -1551,18 +1619,37 @@ export const useMonitorStore = defineStore('monitor', () => {
       return adapterScenePageView.value
     }
 
+    const requestId = ++adapterScenePageViewRequestId
+    const requestedActiveSceneId = activeSceneId.value
+    const requestedQuery = query.value
     try {
       const view = await fetchAdapterScenePageView({
-        activeSceneId: activeSceneId.value,
-        query: query.value,
+        activeSceneId: requestedActiveSceneId,
+        query: requestedQuery,
       })
+      if (
+        requestId !== adapterScenePageViewRequestId ||
+        requestedActiveSceneId !== activeSceneId.value ||
+        requestedQuery !== query.value
+      ) {
+        return adapterScenePageView.value
+      }
       adapterScenePageView.value = view
+      syncActiveSceneFromPageView(view)
       adapterScenePageViewError.value = ''
       return view
     } catch (error) {
       adapterScenePageViewError.value = error instanceof Error ? error.message : '场景页面视图读取失败。'
       return null
     }
+  }
+
+  function syncActiveSceneFromPageView(view: AdapterScenePageView | null) {
+    if (!view) return
+    const nextSceneId = typeof view.activeSceneId === 'number' ? view.activeSceneId : null
+    if (nextSceneId === null || activeSceneId.value === nextSceneId) return
+    if (!scenes.value.some((scene) => scene.id === nextSceneId)) return
+    activeSceneId.value = nextSceneId
   }
 
   async function addSceneDevice(sceneId: number, device: SceneDevice) {
@@ -2118,8 +2205,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshSenseDraftView(sceneId: number) {
+    const requestId = ++senseDraftViewRequestId
     const scene = scenes.value.find((item) => item.id === sceneId) ?? null
     if (!scene) {
+      if (requestId !== senseDraftViewRequestId) return null
       senseDraftView.value = null
       senseDraftRuntime.value = null
       senseDraftBinding.value = null
@@ -2131,6 +2220,26 @@ export const useMonitorStore = defineStore('monitor', () => {
         task: createSensorDraftTask(scene),
         focusPointId: activeSenseHotspotId.value,
       })
+      if (requestId !== senseDraftViewRequestId) return null
+      const normalizedDraft = view.draft
+      const nextAlgoKey = normalizedDraft.algoKey || senseDraft.value.algoKey
+      const nextDataSource = normalizedDraft.dataSource || senseDraft.value.dataSource
+      const nextParamPreset = normalizedDraft.paramPreset || senseDraft.value.paramPreset
+      const nextParameterValues = normalizedDraft.parameterValues || senseDraft.value.parameterValues
+      if (
+        senseDraft.value.algoKey !== nextAlgoKey ||
+        senseDraft.value.dataSource !== nextDataSource ||
+        senseDraft.value.paramPreset !== nextParamPreset ||
+        JSON.stringify(senseDraft.value.parameterValues) !== JSON.stringify(nextParameterValues)
+      ) {
+        senseDraft.value = {
+          ...senseDraft.value,
+          algoKey: nextAlgoKey,
+          dataSource: nextDataSource,
+          paramPreset: nextParamPreset,
+          parameterValues: nextParameterValues,
+        }
+      }
       senseDraftView.value = view
       senseDraftRuntime.value = view.runtime
       senseDraftBinding.value = view.binding
@@ -2142,6 +2251,7 @@ export const useMonitorStore = defineStore('monitor', () => {
       senseParameterSchemaError.value = ''
       return view
     } catch (error) {
+      if (requestId !== senseDraftViewRequestId) return null
       senseDraftView.value = null
       senseDraftRuntime.value = null
       senseDraftBinding.value = null
@@ -2184,6 +2294,17 @@ export const useMonitorStore = defineStore('monitor', () => {
       ...senseDraft.value,
       parameterValues: {
         ...senseDraft.value.parameterValues,
+        [key]: Number.isFinite(numeric) ? numeric : 0,
+      },
+    }
+  }
+
+  function updateControlParameterValue(key: string, value: string) {
+    const numeric = Number(value)
+    controlDraft.value = {
+      ...controlDraft.value,
+      parameterValues: {
+        ...controlDraft.value.parameterValues,
         [key]: Number.isFinite(numeric) ? numeric : 0,
       },
     }
@@ -2265,6 +2386,23 @@ export const useMonitorStore = defineStore('monitor', () => {
     return `${taskId}:${featureKey}`
   }
 
+  async function refreshControlTasks() {
+    try {
+      controlTasks.value = await fetchControlTasks()
+      const controlTaskIds = new Set(controlTasks.value.map((task) => task.id))
+      controlTaskViews.value = Object.fromEntries(
+        Object.entries(controlTaskViews.value).filter(([key]) => controlTaskIds.has(Number(key.split(':')[0]))),
+      )
+      if (activeControlTaskId.value && !controlTaskIds.has(activeControlTaskId.value)) {
+        activeControlTaskId.value = controlTasks.value[0]?.id ?? null
+      }
+      return true
+    } catch (error) {
+      signalStatusError.value = error instanceof Error ? error.message : '控制任务列表读取失败。'
+      return false
+    }
+  }
+
   async function refreshControlPageView() {
     try {
       controlPageView.value = await fetchControlPageView({ query: query.value })
@@ -2318,7 +2456,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshControlView() {
-    await Promise.all([refreshLiveSignalView(), refreshControlPageView(), refreshControlTaskView()])
+    await Promise.all([refreshLiveSignalView(), refreshControlPageView()])
+    if (activeControlTaskStatus.value === 'running') {
+      await refreshControlTaskView()
+    }
   }
 
   async function refreshControlSceneRuntime(sceneId: number) {
@@ -2376,6 +2517,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         await stopControlTaskRuntime(taskId)
       }
       applyWorkspaceSnapshot(await fetchMonitorWorkspace())
+      await Promise.all([refreshControlPageView(), refreshControlTaskView(controlTasks.value.find((item) => item.id === taskId) ?? task)])
       if (task.sceneId) {
         void refreshControlSceneRuntime(task.sceneId)
       }
@@ -2422,6 +2564,20 @@ export const useMonitorStore = defineStore('monitor', () => {
     sensorResultViews.value = nextViews
   }
 
+  function clearControlTaskState(taskId: number) {
+    controlTaskViews.value = Object.fromEntries(
+      Object.entries(controlTaskViews.value).filter(([key]) => !key.startsWith(`${taskId}:`)),
+    )
+  }
+
+  function removeControlTaskLocally(taskId: number) {
+    controlTasks.value = controlTasks.value.filter((task) => task.id !== taskId)
+    clearControlTaskState(taskId)
+    if (activeControlTaskId.value && !controlTasks.value.some((task) => task.id === activeControlTaskId.value)) {
+      activeControlTaskId.value = controlTasks.value[0]?.id ?? null
+    }
+  }
+
   function stopSensePolling(taskId: number) {
     const poller = perceptionPollers[taskId]
     if (!poller) return
@@ -2457,6 +2613,10 @@ export const useMonitorStore = defineStore('monitor', () => {
         delete nextErrors[taskId]
         perceptionErrors.value = nextErrors
       }
+      if (result.task.status && result.task.status !== 'running') {
+        stopSensePolling(taskId)
+        return false
+      }
       return true
     } catch (error) {
       perceptionErrors.value = {
@@ -2469,16 +2629,18 @@ export const useMonitorStore = defineStore('monitor', () => {
 
   function startSensePolling(taskId: number) {
     stopSensePolling(taskId)
-    void pollSenseTaskResult(taskId)
-    perceptionPollers[taskId] = window.setInterval(() => {
-      void pollSenseTaskResult(taskId)
-    }, 1000)
+    void pollSenseTaskResult(taskId).then((shouldContinue) => {
+      if (!shouldContinue || perceptionPollers[taskId]) return
+      perceptionPollers[taskId] = window.setInterval(() => {
+        void pollSenseTaskResult(taskId)
+      }, 1000)
+    })
   }
 
-  async function ensureSenseTaskResult(taskId: number) {
+  async function ensureSenseTaskResult(taskId: number, force = false) {
     const task = senseTasks.value.find((item) => item.id === taskId)
     if (!task) return false
-    return perceptionFrames.value[taskId] ? true : pollSenseTaskResult(taskId)
+    return !force && perceptionFrames.value[taskId] ? true : pollSenseTaskResult(taskId)
   }
 
   async function startSenseTask(taskId: number) {
@@ -2578,7 +2740,7 @@ export const useMonitorStore = defineStore('monitor', () => {
             activeSenseTaskId.value = senseTasks.value[0]?.id ?? null
           }
         } else {
-          controlTasks.value = controlTasks.value.filter((task) => task.id !== taskId)
+          removeControlTaskLocally(taskId)
         }
 
         persistLocalWorkspaceSnapshot(buildWorkspaceSnapshot())
@@ -2589,10 +2751,17 @@ export const useMonitorStore = defineStore('monitor', () => {
       if (kind === 'control') {
         const task = controlTasks.value.find((item) => item.id === taskId)
         await deleteControlTask(taskId)
-        applyWorkspaceSnapshot(await fetchMonitorWorkspace())
+        removeControlTaskLocally(taskId)
+        void fetchMonitorWorkspace()
+          .then(applyWorkspaceSnapshot)
+          .catch((error) => {
+            signalStatusError.value = error instanceof Error ? error.message : '任务删除后刷新工作区失败。'
+          })
         if (task?.sceneId) {
           void refreshControlSceneRuntime(task.sceneId)
         }
+        void refreshControlTasks()
+        void refreshControlPageView()
       } else {
         const task = senseTasks.value.find((item) => item.id === taskId)
         await deleteSensorTask(taskId)
@@ -2752,9 +2921,11 @@ export const useMonitorStore = defineStore('monitor', () => {
       sceneDraft.value.sumoImportMode,
       sceneDraft.value.sumoPackagePath,
       sceneDraft.value.sumoPackageFileName,
-      sceneDraft.value.dataSourceName,
-      sceneDraft.value.dataSourceEndpoint,
-      sceneDraft.value.dataSourceType,
+      sceneDraft.value.environmentType,
+      sceneDraft.value.obuDeviceName,
+      sceneDraft.value.obuVehicleId,
+      sceneDraft.value.obuEndpoint,
+      sceneDraft.value.perceptionObuDevicesPath,
       tempDevices.value.length,
       deviceDraft.value.name,
       deviceDraft.value.endpoint,
@@ -2975,6 +3146,8 @@ export const useMonitorStore = defineStore('monitor', () => {
     activeControlTaskView,
     activeControlStagePoints,
     activeControlEvents,
+    activeControlCommandRows,
+    activeControlEffectRows,
     filteredAlgoEntries,
     selectedSenseDraftAlgo,
     senseParameterPresets,
@@ -3071,6 +3244,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     refreshSenseParameterSchema,
     applySenseParameterPresetDefaults,
     updateSenseParameterValue,
+    updateControlParameterValue,
     applyControlParameterPresetDefaults,
     refreshControlSceneRuntime,
     refreshControlView,

@@ -1,0 +1,13 @@
+{
+  "DispatchPlan": [
+    "bus_id",
+    "planned_departure_time_s",
+    "planned_stop_sequence",
+    "base_dwell_time_s",
+    "planned_headway_s",
+    "plan_version",
+    "source",
+    "effective_time_s",
+    "last_update_time_s"
+  ]
+}

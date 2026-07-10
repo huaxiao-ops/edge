@@ -1,0 +1,442 @@
+[
+  {
+    "bus_id": "v3_target_bus_01",
+    "planned_departure_time_s": 0.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_02",
+    "planned_departure_time_s": 180.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_03",
+    "planned_departure_time_s": 360.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_04",
+    "planned_departure_time_s": 540.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_05",
+    "planned_departure_time_s": 720.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_06",
+    "planned_departure_time_s": 900.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_07",
+    "planned_departure_time_s": 1080.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_08",
+    "planned_departure_time_s": 1260.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_09",
+    "planned_departure_time_s": 1440.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_10",
+    "planned_departure_time_s": 1620.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_11",
+    "planned_departure_time_s": 1800.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_12",
+    "planned_departure_time_s": 1980.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_13",
+    "planned_departure_time_s": 2160.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_14",
+    "planned_departure_time_s": 2340.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_15",
+    "planned_departure_time_s": 2520.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_16",
+    "planned_departure_time_s": 2700.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_17",
+    "planned_departure_time_s": 2880.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_18",
+    "planned_departure_time_s": 3060.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_19",
+    "planned_departure_time_s": 3240.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  },
+  {
+    "bus_id": "v3_target_bus_20",
+    "planned_departure_time_s": 3420.0,
+    "planned_stop_sequence": [
+      {
+        "stop_id": "v3_bs_8_5_j9_upstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "upstream"
+      },
+      {
+        "stop_id": "v3_bs_j9_downstream_virtual",
+        "base_dwell_time_s": 30.0,
+        "role": "j9_downstream_eval"
+      }
+    ],
+    "base_dwell_time_s": 30.0,
+    "planned_headway_s": 180.0,
+    "plan_version": "sumo_v3_base_stage_c1",
+    "source": "SumoDispatchPlanAdapter:rou.xml",
+    "effective_time_s": 0.0,
+    "last_update_time_s": 0.0
+  }
+]

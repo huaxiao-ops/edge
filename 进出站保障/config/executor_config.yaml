@@ -1,0 +1,22 @@
+executor_modes:
+  traci:
+    enabled: true
+    meaning: SUMO仿真执行器
+    sumo_tools: C:\lyb\sumo\tools
+  dry_run:
+    enabled: true
+    meaning: 不真实执行，只生成ControlCommand和反馈样例
+  obu_stub:
+    enabled: true
+    meaning: 未来OBU/司机端驻站与速度引导占位
+  signal_stub:
+    enabled: true
+    meaning: 未来真实信号机固定绿延请求占位
+signal_feedback:
+  assumed_accepted_in_sumo: true
+  future_required_fields:
+    - accepted_flag
+    - rejected_reason
+    - executed_extension_s
+    - feedback_status
+

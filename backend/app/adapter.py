@@ -6,7 +6,7 @@ from .sumo_adapter import SumoPackageService
 
 
 CONNECTED_DEVICE_STATUSES = {"已连接", "已加载", "回放中", "在线", "接口已定义"}
-SENSOR_CAPABILITIES = {"camera_stream", "radar_fusion", "drone_stream", "rsu_v2x", "edge_compute", "data_replay"}
+SENSOR_CAPABILITIES = {"camera_stream", "radar_fusion", "drone_stream", "rsu_v2x", "edge_compute", "vehicle_probe", "data_replay"}
 CAPABILITY_LABELS = {
     "camera_stream": "视频",
     "radar_fusion": "雷达",
@@ -40,6 +40,7 @@ class AdapterService:
         scene = self.store.get_scene(scene_id)
         if not scene:
             raise ValueError("场景不存在。")
+        scene = self.store.ensure_sumo_scene_roadnet(scene)
 
         roadnet_asset = self.store.get_roadnet_asset(str(scene.get("roadnetId") or ""))
         spatial_bindings = self.store.list_spatial_bindings(scene_id)
@@ -69,9 +70,18 @@ class AdapterService:
             "sumoImportMode": "package-path",
             "sumoPackagePath": "",
             "sumoPackageFileName": "",
-            "dataSourceName": "场景数据源",
+            "environmentType": "simulation",
+            "dataSourceName": "",
             "dataSourceEndpoint": "",
             "dataSourceType": "online",
+            "perceptionSumoEnabled": True,
+            "perceptionModuleRoot": "感知预测模块",
+            "perceptionSumocfgPath": "感知预测模块/示例与验证/一键运行场景/03_8_5_12统一基础场景/v3_base_8_5_to_12.sumocfg",
+            "perceptionModelConfigPath": "感知预测模块/配置与接口/02_model_config.yaml",
+            "perceptionDispatchPlanPath": "感知预测模块/配置与接口/current_sumo_dispatch_plan.json",
+            "perceptionObuDevicesPath": "感知预测模块/配置与接口/current_sumo_obu_devices.json",
+            "perceptionOutputDir": "感知预测模块/示例与验证/总启动运行结果",
+            "perceptionUseGui": False,
             "roadnetAccept": dict(ROADNET_FILE_ACCEPT),
             "sumoImportModeOptions": [dict(item) for item in SUMO_IMPORT_MODE_OPTIONS],
             "roadnetSourceOptions": [dict(item) for item in config.get("sceneRoadnetSourceOptions") or []],
@@ -114,13 +124,9 @@ class AdapterService:
             elif not roadnet_file_selected:
                 issues.append({"key": "roadnetFile", "level": "error", "message": "请选择要导入的路网文件。"})
 
-        data_source_name = str(draft.get("dataSourceName") or "").strip()
-        data_source_endpoint = str(draft.get("dataSourceEndpoint") or "").strip()
-        data_source_type = str(draft.get("dataSourceType") or "online").strip()
-        if data_source_endpoint and not data_source_name:
-            issues.append({"key": "dataSourceName", "level": "warning", "message": "数据源名称为空，将使用默认名称。"})
-        if source_type != "builtin" and roadnet_format == "sumo":
-            data_source_type = "offline"
+        environment_type = str(draft.get("environmentType") or "simulation").strip()
+        if environment_type not in {"real", "simulation"}:
+            environment_type = "simulation"
 
         blocking = [item for item in issues if item.get("level") == "error"]
         return {
@@ -132,8 +138,7 @@ class AdapterService:
                 "roadnetSourceType": source_type,
                 "roadnetFormat": roadnet_format,
                 "sumoImportMode": sumo_mode,
-                "dataSourceName": data_source_name or "场景数据源",
-                "dataSourceType": data_source_type or "online",
+                "environmentType": environment_type,
             },
         }
 
@@ -146,10 +151,7 @@ class AdapterService:
         devices = [dict(item) for item in (merged.get("devices") or []) if isinstance(item, dict)]
         pending_device = merged.get("deviceDraft") if isinstance(merged.get("deviceDraft"), dict) else {}
         device_name = str(pending_device.get("name") or "").strip()
-        data_source_name = str(merged.get("dataSourceName") or normalized.get("dataSourceName") or "").strip() or "场景数据源"
-        data_source_endpoint = str(merged.get("dataSourceEndpoint") or "").strip()
-        data_source_type = str(normalized.get("dataSourceType") or merged.get("dataSourceType") or "online")
-        source_label = "在线数据" if data_source_type == "online" else "离线数据"
+        environment_type = str(normalized.get("environmentType") or merged.get("environmentType") or "simulation")
 
         source_type = str(normalized.get("roadnetSourceType") or merged.get("roadnetSourceType") or "builtin")
         roadnet_format = str(normalized.get("roadnetFormat") or merged.get("roadnetFormat") or "geojson")
@@ -174,14 +176,15 @@ class AdapterService:
             roadnet_summary = "%s · %s" % (roadnet_format.upper(), str(merged.get("roadnetFileName") or "").strip() or "未选择文件")
 
         device_summary = "已加入 %s 个设备" % len(devices) if devices else ("待加入：%s" % device_name if device_name else "未加入设备")
-        data_summary = "%s · %s" % (source_label, data_source_name if data_source_endpoint else "未配置地址")
+        environment_summary = "仿真环境" if environment_type == "simulation" else "真实环境"
         check_summary = str(validation.get("issue") or ("接入配置可保存" if validation.get("canSave") else "接入配置不可保存"))
         return {
             "draft": merged,
             "validation": validation,
             "summary": {
                 "roadnet": roadnet_summary,
-                "dataSource": data_summary,
+                "dataSource": "由设备配置绑定",
+                "environment": environment_summary,
                 "device": device_summary,
                 "check": check_summary,
             },
@@ -207,11 +210,8 @@ class AdapterService:
             "name": name,
             "dataMode": str(draft.get("dataMode") or ("离线场景数据" if roadnet_format == "sumo" else "在线感知")),
             "devices": list(draft.get("devices") or []),
-            "dataSourceDraft": {
-                "name": str(draft.get("dataSourceName") or normalized.get("dataSourceName") or "").strip(),
-                "endpoint": str(draft.get("dataSourceEndpoint") or "").strip(),
-                "sourceType": str(normalized.get("dataSourceType") or draft.get("dataSourceType") or "online"),
-            },
+            "dataSourceDraft": {},
+            "semanticObjects": self._build_scene_semantic_objects(draft),
         }
 
         if source_type == "builtin":
@@ -306,6 +306,34 @@ class AdapterService:
                 "workspace": self.store.workspace(),
             }
         raise ValueError("未知场景创建模式。")
+
+    def _build_scene_semantic_objects(self, draft: Dict[str, Any]) -> Dict[str, Any]:
+        environment_type = str(draft.get("environmentType") or "simulation").strip()
+        if environment_type not in {"real", "simulation"}:
+            environment_type = "simulation"
+        semantic = {
+            "environment": {
+                "type": environment_type,
+                "label": "仿真环境" if environment_type == "simulation" else "真实环境",
+            }
+        }
+        if environment_type != "simulation" and not bool(draft.get("perceptionSumoEnabled")):
+            return semantic
+        if not bool(draft.get("perceptionSumoEnabled")) and environment_type != "simulation":
+            return semantic
+        config = {
+            "enabled": True,
+            "moduleRoot": str(draft.get("perceptionModuleRoot") or "").strip(),
+            "sumocfgPath": str(draft.get("perceptionSumocfgPath") or "").strip(),
+            "modelConfigPath": str(draft.get("perceptionModelConfigPath") or "").strip(),
+            "dispatchPlanPath": str(draft.get("perceptionDispatchPlanPath") or "").strip(),
+            "obuDevicesPath": str(draft.get("perceptionObuDevicesPath") or "").strip(),
+            "outputDir": str(draft.get("perceptionOutputDir") or "").strip(),
+            "useGui": bool(draft.get("perceptionUseGui")),
+            "runner": "run_full_prediction_module.py",
+        }
+        semantic["perceptionSumo"] = config
+        return semantic
 
     def inspect_sumo_draft(
         self,
@@ -522,7 +550,7 @@ class AdapterService:
         issues: List[Dict[str, str]] = []
         self._append_issue(issues, roadnet_ready, "roadnet", "场景路网未就绪。")
         self._append_issue(issues, device_ready, "device", "场景暂无可用设备。")
-        self._append_issue(issues, data_ready, "data", "场景数据源未配置。")
+        self._append_issue(issues, data_ready, "data", "设备绑定数据未配置。")
         self._append_issue(issues, binding_ready, "binding", "场景空间绑定未配置。")
         self._append_issue(issues, sensor_ready, "sensor", "感知输入能力不足。")
         self._append_issue(issues, controller_ready, "controller", "控制设备能力未配置。")

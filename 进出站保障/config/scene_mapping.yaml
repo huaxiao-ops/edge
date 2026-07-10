@@ -1,0 +1,17 @@
+scene_id: scene_j9_v3_03
+scene_name: J9进出站保障
+environment_type: SUMO
+route_id: v3_8_5_to_J9
+sumo_route_id: v3_route_8_5_to_12
+intersection_id: J9
+sumo_junction_id: J9
+upstream_stop_id: J9_upstream_virtual_stop
+sumo_upstream_stop_id: v3_bs_8_5_j9_upstream_virtual
+downstream_stop_id: J9_downstream_virtual_stop
+sumo_downstream_stop_id: v3_bs_j9_downstream_virtual
+priority_phase_id: J9_priority_phase
+sumo_phase_id: phase_2
+direction_id: edge_102_to_110
+target_bus_match_rule: id_prefix:v3_target_bus_
+target_bus_count: 20
+
