@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-from html import escape
 import importlib.util
 import shutil
 import subprocess
@@ -9,7 +8,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
 
 SECTION_PRIORITY_CONTROL_ALGO_KEY = "section-priority-control"
@@ -92,12 +90,13 @@ def build_section_priority_runtime(
     scene: Dict[str, Any],
     binding: Dict[str, Any],
     playback_context: Optional[Dict[str, Any]] = None,
+    simulation_frame: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     playback = dict(playback_context or {})
     now = int(time.time() * 1000)
     started_at = int(playback.get("startedAt") or playback.get("playbackStartedAt") or now)
     sim_time = _current_sim_time(started_at)
-    summary = _build_section_control_summary(task, scene, binding, started_at, sim_time)
+    summary = _build_section_control_summary(task, scene, binding, started_at, sim_time, simulation_frame)
     return {
         "taskId": task.get("id"),
         "status": "running",
@@ -122,10 +121,11 @@ def refresh_section_priority_runtime(
     task: Dict[str, Any],
     scene: Dict[str, Any],
     runtime: Dict[str, Any],
+    simulation_frame: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     started_at = int(runtime.get("startedAt") or int(time.time() * 1000))
     binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else {}
-    next_runtime = build_section_priority_runtime(task, scene, binding, {"startedAt": started_at})
+    next_runtime = build_section_priority_runtime(task, scene, binding, {"startedAt": started_at}, simulation_frame)
     next_runtime["controlCommand"] = runtime.get("controlCommand")
     return next_runtime
 
@@ -169,6 +169,7 @@ def _build_section_control_summary(
     binding: Dict[str, Any],
     started_at: int,
     sim_time: float,
+    simulation_frame: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     rows = _load_section_rows()
     trials = rows["trials"]
@@ -183,6 +184,8 @@ def _build_section_control_summary(
     visible_commands = [row for row in all_commands if float(row.get("triggerSimTimeS") or 0) <= sim_time + 0.5]
     visible_effects = [row for row in all_effects if float(row.get("endSimTimeS") or 0) <= sim_time + 0.5]
     visible_events = _section_event_rows(visible_commands, visible_effects)
+    simulation_frame = simulation_frame if isinstance(simulation_frame, dict) else {}
+    simulation_summary = simulation_frame.get("summary") if isinstance(simulation_frame.get("summary"), dict) else {}
 
     return {
         "taskId": task.get("id"),
@@ -195,7 +198,7 @@ def _build_section_control_summary(
         "sourceLabel": "SUMO output",
         "scope": "J9_to_J12 / J12 approach",
         "strategy": metrics.get("selectedStrategy") or "ext15_queue_first",
-        "media": _section_media(scene, binding, visible_commands, visible_effects, metrics, sim_time),
+        "media": simulation_frame.get("media") if isinstance(simulation_frame.get("media"), dict) else {},
         "metrics": metrics,
         "commands": visible_commands,
         "effects": visible_effects,
@@ -207,6 +210,7 @@ def _build_section_control_summary(
         "totalCommandCount": len(all_commands),
         "totalEffectCount": len(all_effects),
         "simulationSummary": {
+            **simulation_summary,
             "startedAt": started_at,
             "summaryText": _read_text(SUMMARY_TXT),
             "baselineCount": len(baseline_records),
@@ -431,175 +435,6 @@ def _section_event_rows(
             }
         )
     return events
-
-
-def _section_media(
-    scene: Dict[str, Any],
-    binding: Dict[str, Any],
-    commands: List[Dict[str, Any]],
-    effects: List[Dict[str, Any]],
-    metrics: Dict[str, Any],
-    sim_time: float,
-) -> Dict[str, str]:
-    svg = _section_visual_svg(scene, binding, commands, effects, metrics, sim_time)
-    data_url = "data:image/svg+xml;charset=utf-8,%s" % quote(svg)
-    return {
-        "cameraUrl": data_url,
-        "cameraType": "svg",
-        "bevUrl": data_url,
-        "bevType": "svg",
-    }
-
-
-def _section_visual_svg(
-    scene: Dict[str, Any],
-    binding: Dict[str, Any],
-    commands: List[Dict[str, Any]],
-    effects: List[Dict[str, Any]],
-    metrics: Dict[str, Any],
-    sim_time: float,
-) -> str:
-    width = 960
-    height = 540
-    lane_y = [206, 248, 290]
-    latest_commands = commands[-6:]
-    latest_effect = effects[-1] if effects else {}
-    lane_commands = [row for row in latest_commands if row.get("kind") == "lane-guidance"]
-    signal_commands = [row for row in latest_commands if row.get("kind") == "green-extension"]
-    buses = _section_visual_buses(latest_commands, latest_effect, sim_time)
-    command_items = "".join(
-        "<tspan x='680' dy='%d'>%s %s · %s</tspan>"
-        % (
-            0 if index == 0 else 24,
-            escape(str(row.get("triggerTime") or "-")),
-            escape(str(row.get("busId") or "-")),
-            escape(str(row.get("command") or row.get("instruction") or ""))[:46],
-        )
-        for index, row in enumerate(latest_commands[-5:])
-    )
-    if not command_items:
-        command_items = "<tspan x='680' dy='0'>等待区段控制指令进入回放窗口</tspan>"
-
-    bus_shapes = "".join(
-        "<g><rect x='{x:.1f}' y='{y:.1f}' width='54' height='20' rx='4' fill='{fill}'/>"
-        "<circle cx='{cx1:.1f}' cy='{cy:.1f}' r='4' fill='#111827'/>"
-        "<circle cx='{cx2:.1f}' cy='{cy:.1f}' r='4' fill='#111827'/>"
-        "<text x='{tx:.1f}' y='{ty:.1f}' font-size='11' font-weight='700' fill='white'>{label}</text></g>".format(
-            x=bus["x"],
-            y=bus["y"],
-            fill=bus["fill"],
-            cx1=bus["x"] + 11,
-            cx2=bus["x"] + 43,
-            cy=bus["y"] + 22,
-            tx=bus["x"] + 6,
-            ty=bus["y"] + 14,
-            label=escape(bus["label"]),
-        )
-        for bus in buses
-    )
-
-    lane_arrows = "".join(
-        "<path d='M {x1} {y1} C {cx} {cy}, {cx} {ty}, {x2} {ty}' fill='none' stroke='#2563eb' "
-        "stroke-width='3' marker-end='url(#arrow)'/><text x='{tx}' y='{label_y}' font-size='12' fill='#1d4ed8'>"
-        "{label}</text>".format(
-            x1=468,
-            y1=lane_y[int(_to_float(row.get("fromLane"), 1)) % 3],
-            cx=520 + index * 18,
-            cy=178,
-            x2=600,
-            ty=lane_y[int(_to_float(row.get("toLane"), 1)) % 3],
-            tx=508,
-            label_y=160 + index * 18,
-            label=escape("%s 换道 %s->%s" % (row.get("busId") or "-", row.get("fromLane") or "-", row.get("toLane") or "-")),
-        )
-        for index, row in enumerate(lane_commands[-3:])
-    )
-
-    signal_badge = (
-        "<rect x='710' y='154' width='128' height='40' rx='8' fill='#dcfce7' stroke='#16a34a'/>"
-        "<text x='724' y='179' font-size='14' font-weight='700' fill='#166534'>J12 绿延 %ss</text>"
-        % escape(_fmt_num(signal_commands[-1].get("requestedSeconds"), 0))
-        if signal_commands
-        else "<rect x='710' y='154' width='128' height='40' rx='8' fill='#f8fafc' stroke='#cbd5e1'/>"
-             "<text x='728' y='179' font-size='14' font-weight='700' fill='#475569'>J12 待触发</text>"
-    )
-    title = escape(str(scene.get("name") or "区段保障仿真"))
-    target = escape(str(binding.get("targetLabel") or binding.get("targetId") or "J9-J12"))
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
-  <defs>
-    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
-      <path d="M0,0 L0,6 L7,3 z" fill="#2563eb"/>
-    </marker>
-  </defs>
-  <rect width="960" height="540" fill="#f8fafc"/>
-  <rect x="28" y="28" width="904" height="484" rx="16" fill="#ffffff" stroke="#e2e8f0"/>
-  <text x="56" y="68" font-size="22" font-weight="700" fill="#0f172a">J9-J12 区段保障回放</text>
-  <text x="56" y="94" font-size="13" fill="#64748b">{title} · {target} · 仿真 {_fmt_num(sim_time, 0)}s</text>
-
-  <rect x="70" y="170" width="610" height="160" rx="14" fill="#e5e7eb"/>
-  <line x1="96" y1="206" x2="654" y2="206" stroke="#ffffff" stroke-width="2" stroke-dasharray="16 12"/>
-  <line x1="96" y1="248" x2="654" y2="248" stroke="#ffffff" stroke-width="2" stroke-dasharray="16 12"/>
-  <line x1="96" y1="290" x2="654" y2="290" stroke="#ffffff" stroke-width="2" stroke-dasharray="16 12"/>
-  <text x="92" y="154" font-size="13" fill="#334155">J9</text>
-  <text x="625" y="154" font-size="13" fill="#334155">J12 approach</text>
-  <rect x="644" y="158" width="16" height="184" rx="3" fill="#334155"/>
-  <circle cx="652" cy="184" r="6" fill="#22c55e"/>
-  <circle cx="652" cy="206" r="6" fill="#111827" opacity="0.35"/>
-  <circle cx="652" cy="228" r="6" fill="#111827" opacity="0.35"/>
-  {bus_shapes}
-  {lane_arrows}
-  {signal_badge}
-
-  <rect x="56" y="374" width="276" height="86" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="78" y="404" font-size="13" fill="#64748b">基线均速</text>
-  <text x="78" y="434" font-size="26" font-weight="700" fill="#0f172a">{_fmt_num(metrics.get("baselineAvgKph"), 0)} km/h</text>
-  <rect x="356" y="374" width="276" height="86" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="378" y="404" font-size="13" fill="#64748b">优化均速</text>
-  <text x="378" y="434" font-size="26" font-weight="700" fill="#166534">{_fmt_num(metrics.get("priorityAvgKph"), 0)} km/h</text>
-  <rect x="656" y="374" width="220" height="86" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="678" y="404" font-size="13" fill="#64748b">提升率</text>
-  <text x="678" y="434" font-size="26" font-weight="700" fill="#166534">{_fmt_num(metrics.get("improvementPct"), 0)}%</text>
-
-  <text x="680" y="238" font-size="14" font-weight="700" fill="#0f172a">最近控制指令</text>
-  <text x="680" y="266" font-size="12" fill="#475569">{command_items}</text>
-</svg>"""
-
-
-def _section_visual_buses(
-    commands: List[Dict[str, Any]],
-    latest_effect: Dict[str, Any],
-    sim_time: float,
-) -> List[Dict[str, Any]]:
-    latest_by_bus: Dict[str, Dict[str, Any]] = {}
-    for row in commands:
-        bus_id = str(row.get("busId") or "")
-        if bus_id:
-            latest_by_bus[bus_id] = row
-    if latest_effect.get("busId"):
-        latest_by_bus[str(latest_effect.get("busId"))] = latest_effect
-    if not latest_by_bus:
-        latest_by_bus["bus_new_0.0"] = {"busId": "bus_new_0.0", "triggerSimTimeS": sim_time, "toLane": 1}
-
-    buses = []
-    for index, row in enumerate(list(latest_by_bus.values())[-5:]):
-        trigger = _to_float(row.get("triggerSimTimeS") or row.get("endSimTimeS"), sim_time)
-        lane = int(_to_float(row.get("toLane"), index % 3)) % 3
-        progress = ((sim_time - trigger) % 80) / 80
-        x = 120 + progress * 440 + index * 16
-        buses.append(
-            {
-                "x": min(598, max(104, x)),
-                "y": [194, 236, 278][lane] - 10,
-                "fill": "#16a34a" if row.get("kind") == "green-extension" else "#2563eb",
-                "label": _short_bus_id(str(row.get("busId") or row.get("vehicle_id") or "bus")),
-            }
-        )
-    return buses
-
-
-def _short_bus_id(value: str) -> str:
-    text = value.replace("v3_target_", "").replace("bus_new_", "bus")
-    return text[:9] or "bus"
 
 
 def _mean_kph(records: List[Dict[str, Any]]) -> float:

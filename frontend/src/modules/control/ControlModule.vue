@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
 import { useMonitorStore } from '../../stores/monitor'
+import { resolvePerceptionAssetUrl } from '../../lib/perceptionApi'
 import ControlSignalPanel from './ControlSignalPanel.vue'
-import ControlSimulationViewer from './ControlSimulationViewer.vue'
 import ControlTaskWorkbench from './ControlTaskWorkbench.vue'
 
 const store = useMonitorStore()
@@ -41,17 +41,22 @@ const priorityControl = computed(() => {
   }
   return null
 })
-const priorityControlKind = computed<'station' | 'section' | 'generic'>(() => {
-  if (stationControl.value && Object.keys(stationControl.value).length > 0) return 'station'
-  if (sectionControl.value && Object.keys(sectionControl.value).length > 0) return 'section'
-  const typeName = activeControlTask.value?.typeName ?? ''
-  if (typeName.includes('进出站')) return 'station'
-  if (typeName.includes('区段')) return 'section'
-  return 'generic'
-})
+const simulationMedia = computed(() => priorityControl.value?.media ?? null)
 const controlPlaybackRunning = computed(
   () => activeControlTask.value?.status === 'running' && activeControlTaskView.value?.runtime.status === 'running',
 )
+const simulationUrl = computed(() => {
+  const url = resolvePerceptionAssetUrl(simulationMedia.value?.cameraUrl || simulationMedia.value?.bevUrl || '')
+  return controlPlaybackRunning.value ? url : freezeSvgAnimation(url)
+})
+const simulationTitle = computed(() => {
+  return '结果查看'
+})
+const simulationSubtitle = computed(() => {
+  const source = priorityControl.value?.sourceLabel || priorityControl.value?.source || controlPageView.value.stage.syncLabel
+  const simTime = typeof priorityControl.value?.simTimeS === 'number' ? `仿真 ${priorityControl.value.simTimeS.toFixed(1)}s` : '等待回放'
+  return `${source} · ${simTime}`
+})
 const resultSummary = computed(() => {
   if (priorityControl.value) {
     const currentCommands = priorityControl.value.currentCommandCount ?? activeControlCommandRows.value.length
@@ -66,6 +71,22 @@ const resultSummary = computed(() => {
   return activeControlTask.value ? '启动控制任务后显示指令与效果' : '选择控制任务后查看结果'
 })
 const stageFooterStats = computed(() => controlPageView.value.stage.footerStats)
+
+function freezeSvgAnimation(url: string) {
+  if (!url.startsWith('data:image/svg+xml')) return url
+  const commaIndex = url.indexOf(',')
+  if (commaIndex < 0) return url
+  const prefix = url.slice(0, commaIndex + 1)
+  const payload = url.slice(commaIndex + 1)
+  try {
+    const svg = decodeURIComponent(payload)
+      .replace(/<animate\b[^>]*\/>/g, '')
+      .replace(/<animate\b[\s\S]*?<\/animate>/g, '')
+    return `${prefix}${encodeURIComponent(svg)}`
+  } catch {
+    return url
+  }
+}
 
 function deleteTask(taskId: number, name: string) {
   if (!window.confirm(`删除控制任务「${name}」？`)) return
@@ -100,12 +121,19 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="sense-result-grid control-result-grid">
-              <ControlSimulationViewer
-                :control="priorityControl"
-                :control-kind="priorityControlKind"
-                :fallback-source="controlPageView.stage.syncLabel"
-                :running="controlPlaybackRunning"
-              />
+              <article class="sense-visual-card camera control-simulation-card">
+                <div class="sense-visual-card-head">
+                  <strong>{{ simulationTitle }}</strong>
+                  <span>{{ simulationSubtitle }}</span>
+                </div>
+                <div class="sense-visual-media control-simulation-media">
+                  <img v-if="simulationUrl" :src="simulationUrl" :alt="simulationTitle" />
+                  <div v-else class="sense-result-empty">
+                    <strong>暂无仿真帧</strong>
+                    <span>启动保障控制任务后，左侧显示 SUMO output 回放地图与车辆。</span>
+                  </div>
+                </div>
+              </article>
 
               <div class="control-result-panel">
                 <ControlSignalPanel

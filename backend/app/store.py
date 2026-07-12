@@ -20,6 +20,9 @@ from .perception_engine import PerceptionEngine
 from .roadnet_asset import build_uploaded_roadnet_asset
 from .section_priority import (
     SECTION_PRIORITY_CONTROL_ALGO_KEY,
+    SECTION_PRIORITY_PLAYBACK_SPEED,
+    SECTION_PRIORITY_PLAYBACK_STEP_S,
+    SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
     build_section_priority_runtime,
     is_section_priority_control_task,
     refresh_section_priority_runtime,
@@ -2122,7 +2125,10 @@ class PlatformStore:
         if not scene:
             raise ValueError("区段保障控制任务未绑定场景。")
         try:
-            runtime = build_section_priority_runtime(task, scene, binding)
+            now = now_ms()
+            playback_context = self._section_priority_playback_context({"startedAt": now})
+            simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
+            runtime = build_section_priority_runtime(task, scene, binding, playback_context, simulation_frame)
         except Exception as exc:
             self.update_control_task(int(task.get("id") or 0), {"status": "ready"})
             self._save_control_task_start_error(int(task.get("id") or 0), str(exc))
@@ -2140,7 +2146,10 @@ class PlatformStore:
         result = rerun_section_priority_assets()
         runtime = self.get_runtime(task_id)
         if str(task.get("status") or "") == "running":
-            runtime = refresh_section_priority_runtime(task, scene or {}, runtime)
+            binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
+            playback_context = self._section_priority_playback_context(runtime)
+            simulation_frame = self._station_priority_simulation_frame(task, scene or {}, binding, playback_context)
+            runtime = refresh_section_priority_runtime(task, scene or {}, runtime, simulation_frame)
             self._save_runtime(runtime)
         return {"rerun": result, "runtime": runtime}
 
@@ -2226,7 +2235,10 @@ class PlatformStore:
             and str(task.get("status") or "") == "running"
             and str(runtime.get("status") or "") == "running"
         ):
-            refreshed = refresh_section_priority_runtime(task, scene, runtime)
+            binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
+            playback_context = self._section_priority_playback_context(runtime)
+            simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
+            refreshed = refresh_section_priority_runtime(task, scene, runtime, simulation_frame)
             self._save_runtime(refreshed)
             return refreshed
         return runtime
@@ -2285,6 +2297,16 @@ class PlatformStore:
             "playbackTimeCompensationS": STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
             "playbackStepS": STATION_PRIORITY_PLAYBACK_STEP_S,
             "playbackSpeed": STATION_PRIORITY_PLAYBACK_SPEED,
+        }
+
+    def _section_priority_playback_context(self, runtime: Dict[str, Any]) -> Dict[str, Any]:
+        started_at = int(runtime.get("startedAt") or runtime.get("playbackStartedAt") or now_ms())
+        return {
+            "playbackStartedAt": started_at,
+            "startedAt": started_at,
+            "playbackTimeCompensationS": SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
+            "playbackStepS": SECTION_PRIORITY_PLAYBACK_STEP_S,
+            "playbackSpeed": SECTION_PRIORITY_PLAYBACK_SPEED,
         }
 
     def _station_priority_simulation_frame(
