@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sumoConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/sumoConfiguration.xsd">
+    <input>
+        <net-file value="vissim1.net.xml"/>
+        <route-files value="v3_base_8_5_to_12.rou.xml,enterflow.rou.xml,busline.rou.xml"/>
+        <additional-files value="vissim_busstop.add.xml,morning_hour_flow.add.xml,v3_base_8_5_to_12.add.xml"/>
+    </input>
+    <time>
+        <begin value="0"/>
+        <end value="14400"/>
+    </time>
+    <processing>
+        <ignore-route-errors value="false"/>
+        <time-to-teleport value="600"/>
+    </processing>
+    <routing>
+        <routing-algorithm value="astar"/>
+    </routing>
+    <random_number>
+        <random value="false"/>
+        <seed value="69756"/>
+    </random_number>
+    <report>
+        <no-step-log value="true"/>
+        <duration-log.statistics value="true"/>
+    </report>
+</sumoConfiguration>

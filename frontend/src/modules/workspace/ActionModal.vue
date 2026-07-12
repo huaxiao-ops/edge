@@ -62,6 +62,7 @@ const taskPopups = ref({
 })
 
 const STATION_PRIORITY_CONTROL_ALGO_KEY = 'station-priority-control'
+const SECTION_PRIORITY_CONTROL_ALGO_KEY = 'section-priority-control'
 const controlParameterFields = [
   { key: 'onTimeMinS', label: '准点时距下限', unit: 's', min: 0, max: 600, step: 1, defaultValue: 150 },
   { key: 'onTimeMaxS', label: '准点时距上限', unit: 's', min: 0, max: 600, step: 1, defaultValue: 210 },
@@ -77,6 +78,16 @@ const controlParameterFields = [
   { key: 'requestLeadMinS', label: '最小请求提前量', unit: 's', min: 0, max: 120, step: 1, defaultValue: 8 },
   { key: 'requestLeadMaxS', label: '最大请求提前量', unit: 's', min: 0, max: 180, step: 1, defaultValue: 45 },
   { key: 'ackTimeoutSeconds', label: '回执等待窗口', unit: 's', min: 0, max: 180, step: 1, defaultValue: 30 },
+] as const
+const sectionControlParameterFields = [
+  { key: 'fixedExtensionS', label: '固定绿延', unit: 's', min: 0, max: 60, step: 1, defaultValue: 15 },
+  { key: 'distanceTriggerM', label: '触发距离', unit: 'm', min: 0, max: 500, step: 1, defaultValue: 180 },
+  { key: 'laneChangeDurationS', label: '换道持续', unit: 's', min: 0, max: 60, step: 1, defaultValue: 12 },
+  { key: 'laneChangeCooldownS', label: '换道冷却', unit: 's', min: 0, max: 60, step: 1, defaultValue: 7 },
+  { key: 'queueWeight', label: '排队权重', unit: '', min: 0, max: 50, step: 0.1, defaultValue: 14 },
+  { key: 'speedWeight', label: '速度权重', unit: '', min: 0, max: 20, step: 0.1, defaultValue: 1.5 },
+  { key: 'occupancyWeight', label: '占有率权重', unit: '', min: 0, max: 5, step: 0.01, defaultValue: 0.2 },
+  { key: 'minScoreGain', label: '最小收益', unit: '', min: 0, max: 50, step: 0.1, defaultValue: 4 },
 ] as const
 const controlParameterPresetFallbacks = [
   {
@@ -121,7 +132,12 @@ const controlAlgoOptions = computed<AlgoEntry[]>(() =>
       : controlDraftAlgorithmOptions.value.length
         ? controlDraftAlgorithmOptions.value
         : store.algoEntries
-  ).filter((entry) => entry.domain === 'control' && entry.key === STATION_PRIORITY_CONTROL_ALGO_KEY),
+  ).filter((entry) => {
+    if (entry.domain !== 'control') return false
+    if (controlDraft.value.typeName.includes('区段')) return entry.key === SECTION_PRIORITY_CONTROL_ALGO_KEY
+    if (controlDraft.value.typeName.includes('进出站')) return entry.key === STATION_PRIORITY_CONTROL_ALGO_KEY
+    return [STATION_PRIORITY_CONTROL_ALGO_KEY, SECTION_PRIORITY_CONTROL_ALGO_KEY].includes(entry.key)
+  }),
 )
 
 const selectedSenseAlgo = computed(
@@ -254,8 +270,17 @@ const controlParameterPresets = computed(() =>
 const selectedControlParameterPreset = computed(
   () => controlParameterPresets.value.find((item) => item.label === controlDraft.value.paramPreset) ?? null,
 )
+const activeControlParameterFields = computed(() =>
+  controlDraft.value.algoKey === SECTION_PRIORITY_CONTROL_ALGO_KEY ? sectionControlParameterFields : controlParameterFields,
+)
 const controlParameterSummary = computed(() => {
   const values = controlDraft.value.parameterValues
+  if (controlDraft.value.algoKey === SECTION_PRIORITY_CONTROL_ALGO_KEY) {
+    const extension = values.fixedExtensionS ?? selectedControlParameterPreset.value?.defaults.fixedExtensionS ?? 15
+    const trigger = values.distanceTriggerM ?? selectedControlParameterPreset.value?.defaults.distanceTriggerM ?? 180
+    const laneDuration = values.laneChangeDurationS ?? selectedControlParameterPreset.value?.defaults.laneChangeDurationS ?? 12
+    return `${controlDraft.value.paramPreset || '区段保障默认'} · 绿延 ${extension}s · 触发 ${trigger}m · 换道 ${laneDuration}s`
+  }
   const green = values.greenExtensionSeconds ?? selectedControlParameterPreset.value?.defaults.greenExtensionSeconds ?? 8
   const minHeadway = values.onTimeMinS ?? selectedControlParameterPreset.value?.defaults.onTimeMinS ?? 150
   const maxHeadway = values.onTimeMaxS ?? selectedControlParameterPreset.value?.defaults.onTimeMaxS ?? 210
@@ -1529,7 +1554,7 @@ async function save() {
           </option>
         </select>
       </label>
-      <label v-for="field in controlParameterFields" :key="field.key" class="scene-pop-row">
+        <label v-for="field in activeControlParameterFields" :key="field.key" class="scene-pop-row">
         <span>{{ field.label }}</span>
         <input
           class="scene-form-control"

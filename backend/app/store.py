@@ -18,6 +18,14 @@ from .control import LIVE_SIGNAL_REPLAY, STATION_PRIORITY_CONTROL_ALGO_KEY, reso
 from .devices import get_signal_controller
 from .perception_engine import PerceptionEngine
 from .roadnet_asset import build_uploaded_roadnet_asset
+from .section_priority import (
+    SECTION_PRIORITY_CONTROL_ALGO_KEY,
+    build_section_priority_runtime,
+    is_section_priority_control_task,
+    refresh_section_priority_runtime,
+    rerun_section_priority_assets,
+    section_priority_algorithm_entry,
+)
 from .sensor import (
     build_sensor_result_view,
     infer_device_capabilities,
@@ -314,6 +322,7 @@ class PlatformStore:
             station_control = getattr(seed, "STATION_PRIORITY_CONTROL_ALGORITHM", None)
             if isinstance(station_control, dict):
                 self._insert_algorithm(conn, station_control)
+            self._insert_algorithm(conn, section_priority_algorithm_entry())
 
     def workspace(self) -> Dict[str, Any]:
         self.ensure_sumo_scene_roadnets()
@@ -1985,6 +1994,8 @@ class PlatformStore:
         task = self.update_control_task(task_id, {"status": "running"})
         if self._is_station_priority_control_task(task, scene):
             return self._start_station_priority_control_task(task, scene, binding)
+        if self._is_section_priority_control_task(task, scene):
+            return self._start_section_priority_control_task(task, scene, binding)
         computer_job = self._run_computer_job_for_control_task(task, binding)
         control_command = self._create_control_command_for_control_task(task, binding, computer_job)
         signal_frame = self._attach_computer_job_to_frame(binding.get("signal"), computer_job)
@@ -2012,7 +2023,7 @@ class PlatformStore:
         binding = resolve_control_task_runtime(task, scene)
         if not binding["runnable"]:
             return str(binding.get("issue") or "控制任务无法运行。")
-        if not self._is_station_priority_control_task(task, scene):
+        if not (self._is_station_priority_control_task(task, scene) or self._is_section_priority_control_task(task, scene)):
             return ""
         try:
             self._ensure_control_perception_prerequisites(task, scene)
@@ -2051,7 +2062,7 @@ class PlatformStore:
                 )
 
     def _ensure_control_perception_prerequisites(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> None:
-        if not self._is_station_priority_control_task(task, scene):
+        if not (self._is_station_priority_control_task(task, scene) or self._is_section_priority_control_task(task, scene)):
             return
         if not scene or not task.get("sceneId"):
             raise ValueError("控制任务启动前需要先选择对应场景。")
@@ -2098,6 +2109,40 @@ class PlatformStore:
             ]
         )
         return task.get("algoKey") == STATION_PRIORITY_CONTROL_ALGO_KEY or "进出站保障" in text
+
+    def _is_section_priority_control_task(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> bool:
+        return is_section_priority_control_task(task, scene)
+
+    def _start_section_priority_control_task(
+        self,
+        task: Dict[str, Any],
+        scene: Optional[Dict[str, Any]],
+        binding: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        if not scene:
+            raise ValueError("区段保障控制任务未绑定场景。")
+        try:
+            runtime = build_section_priority_runtime(task, scene, binding)
+        except Exception as exc:
+            self.update_control_task(int(task.get("id") or 0), {"status": "ready"})
+            self._save_control_task_start_error(int(task.get("id") or 0), str(exc))
+            raise ValueError(str(exc))
+        self._save_runtime(runtime)
+        return runtime
+
+    def rerun_section_priority_control_task(self, task_id: int) -> Dict[str, Any]:
+        task = self.get_control_task(task_id)
+        if not task:
+            raise ValueError("控制任务不存在。")
+        scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
+        if not self._is_section_priority_control_task(task, scene):
+            raise ValueError("仅区段保障控制任务支持重跑。")
+        result = rerun_section_priority_assets()
+        runtime = self.get_runtime(task_id)
+        if str(task.get("status") or "") == "running":
+            runtime = refresh_section_priority_runtime(task, scene or {}, runtime)
+            self._save_runtime(runtime)
+        return {"rerun": result, "runtime": runtime}
 
     def _start_station_priority_control_task(
         self,
@@ -2175,6 +2220,15 @@ class PlatformStore:
             and str(runtime.get("status") or "") == "running"
         ):
             return self._refresh_station_priority_control_runtime(task, scene, runtime)
+        if (
+            scene
+            and self._is_section_priority_control_task(task, scene)
+            and str(task.get("status") or "") == "running"
+            and str(runtime.get("status") or "") == "running"
+        ):
+            refreshed = refresh_section_priority_runtime(task, scene, runtime)
+            self._save_runtime(refreshed)
+            return refreshed
         return runtime
 
     def _refresh_station_priority_control_runtime(

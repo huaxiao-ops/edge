@@ -5,6 +5,7 @@ import type {
   ControlTaskFeature,
   LiveSignalEvent,
   LiveSignalFrame,
+  SectionControlSummary,
   StationControlCommandRow,
   StationControlEffectRow,
   StationControlSummary,
@@ -24,6 +25,7 @@ const props = defineProps<{
   commandRows: StationControlCommandRow[]
   effectRows: StationControlEffectRow[]
   stationControl?: StationControlSummary | null
+  sectionControl?: SectionControlSummary | null
 }>()
 
 defineEmits<{
@@ -105,6 +107,28 @@ const stationFlowChart = computed(() => {
   })
 })
 const hasStationFlowChart = computed(() => stationFlowChart.value.length > 0)
+const sectionResultScope = ref<'current' | 'all'>('current')
+const sectionCommandRows = computed(() => {
+  if (sectionResultScope.value === 'all' && props.sectionControl?.allCommands?.length) return props.sectionControl.allCommands
+  return props.commandRows
+})
+const sectionEffectRows = computed(() => {
+  if (sectionResultScope.value === 'all' && props.sectionControl?.allEffects?.length) return props.sectionControl.allEffects
+  return props.effectRows
+})
+const sectionMetrics = computed(() => props.sectionControl?.metrics ?? null)
+const sectionStats = computed(() => [
+  { key: 'baseline', label: '基线均速', value: sectionMetrics.value ? `${sectionMetrics.value.baselineAvgKph.toFixed(2)} km/h` : '-' },
+  { key: 'priority', label: '优化均速', value: sectionMetrics.value ? `${sectionMetrics.value.priorityAvgKph.toFixed(2)} km/h` : '-' },
+  { key: 'improvement', label: '提升率', value: sectionMetrics.value ? `${sectionMetrics.value.improvementPct.toFixed(2)}%` : '-' },
+  {
+    key: 'completed',
+    label: '完成车辆',
+    value: sectionMetrics.value ? `${sectionMetrics.value.priorityCompleted}/${sectionMetrics.value.baselineCompleted}` : '-',
+  },
+])
+const sectionTotalCommandCount = computed(() => props.sectionControl?.totalCommandCount ?? sectionCommandRows.value.length)
+const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffectCount ?? sectionEffectRows.value.length)
 
 </script>
 
@@ -364,6 +388,131 @@ const hasStationFlowChart = computed(() => stationFlowChart.value.length > 0)
           </table>
         </div>
         <div v-else class="empty-panel compact">当前仿真时刻暂无已完成效果评估。</div>
+      </section>
+    </div>
+  </div>
+
+  <div v-if="feature.resultPanel === 'section-command-table'" class="section-card station-control-combined-card">
+    <div class="section-title">
+      <span>区段保障控制结果</span>
+      <div class="control-result-tabs" aria-label="区段保障结果范围">
+        <button
+          type="button"
+          :class="{ active: sectionResultScope === 'current' }"
+          @click="sectionResultScope = 'current'"
+        >
+          当前
+        </button>
+        <button
+          type="button"
+          :class="{ active: sectionResultScope === 'all' }"
+          @click="sectionResultScope = 'all'"
+        >
+          全部
+        </button>
+      </div>
+    </div>
+    <div class="station-control-stack">
+      <section class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>J9-J12 区段优化效果</strong>
+          <span>{{ sectionControl?.strategy || sectionMetrics?.selectedStrategy || '区段保障策略' }}</span>
+        </div>
+        <div class="bus-priority-kpis flow">
+          <article v-for="stat in sectionStats" :key="stat.key" :class="{ good: stat.key === 'improvement' }">
+            <span>{{ stat.label }}</span>
+            <strong>{{ stat.value }}</strong>
+          </article>
+        </div>
+      </section>
+
+      <section class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>控制指令</strong>
+          <span>{{ sectionCommandRows.length }} / {{ sectionTotalCommandCount }} 条</span>
+        </div>
+        <div v-if="sectionCommandRows.length" class="table-wrap station-control-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>车辆ID</th>
+                <th>指令类型</th>
+                <th>触发点</th>
+                <th>控制内容</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in sectionCommandRows" :key="row.commandId">
+                <td><span class="control-candidate-id">{{ row.busId }}</span></td>
+                <td>
+                  <span class="control-candidate-tone" :class="row.kind === 'green-extension' ? 'good' : 'normal'">
+                    {{ row.kindLabel || row.actionLabel || '控制指令' }}
+                  </span>
+                  <small>{{ row.routeId || row.phase || '-' }}</small>
+                </td>
+                <td>
+                  {{ row.triggerTime }}
+                  <small>{{ row.target }}</small>
+                </td>
+                <td>
+                  {{ row.command }}
+                  <div v-if="row.commandItems?.length" class="station-command-chips">
+                    <span
+                      v-for="item in row.commandItems"
+                      :key="`${row.commandId}-${item.label}`"
+                      class="control-candidate-tone"
+                      :class="item.tone || 'normal'"
+                    >
+                      {{ item.label }} {{ item.value }}
+                    </span>
+                  </div>
+                  <small>{{ row.instruction }}</small>
+                  <small>{{ row.reason }}</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty-panel compact">当前仿真时刻暂无区段保障控制指令。</div>
+      </section>
+
+      <section class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>优化后效果</strong>
+          <span>{{ sectionEffectRows.length }} / {{ sectionTotalEffectCount }} 条</span>
+        </div>
+        <div v-if="sectionEffectRows.length" class="table-wrap station-control-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>车辆ID</th>
+                <th>通行时间</th>
+                <th>平均速度</th>
+                <th>优化效果</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in sectionEffectRows" :key="`${row.commandId}-${row.busId}`">
+                <td><span class="control-candidate-id">{{ row.busId }}</span></td>
+                <td>
+                  {{ row.travelTime || row.delayAfter }}
+                  <small>{{ row.enterTime }} - {{ row.leaveTime }}</small>
+                </td>
+                <td>
+                  {{ row.speedAfter }}
+                  <small>基线 {{ row.speedBefore }}</small>
+                </td>
+                <td>
+                  <span class="control-candidate-tone" :class="row.effective ? 'good' : 'warn'">
+                    {{ row.result || (row.effective ? '有效' : '待复核') }}
+                  </span>
+                  <small>红灯等待 {{ row.redWait || '-' }} · {{ row.evidence }}</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty-panel compact">当前仿真时刻暂无已完成区段效果评估。</div>
       </section>
     </div>
   </div>

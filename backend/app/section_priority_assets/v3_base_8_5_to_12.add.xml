@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<additional xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/additional_file.xsd">
+    <busStop id="v3_bs_8_5_j9_upstream_virtual" lane="41_0" startPos="514.16" endPos="544.16" lines="v3_8_5_to_12_base" name="v3_bs_8_5_j9_upstream_virtual" />
+    <busStop id="v3_bs_j9_downstream_virtual" lane="110_0" startPos="60.00" endPos="90.00" lines="v3_8_5_to_12_base" name="v3_bs_j9_downstream_virtual" />
+    <busStop id="v3_eval_j12_downstream_virtual" lane="117_0" startPos="6.00" endPos="20.00" lines="v3_8_5_to_12_base" name="v3_eval_j12_downstream_virtual" />
+    <inductionLoop id="v3_det_8_5_depart_41_0" lane="41_0" pos="5.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_upstream_stop_in_41_0" lane="41_0" pos="514.16" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j9_approach_102_0" lane="102_0" pos="20.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j9_downstream_110_0" lane="110_0" pos="60.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j9_downstream_110_1" lane="110_1" pos="60.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j10_approach_241_0" lane="241_0" pos="10.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j11_approach_258_0" lane="258_0" pos="260.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j12_approach_201_0" lane="201_0" pos="12.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j12_downstream_117_0" lane="117_0" pos="8.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j12_downstream_117_1" lane="117_1" pos="8.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+    <inductionLoop id="v3_det_j12_downstream_117_2" lane="117_2" pos="8.00" freq="60" file="analysis_outputs/v3_base_detector_output.xml" />
+</additional>

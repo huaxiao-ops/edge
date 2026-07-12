@@ -95,6 +95,7 @@ export interface ControlTaskView {
   commandRows: StationControlCommandRow[]
   effectRows: StationControlEffectRow[]
   stationControl?: StationControlSummary
+  sectionControl?: SectionControlSummary
 }
 
 export interface ControlPageFooterStat {
@@ -239,7 +240,7 @@ export interface LiveSignalView extends LiveSignalReplay {
 
 export type ControlFeatureKey = 'chain' | 'phase' | 'verify' | 'candidate' | 'event' | 'commands' | 'effects'
 export type ControlStageMode = 'chain' | 'phase' | 'verify' | 'table' | 'timeline'
-export type ControlResultPanel = 'phase' | 'verify' | 'candidate' | 'event' | 'command-table' | 'effect-table'
+export type ControlResultPanel = 'phase' | 'verify' | 'candidate' | 'event' | 'command-table' | 'effect-table' | 'section-command-table'
 
 export interface ControlEffectMetric {
   label: string
@@ -283,8 +284,18 @@ export interface StationControlCommandRow {
   triggerSimTimeS?: number
   triggerTime: string
   target: string
-  targetPhase: number
-  phase: string
+  kind?: string
+  kindLabel?: string
+  routeId?: string
+  edgeId?: string
+  fromLane?: string
+  toLane?: string
+  scoreGain?: number
+  distanceM?: number
+  remainingBeforeS?: number
+  etaS?: number
+  targetPhase?: number
+  phase?: string
   classification?: 'on_time' | 'early' | 'late'
   classificationLabel?: string
   tone?: 'good' | 'warn' | 'normal'
@@ -308,6 +319,7 @@ export interface StationControlEffectRow {
   caseId?: string
   busId: string
   stationName: string
+  routeId?: string
   downstreamStationName?: string
   classification?: 'on_time' | 'early' | 'late'
   classificationLabel?: string
@@ -322,6 +334,14 @@ export interface StationControlEffectRow {
   leaveSimTimeS?: number
   enterTime: string
   leaveTime: string
+  baselineTravelTimeS?: number
+  priorityTravelTimeS?: number
+  travelTime?: string
+  baselineSpeedKph?: number
+  prioritySpeedKph?: number
+  redWaitS?: number
+  redWait?: string
+  endSimTimeS?: number
   queueBefore: string
   queueAfter: string
   speedBefore: string
@@ -417,6 +437,42 @@ export interface StationControlSummary {
   currentEffectCount?: number
   totalCommandCount?: number
   totalEffectCount?: number
+}
+
+export interface SectionControlMetricSummary {
+  segment: string
+  approach: string
+  selectedStrategy: string
+  fixedExtensionS: number
+  baselineAvgKph: number
+  priorityAvgKph: number
+  improvementPct: number
+  baselineCompleted: number
+  priorityCompleted: number
+}
+
+export interface SectionControlSummary {
+  taskId?: number
+  sceneId?: number
+  simTimeS?: number
+  playbackStepS?: number
+  playbackSpeed?: number
+  source?: string
+  sourceLabel?: string
+  scope?: string
+  strategy?: string
+  media?: StationControlSummary['media']
+  metrics?: SectionControlMetricSummary
+  commands?: StationControlCommandRow[]
+  effects?: StationControlEffectRow[]
+  events?: LiveSignalEvent[]
+  allCommands?: StationControlCommandRow[]
+  allEffects?: StationControlEffectRow[]
+  currentCommandCount?: number
+  currentEffectCount?: number
+  totalCommandCount?: number
+  totalEffectCount?: number
+  simulationSummary?: Record<string, unknown>
 }
 
 export interface ControlEffects {

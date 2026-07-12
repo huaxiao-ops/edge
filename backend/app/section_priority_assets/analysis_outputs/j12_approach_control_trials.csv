@@ -1,0 +1,4 @@
+﻿strategy,fixed_extension_s,baseline_avg_kph,priority_avg_kph,improvement_pct,count_ok
+ext8_lane_balance,8.0,18.182,17.637,-3.0,True
+ext12_lane_balance,12.0,18.182,19.363,6.5,True
+ext15_queue_first,15.0,18.182,21.52,18.36,True

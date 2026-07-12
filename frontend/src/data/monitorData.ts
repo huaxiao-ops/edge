@@ -551,6 +551,14 @@ export const algoEntries: AlgoEntry[] = [
     output: '信号优先指令 + 保障效果评估',
     metric: '延误降低 / 指令命中率',
   },
+  {
+    domain: 'control',
+    key: 'section-priority-control',
+    name: '区段保障控制',
+    input: 'SUMO 路网 + 公交轨迹 + 车道状态',
+    output: '车道诱导 + 绿延控制指令 + 区段通行效果',
+    metric: '区段均速提升 / 指令命中率',
+  },
   { domain: 'control', key: 'cmts-gen', name: 'CMTS 方案生成', input: '相位配置 JSON', output: '.cmts 文件', metric: '方案合规率' },
 ]
 

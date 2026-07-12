@@ -31,7 +31,17 @@ let liveTimer: number | null = null
 const CONTROL_REPLAY_REFRESH_MS = 2000
 
 const stationControl = computed(() => activeControlTaskView.value?.stationControl ?? null)
-const simulationMedia = computed(() => stationControl.value?.media ?? null)
+const sectionControl = computed(() => activeControlTaskView.value?.sectionControl ?? null)
+const priorityControl = computed(() => {
+  if (stationControl.value && Object.keys(stationControl.value).length > 0) {
+    return stationControl.value
+  }
+  if (sectionControl.value && Object.keys(sectionControl.value).length > 0) {
+    return sectionControl.value
+  }
+  return null
+})
+const simulationMedia = computed(() => priorityControl.value?.media ?? null)
 const controlPlaybackRunning = computed(
   () => activeControlTask.value?.status === 'running' && activeControlTaskView.value?.runtime.status === 'running',
 )
@@ -43,16 +53,16 @@ const simulationTitle = computed(() => {
   return '结果查看'
 })
 const simulationSubtitle = computed(() => {
-  const source = stationControl.value?.sourceLabel || stationControl.value?.source || controlPageView.value.stage.syncLabel
-  const simTime = typeof stationControl.value?.simTimeS === 'number' ? `仿真 ${stationControl.value.simTimeS.toFixed(1)}s` : '等待回放'
+  const source = priorityControl.value?.sourceLabel || priorityControl.value?.source || controlPageView.value.stage.syncLabel
+  const simTime = typeof priorityControl.value?.simTimeS === 'number' ? `仿真 ${priorityControl.value.simTimeS.toFixed(1)}s` : '等待回放'
   return `${source} · ${simTime}`
 })
 const resultSummary = computed(() => {
-  if (stationControl.value) {
-    const currentCommands = stationControl.value.currentCommandCount ?? activeControlCommandRows.value.length
-    const totalCommands = stationControl.value.totalCommandCount ?? currentCommands
-    const currentEffects = stationControl.value.currentEffectCount ?? activeControlEffectRows.value.length
-    const totalEffects = stationControl.value.totalEffectCount ?? currentEffects
+  if (priorityControl.value) {
+    const currentCommands = priorityControl.value.currentCommandCount ?? activeControlCommandRows.value.length
+    const totalCommands = priorityControl.value.totalCommandCount ?? currentCommands
+    const currentEffects = priorityControl.value.currentEffectCount ?? activeControlEffectRows.value.length
+    const totalEffects = priorityControl.value.totalEffectCount ?? currentEffects
     return `控制指令 ${currentCommands}/${totalCommands} 条 · 控制效果 ${currentEffects}/${totalEffects} 条`
   }
   if (activeControlCommandRows.value.length || activeControlEffectRows.value.length) {
@@ -140,6 +150,7 @@ onBeforeUnmount(() => {
                   :command-rows="activeControlCommandRows"
                   :effect-rows="activeControlEffectRows"
                   :station-control="stationControl"
+                  :section-control="sectionControl"
                   @set-frame="store.setLiveFrameIndex"
                 />
               </div>

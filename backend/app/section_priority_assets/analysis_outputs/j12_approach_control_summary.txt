@@ -1,0 +1,26 @@
+Scenario: vissim_net_with_internal_14400.sumocfg
+Control scope: J12 approach only
+Approach segment: 259 255 201 117
+Lane strategy: choose the lane with the lowest queue / best score on J12 inbound lanes
+Signal strategy: fixed green extension only
+
+Tracked routes:
+- b72_0: distance=351.42 m, segment=259 255 201 117
+- bnew_0: distance=351.42 m, segment=259 255 201 117
+- v3_route_8_5_to_12: distance=351.42 m, segment=259 255 201 117
+
+Baseline avg speed: 18.182 km/h
+Priority avg speed: 21.520 km/h
+Improvement: 18.36%
+Baseline completed buses: 27
+Priority completed buses: 27
+
+Selected strategy: ext15_queue_first
+fixed_extension_s=15.0
+distance_trigger_m=180.0
+lane_change_duration=12.0
+
+Trial ranking:
+- ext15_queue_first: improvement=18.36%, avg_speed=21.52 km/h, count_ok=True
+- ext12_lane_balance: improvement=6.50%, avg_speed=19.36 km/h, count_ok=True
+- ext8_lane_balance: improvement=-3.00%, avg_speed=17.64 km/h, count_ok=True

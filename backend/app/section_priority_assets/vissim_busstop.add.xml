@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2025-12-25 20:05:49 by Eclipse SUMO netedit Version 1.21.0
+-->
+
+<additional xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/additional_file.xsd">
+    <!-- StoppingPlaces -->
+    <busStop id="bs_0" name="PanAn0" lane="202_0" startPos="4.97" endPos="34.97" lines="new_0 12_0"/>
+    <busStop id="bs_1" name="PanAn1" lane="312_0" startPos="23.49" endPos="53.49" lines="new_1 12_1"/>
+    <busStop id="bs_10" name="HenFei1" lane="E14_0" startPos="21.57" endPos="51.57" lines="new_1"/>
+    <busStop id="bs_11" name="HuiWang1" lane="E8_0" startPos="15.86" endPos="45.86" lines="new_1"/>
+    <busStop id="bs_12" name="HeChen0" lane="308_0" startPos="4.85" endPos="34.85" lines="new_0"/>
+    <busStop id="bs_13" name="HeChen1" lane="305_0" startPos="7.51" endPos="37.51" lines="new_1"/>
+    <busStop id="bs_14" name="HuiXian0" lane="304_0" startPos="5.90" endPos="35.90" lines="new_1"/>
+    <busStop id="bs_15" name="HuiXian1" lane="E10_0" startPos="15.57" endPos="45.57" lines="new_1"/>
+    <busStop id="bs_16" name="HuYi0" lane="301_0" startPos="20.50" endPos="40.50" lines="new_0"/>
+    <busStop id="bs_17" name="HuYi1" lane="302_0" startPos="8.63" endPos="38.63" lines="new_1"/>
+    <busStop id="bs_18" name="BaiAn0" lane="E11_0" startPos="2.17" endPos="32.17" lines="new_0"/>
+    <busStop id="bs_19" name="BaiAn1" lane="299_0" startPos="14.82" endPos="44.82" lines="new_1"/>
+    <busStop id="bs_2" name="ShengXin0" lane="209_0" startPos="4.35" endPos="34.35" lines="new_0"/>
+    <busStop id="bs_20" name="HenFei0" lane="E13_0" startPos="1.82" endPos="31.82" lines="new_0"/>
+    <busStop id="bs_21" name="HenFei1" lane="E12_0" startPos="2.25" endPos="32.25" lines="new_1"/>
+    <busStop id="bs_3" name="ShengXin1" lane="211_0" startPos="6.35" endPos="36.35" lines="new_1"/>
+    <busStop id="bs_4" name="HuoCheng0" lane="217_0" startPos="4.44" endPos="34.44" friendlyPos="true" lines="new_0"/>
+    <busStop id="bs_5" name="HuoCheng1" lane="216_0" startPos="20.80" endPos="50.80" lines="new_1"/>
+    <busStop id="bs_6" name="ShiSheng0" lane="213_0" startPos="2.28" endPos="32.28" friendlyPos="true" lines="new_1"/>
+    <busStop id="bs_7" name="ShiSheng1" lane="310_0" startPos="6.92" endPos="36.92" lines="new_1"/>
+    <busStop id="bs_8" name="NiJiaZhai0" lane="309_0" startPos="1.28" endPos="31.28" friendlyPos="true" lines="new_0"/>
+    <busStop id="bs_9" name="NiJiaZhai1" lane="311_0" startPos="9.11" endPos="39.11" lines="new_1"/>
+</additional>

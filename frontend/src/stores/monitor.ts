@@ -2272,6 +2272,10 @@ export const useMonitorStore = defineStore('monitor', () => {
         sceneId,
         task: createControlDraftTask(scene),
       })
+      controlDraft.value = {
+        ...controlDraft.value,
+        ...view.draft,
+      }
       controlDraftView.value = view
       controlDraftBinding.value = view.binding
       controlDraftTaskTypeOptions.value = view.options.taskTypes
@@ -3004,7 +3008,13 @@ export const useMonitorStore = defineStore('monitor', () => {
   )
 
   watch(
-    () => [controlDraft.value.sceneId, controlDraft.value.controlTargetId, controlDraft.value.controlTargetType],
+    () => [
+      controlDraft.value.sceneId,
+      controlDraft.value.typeName,
+      controlDraft.value.algoKey,
+      controlDraft.value.controlTargetId,
+      controlDraft.value.controlTargetType,
+    ],
     ([sceneId]) => {
       if (typeof sceneId === 'number' && workspaceMode.value === 'remote') {
         void refreshControlDraftView(sceneId)

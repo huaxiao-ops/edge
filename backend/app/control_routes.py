@@ -128,6 +128,16 @@ def register_control_routes(
     def stop_control_task(task_id: int):
         return run(lambda: store.stop_control_task(task_id), "task")
 
+    @bp.post("/api/controller/tasks/<int:task_id>/rerun")
+    def rerun_control_task(task_id: int):
+        try:
+            result = store.rerun_section_priority_control_task(task_id)
+        except RuntimeError as exc:
+            return error(str(exc), 409)
+        except ValueError as exc:
+            return error(str(exc), 400)
+        return ok(**result)
+
     @bp.get("/api/control/tasks/<int:task_id>/view")
     @bp.get("/api/controller/tasks/<int:task_id>/view")
     def control_task_runtime_view(task_id: int):

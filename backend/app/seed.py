@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from .section_priority import section_priority_algorithm_entry
 from .sumo_perception import SUMO_SENSOR_ALGORITHMS
 
 
@@ -15,6 +16,8 @@ STATION_PRIORITY_CONTROL_ALGORITHM: Dict[str, Any] = {
     "status": "registered",
     "implementation": "station_priority_control",
 }
+
+SECTION_PRIORITY_CONTROL_ALGORITHM: Dict[str, Any] = section_priority_algorithm_entry()
 
 
 ALGORITHMS: List[Dict[str, Any]] = [
@@ -80,6 +83,7 @@ ALGORITHMS: List[Dict[str, Any]] = [
         "implementation": "result_provider",
     },
     STATION_PRIORITY_CONTROL_ALGORITHM,
+    SECTION_PRIORITY_CONTROL_ALGORITHM,
 ]
 
 
