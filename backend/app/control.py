@@ -322,6 +322,34 @@ CONTROL_CANDIDATE_TONE_LABELS = {
 
 STATION_PRIORITY_CONTROL_ALGO_KEY = "station-priority-control"
 
+STATION_PRIORITY_PARAMETER_FIELDS: List[Dict[str, Any]] = [
+    {"key": "onTimeMinS", "label": "准点时距下限", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 150},
+    {"key": "onTimeMaxS", "label": "准点时距上限", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 210},
+    {"key": "targetHeadwayS", "label": "目标时距", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 180},
+    {"key": "holdMinExecuteS", "label": "最小驻站等待", "unit": "s", "min": 0, "max": 120, "step": 1, "defaultValue": 5},
+    {"key": "holdMaxExtraTotalS", "label": "最大驻站等待", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 60},
+    {"key": "greenExtensionSeconds", "label": "绿灯延长", "unit": "s", "min": 0, "max": 30, "step": 1, "defaultValue": 8},
+    {"key": "greenCountdownNoRequestS", "label": "绿灯倒计时免请求", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 10},
+    {"key": "earlySpeedMinKph", "label": "早到速度下限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 15},
+    {"key": "earlySpeedMaxKph", "label": "早到速度上限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 25},
+    {"key": "lateSpeedMinKph", "label": "晚到速度下限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 30},
+    {"key": "lateSpeedMaxKph", "label": "晚到速度上限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 40},
+    {"key": "requestLeadMinS", "label": "最小请求提前量", "unit": "s", "min": 0, "max": 120, "step": 1, "defaultValue": 8},
+    {"key": "requestLeadMaxS", "label": "最大请求提前量", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 45},
+    {"key": "ackTimeoutSeconds", "label": "回执等待窗口", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 30},
+]
+
+SECTION_PRIORITY_PARAMETER_FIELDS: List[Dict[str, Any]] = [
+    {"key": "fixedExtensionS", "label": "固定绿延", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 15},
+    {"key": "distanceTriggerM", "label": "触发距离", "unit": "m", "min": 0, "max": 500, "step": 1, "defaultValue": 180},
+    {"key": "laneChangeDurationS", "label": "换道持续", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 12},
+    {"key": "laneChangeCooldownS", "label": "换道冷却", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 7},
+    {"key": "queueWeight", "label": "排队权重", "unit": "", "min": 0, "max": 50, "step": 0.1, "defaultValue": 14},
+    {"key": "speedWeight", "label": "速度权重", "unit": "", "min": 0, "max": 20, "step": 0.1, "defaultValue": 1.5},
+    {"key": "occupancyWeight", "label": "占有率权重", "unit": "", "min": 0, "max": 5, "step": 0.01, "defaultValue": 0.2},
+    {"key": "minScoreGain", "label": "最小收益", "unit": "", "min": 0, "max": 50, "step": 0.1, "defaultValue": 4},
+]
+
 SECTION_PRIORITY_CONTROL_FEATURES: List[Dict[str, Any]] = [
     {
         "key": "commands",
@@ -446,7 +474,6 @@ CONTROL_PARAMETER_PRESETS: List[Dict[str, Any]] = [
     },
 ]
 CONTROL_PARAMETER_PRESETS.extend(section_priority_parameter_presets())
-
 
 def _sumo_virtual_control_device(scene: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     semantic = scene.get("semanticObjects") if isinstance(scene, dict) and isinstance(scene.get("semanticObjects"), dict) else {}
@@ -829,10 +856,6 @@ def _is_station_priority_scene(scene: Optional[Dict[str, Any]]) -> bool:
 
 
 def _default_control_algorithm(algorithms: List[Dict[str, Any]], task_type: str = "") -> Dict[str, Any]:
-    preferred_key = SECTION_PRIORITY_CONTROL_ALGO_KEY if "区段" in task_type or task_type == "section-priority" else STATION_PRIORITY_CONTROL_ALGO_KEY
-    preferred = next((item for item in algorithms if item.get("key") == preferred_key), None)
-    if preferred:
-        return preferred
     return algorithms[0] if algorithms else {}
 
 
@@ -844,19 +867,12 @@ def _default_control_task_type(task_type_options: List[Dict[str, Any]], scene: O
 
 
 def _control_algorithm_options(config: Dict[str, Any], task_type: str = "") -> List[Dict[str, Any]]:
-    keys = {STATION_PRIORITY_CONTROL_ALGO_KEY, SECTION_PRIORITY_CONTROL_ALGO_KEY}
     options = [
-        dict(item)
-        for item in (config.get("algoEntries") or [])
-        if isinstance(item, dict)
-        and item.get("domain") == "control"
-        and item.get("key") in keys
+        _control_algorithm_entry(config, algo_key)
+        for algo_key in CONTROL_ALGORITHM_REGISTRY.keys()
     ]
-    if "区段" in task_type or task_type == "section-priority":
-        return [item for item in options if item.get("key") == SECTION_PRIORITY_CONTROL_ALGO_KEY]
-    if "进出站" in task_type or task_type == "station-priority":
-        return [item for item in options if item.get("key") == STATION_PRIORITY_CONTROL_ALGO_KEY]
-    return options
+    filtered = [item for item in options if _control_algorithm_matches_task_type(str(item.get("key") or ""), task_type)]
+    return filtered or options
 
 
 def build_control_task_draft(config: Dict[str, Any], scene: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -867,7 +883,7 @@ def build_control_task_draft(config: Dict[str, Any], scene: Optional[Dict[str, A
     default_target = target_options[0] if target_options else {}
     default_algorithm = _default_control_algorithm(algorithms, default_task_type)
     preset_options = _control_parameter_presets_for_algorithm(str(default_algorithm.get("key") or ""))
-    default_preset = preset_options[0]
+    default_preset = preset_options[0] if preset_options else {"label": "", "defaults": {}}
     return {
         "typeName": default_task_type,
         "taskTypeOptions": [dict(item) for item in task_type_options if isinstance(item, dict)],
@@ -883,6 +899,7 @@ def build_control_task_draft(config: Dict[str, Any], scene: Optional[Dict[str, A
         "controlTargetType": str(default_target.get("type") or ""),
         "targetOptions": target_options,
         "parameterPresets": [dict(item) for item in preset_options],
+        "parameterFields": _control_parameter_fields_for_algorithm(str(default_algorithm.get("key") or "")),
     }
 
 
@@ -923,15 +940,85 @@ def _control_parameter_summary(preset: str, values: Dict[str, Any]) -> str:
     )
 
 
+CONTROL_ALGORITHM_REGISTRY: Dict[str, Dict[str, Any]] = {
+    STATION_PRIORITY_CONTROL_ALGO_KEY: {
+        "taskTypes": [{"value": "station-priority", "label": "进出站保障"}],
+        "parameterPresets": [dict(item) for item in CONTROL_PARAMETER_PRESETS if str(item.get("key") or "").startswith("station-priority")],
+        "parameterFields": STATION_PRIORITY_PARAMETER_FIELDS,
+        "summary": _control_parameter_summary,
+        "features": STATION_PRIORITY_CONTROL_FEATURES,
+        "stagePoints": STATION_PRIORITY_STAGE_POINTS,
+    },
+    SECTION_PRIORITY_CONTROL_ALGO_KEY: {
+        "taskTypes": [{"value": "section-priority", "label": "区段保障"}],
+        "parameterPresets": section_priority_parameter_presets(),
+        "parameterFields": SECTION_PRIORITY_PARAMETER_FIELDS,
+        "summary": section_priority_parameter_summary,
+        "features": SECTION_PRIORITY_CONTROL_FEATURES,
+        "stagePoints": SECTION_PRIORITY_STAGE_POINTS,
+    },
+}
+
+
+def _control_algorithm_meta(algo_key: str) -> Dict[str, Any]:
+    return CONTROL_ALGORITHM_REGISTRY.get(str(algo_key or ""), {})
+
+
+def _control_algorithm_task_types(algo_key: str) -> List[Dict[str, str]]:
+    return [dict(item) for item in (_control_algorithm_meta(algo_key).get("taskTypes") or []) if isinstance(item, dict)]
+
+
+def _control_algorithm_matches_task_type(algo_key: str, task_type: str = "") -> bool:
+    text = str(task_type or "").strip()
+    if not text:
+        return True
+    for item in _control_algorithm_task_types(algo_key):
+        if text in {str(item.get("value") or ""), str(item.get("label") or "")}:
+            return True
+    return False
+
+
+def _control_algorithm_entry(config: Dict[str, Any], algo_key: str) -> Dict[str, Any]:
+    entry = next(
+        (
+            dict(item)
+            for item in (config.get("algoEntries") or [])
+            if isinstance(item, dict) and item.get("domain") == "control" and item.get("key") == algo_key
+        ),
+        {"key": algo_key, "domain": "control", "name": algo_key, "input": "", "output": "", "metric": ""},
+    )
+    entry["taskTypes"] = _control_algorithm_task_types(algo_key)
+    return entry
+
+
+def _control_parameter_field_fallbacks(presets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    defaults = dict((presets[0] if presets else {}).get("defaults") or {})
+    return [
+        {"key": key, "label": key, "unit": "", "min": 0, "max": 999999, "step": 1, "defaultValue": value}
+        for key, value in defaults.items()
+    ]
+
+
 def _control_parameter_presets_for_algorithm(algo_key: str) -> List[Dict[str, Any]]:
-    if algo_key == SECTION_PRIORITY_CONTROL_ALGO_KEY:
-        return section_priority_parameter_presets()
+    meta = _control_algorithm_meta(algo_key)
+    presets = meta.get("parameterPresets") if isinstance(meta, dict) else None
+    if isinstance(presets, list) and presets:
+        return [dict(item) for item in presets if isinstance(item, dict)]
     return [dict(item) for item in CONTROL_PARAMETER_PRESETS if str(item.get("key") or "").startswith("station-priority")]
 
 
+def _control_parameter_fields_for_algorithm(algo_key: str) -> List[Dict[str, Any]]:
+    meta = _control_algorithm_meta(algo_key)
+    fields = meta.get("parameterFields") if isinstance(meta, dict) else None
+    if isinstance(fields, list) and fields:
+        return [dict(item) for item in fields if isinstance(item, dict)]
+    return _control_parameter_field_fallbacks(_control_parameter_presets_for_algorithm(algo_key))
+
+
 def _control_parameter_summary_for_algorithm(algo_key: str, preset: str, values: Dict[str, Any]) -> str:
-    if algo_key == SECTION_PRIORITY_CONTROL_ALGO_KEY:
-        return section_priority_parameter_summary(preset, values)
+    summary = _control_algorithm_meta(algo_key).get("summary")
+    if callable(summary):
+        return str(summary(preset, values))
     return _control_parameter_summary(preset, values)
 
 
@@ -957,6 +1044,7 @@ def build_control_task_draft_view(
     if algorithms and not any(item.get("key") == draft.get("algoKey") for item in algorithms):
         draft["algoKey"] = str(algorithms[0].get("key") or "")
     presets = _control_parameter_presets_for_algorithm(str(draft.get("algoKey") or ""))
+    parameter_fields = _control_parameter_fields_for_algorithm(str(draft.get("algoKey") or ""))
     if not draft.get("paramPreset"):
         draft["paramPreset"] = presets[0]["label"] if presets else "进出站保障默认"
     selected_preset = next((item for item in presets if item.get("label") == draft.get("paramPreset")), None)
@@ -1010,6 +1098,7 @@ def build_control_task_draft_view(
             "algorithms": algorithms,
             "targets": target_options,
             "parameterPresets": presets,
+            "parameterFields": parameter_fields,
         },
         "canSave": can_save,
     }
@@ -1273,7 +1362,9 @@ def control_task_view(task: Dict[str, Any], runtime: Dict[str, Any], feature_key
     section_control = _section_control_from_runtime(runtime)
     is_station_priority = str(task.get("algoKey") or "") == STATION_PRIORITY_CONTROL_ALGO_KEY
     is_section_priority = str(task.get("algoKey") or "") == SECTION_PRIORITY_CONTROL_ALGO_KEY
-    valid_stage_keys = SECTION_PRIORITY_STAGE_POINTS if is_section_priority else (STATION_PRIORITY_STAGE_POINTS if is_station_priority else CONTROL_STAGE_POINTS)
+    valid_stage_keys = _control_algorithm_meta(str(task.get("algoKey") or "")).get("stagePoints")
+    if not isinstance(valid_stage_keys, dict):
+        valid_stage_keys = CONTROL_STAGE_POINTS
     default_key = "commands" if is_station_priority or is_section_priority else "chain"
     key = feature_key if feature_key in valid_stage_keys else default_key
     active_control = section_control if is_section_priority else station_control
@@ -1368,10 +1459,10 @@ def control_page_view(
 
 
 def control_effects(algo_key: str = "") -> Dict[str, Any]:
-    if algo_key == SECTION_PRIORITY_CONTROL_ALGO_KEY:
-        features = [dict(feature) for feature in SECTION_PRIORITY_CONTROL_FEATURES]
-    elif algo_key == STATION_PRIORITY_CONTROL_ALGO_KEY:
-        features = [dict(feature) for feature in STATION_PRIORITY_CONTROL_FEATURES]
+    meta = _control_algorithm_meta(algo_key)
+    registry_features = meta.get("features") if isinstance(meta, dict) else None
+    if isinstance(registry_features, list) and registry_features:
+        features = [dict(feature) for feature in registry_features if isinstance(feature, dict)]
     else:
         features = [dict(feature) for feature in CONTROL_FEATURES]
     if algo_key == "signal-opt":
@@ -1379,9 +1470,8 @@ def control_effects(algo_key: str = "") -> Dict[str, Any]:
     elif algo_key == "cmts-gen":
         features = [feature for feature in features if feature["key"] != "phase"]
     stage_points = {key: [dict(point) for point in points] for key, points in CONTROL_STAGE_POINTS.items()}
-    for key, points in STATION_PRIORITY_STAGE_POINTS.items():
-        stage_points[key] = [dict(point) for point in points]
-    for key, points in SECTION_PRIORITY_STAGE_POINTS.items():
+    registry_stage_points = meta.get("stagePoints") if isinstance(meta, dict) else None
+    for key, points in (registry_stage_points.items() if isinstance(registry_stage_points, dict) else []):
         stage_points[key] = [dict(point) for point in points]
     return {
         "features": features,

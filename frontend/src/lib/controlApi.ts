@@ -155,6 +155,16 @@ export interface ControlParameterPreset {
   defaults: Record<string, number>
 }
 
+export interface ControlParameterField {
+  key: string
+  label: string
+  unit?: string
+  min?: number
+  max?: number
+  step?: number
+  defaultValue?: number
+}
+
 export interface ControlTaskDraft {
   typeName: string
   taskTypeOptions: OptionItem[]
@@ -170,6 +180,7 @@ export interface ControlTaskDraft {
   controlTargetType: string
   targetOptions: ControlTargetOption[]
   parameterPresets: ControlParameterPreset[]
+  parameterFields: ControlParameterField[]
 }
 
 export interface ControlTaskDraftView {
@@ -186,6 +197,7 @@ export interface ControlTaskDraftView {
     algorithms: AlgoEntry[]
     targets: ControlTargetOption[]
     parameterPresets: ControlParameterPreset[]
+    parameterFields: ControlParameterField[]
   }
   canSave: boolean
 }

@@ -30,6 +30,7 @@ const {
   controlDraftAlgorithmOptions,
   controlDraftTargetOptions,
   controlDraftParameterPresets,
+  controlDraftParameterFields,
   controlDraftBinding,
   controlDraftView,
   controlDraftRuntimeError,
@@ -61,42 +62,17 @@ const taskPopups = ref({
   controlScene: false,
 })
 
-const STATION_PRIORITY_CONTROL_ALGO_KEY = 'station-priority-control'
-const SECTION_PRIORITY_CONTROL_ALGO_KEY = 'section-priority-control'
-const controlParameterFields = [
-  { key: 'onTimeMinS', label: '准点时距下限', unit: 's', min: 0, max: 600, step: 1, defaultValue: 150 },
-  { key: 'onTimeMaxS', label: '准点时距上限', unit: 's', min: 0, max: 600, step: 1, defaultValue: 210 },
-  { key: 'targetHeadwayS', label: '目标时距', unit: 's', min: 0, max: 600, step: 1, defaultValue: 180 },
-  { key: 'holdMinExecuteS', label: '最小驻站等待', unit: 's', min: 0, max: 120, step: 1, defaultValue: 5 },
-  { key: 'holdMaxExtraTotalS', label: '最大驻站等待', unit: 's', min: 0, max: 180, step: 1, defaultValue: 60 },
-  { key: 'greenExtensionSeconds', label: '绿灯延长', unit: 's', min: 0, max: 30, step: 1, defaultValue: 8 },
-  { key: 'greenCountdownNoRequestS', label: '绿灯倒计时免请求', unit: 's', min: 0, max: 60, step: 1, defaultValue: 10 },
-  { key: 'earlySpeedMinKph', label: '早到速度下限', unit: 'km/h', min: 0, max: 80, step: 0.1, defaultValue: 15 },
-  { key: 'earlySpeedMaxKph', label: '早到速度上限', unit: 'km/h', min: 0, max: 80, step: 0.1, defaultValue: 25 },
-  { key: 'lateSpeedMinKph', label: '晚到速度下限', unit: 'km/h', min: 0, max: 80, step: 0.1, defaultValue: 30 },
-  { key: 'lateSpeedMaxKph', label: '晚到速度上限', unit: 'km/h', min: 0, max: 80, step: 0.1, defaultValue: 40 },
-  { key: 'requestLeadMinS', label: '最小请求提前量', unit: 's', min: 0, max: 120, step: 1, defaultValue: 8 },
-  { key: 'requestLeadMaxS', label: '最大请求提前量', unit: 's', min: 0, max: 180, step: 1, defaultValue: 45 },
-  { key: 'ackTimeoutSeconds', label: '回执等待窗口', unit: 's', min: 0, max: 180, step: 1, defaultValue: 30 },
-] as const
-const sectionControlParameterFields = [
-  { key: 'fixedExtensionS', label: '固定绿延', unit: 's', min: 0, max: 60, step: 1, defaultValue: 15 },
-  { key: 'distanceTriggerM', label: '触发距离', unit: 'm', min: 0, max: 500, step: 1, defaultValue: 180 },
-  { key: 'laneChangeDurationS', label: '换道持续', unit: 's', min: 0, max: 60, step: 1, defaultValue: 12 },
-  { key: 'laneChangeCooldownS', label: '换道冷却', unit: 's', min: 0, max: 60, step: 1, defaultValue: 7 },
-  { key: 'queueWeight', label: '排队权重', unit: '', min: 0, max: 50, step: 0.1, defaultValue: 14 },
-  { key: 'speedWeight', label: '速度权重', unit: '', min: 0, max: 20, step: 0.1, defaultValue: 1.5 },
-  { key: 'occupancyWeight', label: '占有率权重', unit: '', min: 0, max: 5, step: 0.01, defaultValue: 0.2 },
-  { key: 'minScoreGain', label: '最小收益', unit: '', min: 0, max: 50, step: 0.1, defaultValue: 4 },
-] as const
-const controlParameterPresetFallbacks = [
-  {
-    key: 'station-priority-standard',
-    label: '进出站保障默认',
-    description: '准点时距 150-210s，早到驻站等待，晚到绿延 8s 与速度引导。',
-    defaults: Object.fromEntries(controlParameterFields.map((field) => [field.key, field.defaultValue])) as Record<string, number>,
-  },
-]
+function buildControlParameterFieldFallbacks(defaults: Record<string, number | string | undefined> = {}) {
+  return Object.entries(defaults).map(([key, value]) => ({
+    key,
+    label: key,
+    unit: '',
+    min: 0,
+    max: 999999,
+    step: 1,
+    defaultValue: Number(value ?? 0),
+  }))
+}
 
 const titleMap = {
   scene: '新增场景',
@@ -126,18 +102,11 @@ const senseAlgoOptions = computed<AlgoEntry[]>(() =>
       : store.algoEntries.filter((entry) => entry.domain === 'sense'),
 )
 const controlAlgoOptions = computed<AlgoEntry[]>(() =>
-  (
-    controlDraftView.value?.options.algorithms.length
-      ? controlDraftView.value.options.algorithms
-      : controlDraftAlgorithmOptions.value.length
-        ? controlDraftAlgorithmOptions.value
-        : store.algoEntries
-  ).filter((entry) => {
-    if (entry.domain !== 'control') return false
-    if (controlDraft.value.typeName.includes('区段')) return entry.key === SECTION_PRIORITY_CONTROL_ALGO_KEY
-    if (controlDraft.value.typeName.includes('进出站')) return entry.key === STATION_PRIORITY_CONTROL_ALGO_KEY
-    return [STATION_PRIORITY_CONTROL_ALGO_KEY, SECTION_PRIORITY_CONTROL_ALGO_KEY].includes(entry.key)
-  }),
+  controlDraftView.value?.options.algorithms.length
+    ? controlDraftView.value.options.algorithms
+    : controlDraftAlgorithmOptions.value.length
+      ? controlDraftAlgorithmOptions.value
+      : store.algoEntries.filter((entry) => entry.domain === 'control'),
 )
 
 const selectedSenseAlgo = computed(
@@ -265,28 +234,27 @@ const controlParameterPresets = computed(() =>
     ? controlDraftView.value.options.parameterPresets
     : controlDraftParameterPresets.value.length
       ? controlDraftParameterPresets.value
-      : controlParameterPresetFallbacks,
+      : [],
 )
 const selectedControlParameterPreset = computed(
   () => controlParameterPresets.value.find((item) => item.label === controlDraft.value.paramPreset) ?? null,
 )
-const activeControlParameterFields = computed(() =>
-  controlDraft.value.algoKey === SECTION_PRIORITY_CONTROL_ALGO_KEY ? sectionControlParameterFields : controlParameterFields,
-)
+const activeControlParameterFields = computed(() => {
+  const fields = controlDraftView.value?.options.parameterFields.length
+    ? controlDraftView.value.options.parameterFields
+    : controlDraftParameterFields.value
+  if (fields.length) return fields
+  return buildControlParameterFieldFallbacks(selectedControlParameterPreset.value?.defaults ?? controlDraft.value.parameterValues)
+})
 const controlParameterSummary = computed(() => {
-  const values = controlDraft.value.parameterValues
-  if (controlDraft.value.algoKey === SECTION_PRIORITY_CONTROL_ALGO_KEY) {
-    const extension = values.fixedExtensionS ?? selectedControlParameterPreset.value?.defaults.fixedExtensionS ?? 15
-    const trigger = values.distanceTriggerM ?? selectedControlParameterPreset.value?.defaults.distanceTriggerM ?? 180
-    const laneDuration = values.laneChangeDurationS ?? selectedControlParameterPreset.value?.defaults.laneChangeDurationS ?? 12
-    return `${controlDraft.value.paramPreset || '区段保障默认'} · 绿延 ${extension}s · 触发 ${trigger}m · 换道 ${laneDuration}s`
-  }
-  const green = values.greenExtensionSeconds ?? selectedControlParameterPreset.value?.defaults.greenExtensionSeconds ?? 8
-  const minHeadway = values.onTimeMinS ?? selectedControlParameterPreset.value?.defaults.onTimeMinS ?? 150
-  const maxHeadway = values.onTimeMaxS ?? selectedControlParameterPreset.value?.defaults.onTimeMaxS ?? 210
-  const lateMin = values.lateSpeedMinKph ?? selectedControlParameterPreset.value?.defaults.lateSpeedMinKph ?? 30
-  const lateMax = values.lateSpeedMaxKph ?? selectedControlParameterPreset.value?.defaults.lateSpeedMaxKph ?? 40
-  return `${controlDraft.value.paramPreset || '进出站保障参数'} · 绿延 ${green}s · 准点 ${minHeadway}-${maxHeadway}s · 晚到速度 ${lateMin}-${lateMax}km/h`
+  if (controlDraftView.value?.summary.parameter) return controlDraftView.value.summary.parameter
+  if (selectedControlParameterPreset.value?.description) return selectedControlParameterPreset.value.description
+  if (selectedControlParameterPreset.value?.label) return selectedControlParameterPreset.value.label
+  const values = Object.entries(controlDraft.value.parameterValues)
+    .slice(0, 3)
+    .map(([key, value]) => `${key} ${value}`)
+    .join(' · ')
+  return values || '未配置控制参数'
 })
 const selectedControlScene = computed(() => {
   if (typeof controlDraft.value.sceneId === 'number') {
@@ -572,8 +540,25 @@ watch(
 watch(
   selectedControlParameterPreset,
   (preset) => {
-    if (!preset || Object.keys(controlDraft.value.parameterValues).length) return
+    if (!preset) return
+    if (controlDraft.value.paramPreset !== preset.label) {
+      controlDraft.value.paramPreset = preset.label
+    }
+    if (Object.keys(controlDraft.value.parameterValues).length) return
     controlDraft.value.parameterValues = { ...preset.defaults }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => [controlDraft.value.algoKey, controlParameterPresets.value.map((item) => item.label).join('|')],
+  () => {
+    if (!controlParameterPresets.value.length) return
+    const selected = controlParameterPresets.value.find((item) => item.label === controlDraft.value.paramPreset)
+    if (selected) return
+    const first = controlParameterPresets.value[0]
+    controlDraft.value.paramPreset = first.label
+    controlDraft.value.parameterValues = { ...first.defaults }
   },
   { immediate: true },
 )
@@ -1569,7 +1554,8 @@ async function save() {
       <div class="task-pop-summary">
         <strong>{{ selectedControlParameterPreset?.label ?? '控制参数' }}</strong>
         <span v-if="selectedControlParameterPreset?.description">{{ selectedControlParameterPreset.description }}</span>
-        <span>执行方式：按公交分类生成控制指令，准点不控制、早到驻站等待、晚到绿延和速度引导。</span>
+        <span v-if="selectedControlAlgo?.output">输出：{{ selectedControlAlgo.output }}</span>
+        <span v-if="selectedControlAlgo?.metric">指标：{{ selectedControlAlgo.metric }}</span>
         <span>参数摘要：{{ controlParameterSummary }}</span>
       </div>
     </section>

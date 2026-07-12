@@ -146,6 +146,88 @@ def run_smoke() -> dict[str, Any]:
     assert_true(control_draft.get("summary", {}).get("check"), "control draft check summary missing")
     assert_true("canSave" in control_draft, "control draft canSave missing")
 
+    station_control_draft = post_json(
+        client,
+        "/api/controller/tasks/draft/view",
+        {
+            "sceneId": scene_id,
+            "task": {
+                "typeName": "进出站保障",
+                "algoKey": "station-priority-control",
+                "sceneId": scene_id,
+                "paramPreset": "进出站保障默认",
+                "parameterValues": {},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            },
+        },
+    )["view"]
+    station_algorithms = station_control_draft.get("options", {}).get("algorithms") or []
+    station_fields = station_control_draft.get("options", {}).get("parameterFields") or []
+    assert_true([item.get("key") for item in station_algorithms] == ["station-priority-control"], "station draft should expose only station algorithm")
+    assert_true(any(item.get("key") == "greenExtensionSeconds" for item in station_fields), "station draft fields should include greenExtensionSeconds")
+    assert_true(not any(item.get("key") == "fixedExtensionS" for item in station_fields), "station draft fields should not include section fields")
+
+    section_control_draft = post_json(
+        client,
+        "/api/controller/tasks/draft/view",
+        {
+            "sceneId": scene_id,
+            "task": {
+                "typeName": "区段保障",
+                "algoKey": "section-priority-control",
+                "sceneId": scene_id,
+                "paramPreset": "区段保障默认",
+                "parameterValues": {},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            },
+        },
+    )["view"]
+    section_algorithms = section_control_draft.get("options", {}).get("algorithms") or []
+    section_fields = section_control_draft.get("options", {}).get("parameterFields") or []
+    assert_true([item.get("key") for item in section_algorithms] == ["section-priority-control"], "section draft should expose only section algorithm")
+    assert_true(any(item.get("key") == "fixedExtensionS" for item in section_fields), "section draft fields should include fixedExtensionS")
+    assert_true(not any(item.get("key") == "greenExtensionSeconds" for item in section_fields), "section draft fields should not include station fields")
+    assert_true("绿延" in section_control_draft.get("summary", {}).get("parameter", ""), "section draft parameter summary missing")
+
+    switched_control_draft = post_json(
+        client,
+        "/api/controller/tasks/draft/view",
+        {
+            "sceneId": scene_id,
+            "task": {
+                "typeName": "区段保障",
+                "algoKey": "station-priority-control",
+                "sceneId": scene_id,
+                "paramPreset": "进出站保障默认",
+                "parameterValues": {"greenExtensionSeconds": 8},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            },
+        },
+    )["view"]
+    assert_true(switched_control_draft.get("draft", {}).get("algoKey") == "section-priority-control", "section type should reset incompatible algorithm")
+    assert_true(any(item.get("key") == "fixedExtensionS" for item in switched_control_draft.get("options", {}).get("parameterFields") or []), "section reset should return section fields")
+
+    unknown_control_draft = post_json(
+        client,
+        "/api/controller/tasks/draft/view",
+        {
+            "sceneId": scene_id,
+            "task": {
+                "typeName": "",
+                "algoKey": "",
+                "sceneId": scene_id,
+                "paramPreset": "",
+                "parameterValues": {},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            },
+        },
+    )["view"]
+    assert_true(len(unknown_control_draft.get("options", {}).get("algorithms") or []) >= 2, "empty control type should expose registered algorithms")
+
     sense_task = next((task for task in workspace.get("senseTasks") or [] if task.get("sceneId") == scene_id), None)
     assert_true(sense_task, "workspace has no sensor task for active scene")
     started = post_json(client, "/api/perception/tasks/%s/start" % sense_task["id"], {})

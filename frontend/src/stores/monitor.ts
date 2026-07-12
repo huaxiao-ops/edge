@@ -75,6 +75,7 @@ import {
   updateControlTask,
   type ControlFeatureKey,
   type ControlPageView,
+  type ControlParameterField,
   type ControlParameterPreset,
   type ControlSceneRuntime,
   type ControlTaskDraftView,
@@ -234,11 +235,13 @@ export const useMonitorStore = defineStore('monitor', () => {
   const senseDraftRuntimeError = ref('')
   const senseParameterSchemaError = ref('')
   let senseDraftViewRequestId = 0
+  let controlDraftViewRequestId = 0
   const controlSceneRuntimes = ref<Record<number, ControlSceneRuntime>>({})
   const controlDraftTaskTypeOptions = ref<OptionItem[]>([])
   const controlDraftAlgorithmOptions = ref<AlgoEntry[]>([])
   const controlDraftTargetOptions = ref<ControlTargetOption[]>([])
   const controlDraftParameterPresets = ref<ControlParameterPreset[]>([])
+  const controlDraftParameterFields = ref<ControlParameterField[]>([])
   const controlDraftBinding = ref<ControlTaskRuntimeBinding | null>(null)
   const controlDraftView = ref<ControlTaskDraftView | null>(null)
   const controlDraftRuntimeError = ref('')
@@ -694,6 +697,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     } else {
       controlDraftBinding.value = null
       controlDraftView.value = null
+      controlDraftParameterFields.value = []
       controlDraftRuntimeError.value = ''
     }
     modalError.value = ''
@@ -745,13 +749,14 @@ export const useMonitorStore = defineStore('monitor', () => {
     if (workspaceMode.value !== 'remote') return
     try {
       const draft = await fetchControlTaskDraft({ sceneId: activeScene.value?.id ?? null })
-      const { taskTypeOptions, algorithmOptions, targetOptions, parameterPresets, ...taskDraft } = draft
+      const { taskTypeOptions, algorithmOptions, targetOptions, parameterPresets, parameterFields, ...taskDraft } = draft
       controlDraft.value = {
         ...controlDraft.value,
         ...taskDraft,
       }
       controlDraftTargetOptions.value = targetOptions
       controlDraftParameterPresets.value = parameterPresets
+      controlDraftParameterFields.value = parameterFields ?? []
       controlDraftAlgorithmOptions.value = algorithmOptions
       controlDraftTaskTypeOptions.value = taskTypeOptions
       modalError.value = ''
@@ -761,6 +766,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     } catch (error) {
       controlDraftTargetOptions.value = []
       controlDraftParameterPresets.value = []
+      controlDraftParameterFields.value = []
       controlDraftAlgorithmOptions.value = []
       controlDraftTaskTypeOptions.value = []
       controlDraftBinding.value = null
@@ -2261,10 +2267,14 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshControlDraftView(sceneId: number) {
+    const requestId = ++controlDraftViewRequestId
     const scene = scenes.value.find((item) => item.id === sceneId) ?? null
     if (!scene) {
       controlDraftView.value = null
       controlDraftBinding.value = null
+      controlDraftTargetOptions.value = []
+      controlDraftParameterPresets.value = []
+      controlDraftParameterFields.value = []
       return null
     }
     try {
@@ -2272,6 +2282,7 @@ export const useMonitorStore = defineStore('monitor', () => {
         sceneId,
         task: createControlDraftTask(scene),
       })
+      if (requestId !== controlDraftViewRequestId) return null
       controlDraft.value = {
         ...controlDraft.value,
         ...view.draft,
@@ -2282,9 +2293,11 @@ export const useMonitorStore = defineStore('monitor', () => {
       controlDraftAlgorithmOptions.value = view.options.algorithms
       controlDraftTargetOptions.value = view.options.targets
       controlDraftParameterPresets.value = view.options.parameterPresets
+      controlDraftParameterFields.value = view.options.parameterFields ?? []
       controlDraftRuntimeError.value = ''
       return view
     } catch (error) {
+      if (requestId !== controlDraftViewRequestId) return null
       controlDraftView.value = null
       controlDraftBinding.value = null
       controlDraftRuntimeError.value = error instanceof Error ? error.message : '控制草稿视图读取失败。'
@@ -2315,7 +2328,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function applyControlParameterPresetDefaults() {
-    const preset = controlDraftParameterPresets.value.find((item) => item.label === controlDraft.value.paramPreset)
+    const presets = controlDraftView.value?.options.parameterPresets.length
+      ? controlDraftView.value.options.parameterPresets
+      : controlDraftParameterPresets.value
+    const preset = presets.find((item) => item.label === controlDraft.value.paramPreset)
     const defaults = preset?.defaults ?? {}
     if (!Object.keys(defaults).length) return
     controlDraft.value = {
@@ -3094,6 +3110,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     controlDraftAlgorithmOptions,
     controlDraftTargetOptions,
     controlDraftParameterPresets,
+    controlDraftParameterFields,
     controlDraftBinding,
     controlDraftView,
     controlDraftRuntimeError,
