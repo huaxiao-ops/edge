@@ -57,7 +57,7 @@ from .sumo_perception import (
 WORKSPACE_VERSION = 1
 SUMO_BUS_ID_PATTERN = re.compile(r"\b(?:v\d+_target_bus_\d+|target_bus_\d+|sumo_bus_\d+|bus[_-]\d+)\b", re.IGNORECASE)
 STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S = 2.0
-STATION_PRIORITY_PLAYBACK_STEP_S = 2.0
+STATION_PRIORITY_PLAYBACK_STEP_S = 1.0
 STATION_PRIORITY_PLAYBACK_SPEED = 1.0
 SUMO_OBU_DEVICES_CONFIG_PATH = "感知预测模块/配置与接口/current_sumo_obu_devices.json"
 CONTROL_REQUIRED_PERCEPTIONS: Tuple[Tuple[str, str], ...] = (

@@ -28,7 +28,10 @@ const {
   activeControlEffectRows,
 } = storeToRefs(store)
 let liveTimer: number | null = null
-const CONTROL_REPLAY_REFRESH_MS = 2000
+let controlRefreshBusy = false
+let lastControlRefreshAt = 0
+const CONTROL_REPLAY_REFRESH_MS = 750
+const CONTROL_IDLE_REFRESH_MS = 2000
 
 const stationControl = computed(() => activeControlTaskView.value?.stationControl ?? null)
 const sectionControl = computed(() => activeControlTaskView.value?.sectionControl ?? null)
@@ -93,14 +96,37 @@ function deleteTask(taskId: number, name: string) {
   void store.removeTask('control', taskId)
 }
 
+async function refreshControlViewSafely(force = false) {
+  if (document.hidden && !force) return
+  const now = Date.now()
+  const shouldUseReplayCadence = activeControlTask.value?.status === 'running'
+  if (!force && !shouldUseReplayCadence && now - lastControlRefreshAt < CONTROL_IDLE_REFRESH_MS) return
+  if (controlRefreshBusy) return
+  controlRefreshBusy = true
+  lastControlRefreshAt = now
+  try {
+    await store.refreshControlView()
+  } finally {
+    controlRefreshBusy = false
+  }
+}
+
+function handleVisibilityChange() {
+  if (!document.hidden) {
+    void refreshControlViewSafely(true)
+  }
+}
+
 onMounted(async () => {
-  await store.refreshControlView()
+  await refreshControlViewSafely(true)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   liveTimer = window.setInterval(() => {
-    void store.refreshControlView()
+    void refreshControlViewSafely()
   }, CONTROL_REPLAY_REFRESH_MS)
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (liveTimer !== null) {
     window.clearInterval(liveTimer)
   }
