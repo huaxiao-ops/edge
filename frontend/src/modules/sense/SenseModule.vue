@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
 import { useMonitorStore } from '../../stores/monitor'
@@ -341,18 +341,18 @@ function deleteTask(taskId: number, name: string) {
 
 let sumoResultRefreshTimer: number | null = null
 let sumoResultRefreshBusy = false
-const SUMO_RESULT_REFRESH_MS = 2000
+const SUMO_RESULT_REFRESH_MS = 750
 
 function stopSumoResultRefresh() {
   if (sumoResultRefreshTimer === null) return
   window.clearInterval(sumoResultRefreshTimer)
   sumoResultRefreshTimer = null
-  sumoResultRefreshBusy = false
 }
 
-async function refreshActiveSumoResultFrame() {
+async function refreshActiveSumoResultFrame(force = false) {
   const taskId = activeSenseTask.value?.id
-  if (!taskId || !shouldRefreshSumoResult.value || sumoResultRefreshBusy) return
+  if (!taskId || (!force && !shouldRefreshSumoResult.value) || sumoResultRefreshBusy) return
+  if (!force && document.hidden) return
   sumoResultRefreshBusy = true
   try {
     await store.ensureSenseTaskResult(taskId, true)
@@ -361,12 +361,23 @@ async function refreshActiveSumoResultFrame() {
   }
 }
 
-function startSumoResultRefresh() {
-  if (sumoResultRefreshTimer !== null) return
-  void refreshActiveSumoResultFrame()
+function startSumoResultRefresh(forceInitial = false) {
+  if (sumoResultRefreshTimer !== null) {
+    if (forceInitial) void refreshActiveSumoResultFrame(true)
+    return
+  }
+  void refreshActiveSumoResultFrame(forceInitial)
   sumoResultRefreshTimer = window.setInterval(() => {
     void refreshActiveSumoResultFrame()
   }, SUMO_RESULT_REFRESH_MS)
+}
+
+function handleSumoResultVisibilityChange() {
+  if (document.hidden) {
+    stopSumoResultRefresh()
+    return
+  }
+  if (shouldRefreshSumoResult.value) startSumoResultRefresh(true)
 }
 
 watch(
@@ -413,11 +424,16 @@ watch(
   () => activeSenseTask.value?.id,
   () => {
     stopSumoResultRefresh()
-    if (shouldRefreshSumoResult.value) startSumoResultRefresh()
+    if (shouldRefreshSumoResult.value) startSumoResultRefresh(true)
   },
 )
 
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleSumoResultVisibilityChange)
+})
+
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleSumoResultVisibilityChange)
   stopSumoResultRefresh()
 })
 
