@@ -141,7 +141,7 @@ def rerun_section_priority_assets(timeout_s: int = 900) -> Dict[str, Any]:
         if importlib.util.find_spec(module_name) is None:
             missing.append(module_name)
     if missing:
-        raise RuntimeError("区段保障重跑依赖缺失：%s。当前仍可使用离线回放结果。" % "、".join(missing))
+        raise RuntimeError("区段保障重跑依赖缺失：%s。无法生成本次仿真结果，请先安装并配置 SUMO 运行环境。" % "、".join(missing))
     if not RUNNER_SCRIPT.is_file():
         raise RuntimeError("区段保障运行脚本不存在：%s" % RUNNER_SCRIPT)
     proc = subprocess.run(
