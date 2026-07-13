@@ -45,6 +45,14 @@ def post_json(client: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def post_json_error(client: Any, path: str, body: dict[str, Any], expected_status: int = 400) -> dict[str, Any]:
+    response = client.post(path, json=body)
+    payload = response.get_json()
+    assert_true(response.status_code == expected_status, "%s returned %s" % (path, response.status_code))
+    assert_true(payload and not payload.get("ok"), "%s should return a non-ok payload" % path)
+    return payload
+
+
 def run_smoke() -> dict[str, Any]:
     configure_temp_instance()
 
@@ -227,6 +235,80 @@ def run_smoke() -> dict[str, Any]:
         },
     )["view"]
     assert_true(len(unknown_control_draft.get("options", {}).get("algorithms") or []) >= 2, "empty control type should expose registered algorithms")
+
+    station_control_task = post_json(
+        client,
+        "/api/controller/tasks",
+        {
+            "task": {
+                "typeName": "进出站保障",
+                "algoKey": "station-priority-control",
+                "sceneId": scene_id,
+                "paramPreset": "进出站保障默认",
+                "parameterValues": {},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            }
+        },
+    )["task"]
+    section_control_task = post_json(
+        client,
+        "/api/controller/tasks",
+        {
+            "task": {
+                "typeName": "区段保障",
+                "algoKey": "section-priority-control",
+                "sceneId": scene_id,
+                "paramPreset": "区段保障默认",
+                "parameterValues": {},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            }
+        },
+    )["task"]
+    assert_true(station_control_task.get("sceneId") == scene_id, "station control task should bind the smoke scene")
+    assert_true(section_control_task.get("sceneId") == scene_id, "section control task should bind the smoke scene")
+
+    first_signal_control_task = post_json(
+        client,
+        "/api/controller/tasks",
+        {
+            "task": {
+                "typeName": "感知触发控制联动",
+                "algoKey": "signal-opt",
+                "sceneId": scene_id,
+                "paramPreset": "检测摘要 · 绿延约束",
+                "parameterValues": {"ackTimeoutSeconds": 30, "retryLimit": 0},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            }
+        },
+    )["task"]
+    second_signal_control_task = post_json(
+        client,
+        "/api/controller/tasks",
+        {
+            "task": {
+                "typeName": "感知触发控制联动",
+                "algoKey": "signal-opt",
+                "sceneId": scene_id,
+                "paramPreset": "检测摘要 · 绿延约束",
+                "parameterValues": {"ackTimeoutSeconds": 45, "retryLimit": 1},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            }
+        },
+    )["task"]
+    assert_true(first_signal_control_task.get("id") != second_signal_control_task.get("id"), "same-scene duplicate algorithm tasks should be distinct")
+
+    first_started = post_json(client, "/api/controller/tasks/%s/start" % first_signal_control_task["id"], {})["task"]
+    assert_true(first_started.get("status") == "running", "first same-scene control task should start")
+    second_start_error = post_json_error(client, "/api/controller/tasks/%s/start" % second_signal_control_task["id"], {})
+    assert_true("运行中的控制任务" in second_start_error.get("error", ""), "second same-scene control task should be blocked while another is running")
+    post_json(client, "/api/controller/tasks/%s/stop" % first_signal_control_task["id"], {})
+    second_started = post_json(client, "/api/controller/tasks/%s/start" % second_signal_control_task["id"], {})["task"]
+    assert_true(second_started.get("status") == "running", "second same-scene control task should start after the first stops")
+    post_json(client, "/api/controller/tasks/%s/stop" % second_signal_control_task["id"], {})
 
     sense_task = next((task for task in workspace.get("senseTasks") or [] if task.get("sceneId") == scene_id), None)
     assert_true(sense_task, "workspace has no sensor task for active scene")

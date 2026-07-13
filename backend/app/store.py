@@ -1102,7 +1102,6 @@ class PlatformStore:
 
     def create_control_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
         task = self._normalize_control_task_for_write(task)
-        self._ensure_scene_control_task_slot(task)
         with self.connect() as conn:
             if not task.get("id"):
                 task["id"] = self.next_id(conn, "control_tasks")
@@ -1115,26 +1114,9 @@ class PlatformStore:
             raise ValueError("控制任务不存在。")
         merged = {**current, **patch, "id": task_id}
         merged = self._normalize_control_task_for_write(merged)
-        if str(merged.get("sceneId") or "") != str(current.get("sceneId") or ""):
-            self._ensure_scene_control_task_slot(merged)
         with self.connect() as conn:
             self._insert_task(conn, "control_tasks", merged, replace=True)
         return self._get_task("control_tasks", task_id) or merged
-
-    def _ensure_scene_control_task_slot(self, task: Dict[str, Any]) -> None:
-        scene_id = task.get("sceneId")
-        if scene_id in (None, ""):
-            return
-        current_id = str(task.get("id") or "")
-        for item in self.list_control_tasks():
-            if str(item.get("sceneId") or "") != str(scene_id):
-                continue
-            if current_id and str(item.get("id") or "") == current_id:
-                continue
-            raise ValueError(
-                "当前场景已存在控制任务「%s」，一个场景只能添加一个控制任务。请删除原任务后再新增。"
-                % (item.get("typeName") or item.get("algoName") or item.get("id"))
-            )
 
     def _normalize_sensor_task_for_write(self, task: Dict[str, Any]) -> Dict[str, Any]:
         normalized, scene = self._normalize_task_for_write("sense", task)

@@ -262,16 +262,6 @@ const selectedControlScene = computed(() => {
   }
   return controlDraft.value.sceneBinding === 'select' ? null : store.activeScene
 })
-const selectedControlSceneControlTask = computed(() => {
-  const scene = selectedControlScene.value
-  if (!scene) return null
-  return store.controlTasks.find((task) => task.sceneId === scene.id) ?? null
-})
-const controlSceneTaskConflictSummary = computed(() => {
-  const task = selectedControlSceneControlTask.value
-  if (!task) return ''
-  return `该场景已存在控制任务「${task.typeName || task.algoName || task.id}」，一个场景只能添加一个控制任务。`
-})
 const controlSceneSummary = computed(() => {
   const scene = selectedControlScene.value
   if (!scene) return '未选择控制场景'
@@ -279,7 +269,6 @@ const controlSceneSummary = computed(() => {
 })
 const controlDraftCheckSummary = computed(() => {
   if (!selectedControlScene.value) return '请选择控制场景'
-  if (controlSceneTaskConflictSummary.value) return controlSceneTaskConflictSummary.value
   if (store.workspaceMode !== 'remote') return controlSceneSummary.value
   if (controlDraftRuntimeError.value) return controlDraftRuntimeError.value
   if (!controlDraftBinding.value) return '等待后端校验'
@@ -369,7 +358,6 @@ const canSaveControl = computed(
   () =>
     !!controlDraft.value.typeName &&
     typeof controlDraft.value.sceneId === 'number' &&
-    !selectedControlSceneControlTask.value &&
     (store.workspaceMode !== 'remote' ||
       (!controlDraftRuntimeError.value &&
         (controlDraftView.value?.canSave ?? (!!controlDraftBinding.value && (controlDraftBinding.value.canSave ?? controlDraftBinding.value.runnable))))),
@@ -1579,7 +1567,6 @@ async function save() {
       </label>
       <div class="task-pop-summary">
         <strong>{{ selectedControlScene?.name ?? '未绑定场景' }}</strong>
-        <span v-if="controlSceneTaskConflictSummary" class="task-pop-warning">{{ controlSceneTaskConflictSummary }}</span>
         <span>选择场景后，控制设备、信号接口和任务校验会按该场景重新匹配。</span>
       </div>
     </section>
