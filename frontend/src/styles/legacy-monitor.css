@@ -6941,104 +6941,6 @@ button.task-card-main {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.bus-priority-chart-card,
-.bus-command-card {
-  display: grid;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid rgba(92, 170, 235, 0.12);
-  border-radius: 12px;
-  background: rgba(3, 16, 31, 0.58);
-}
-
-.bus-priority-chart-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: #8fb8d2;
-  font-size: 0.68rem;
-}
-
-.bus-priority-chart-head strong {
-  color: #dff7ff;
-}
-
-.bus-priority-series-chart {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(8px, 1fr);
-  align-items: end;
-  gap: 5px;
-  height: 116px;
-  padding: 10px 8px 8px;
-  border-radius: 10px;
-  background:
-    linear-gradient(rgba(92, 170, 235, 0.08) 1px, transparent 1px),
-    linear-gradient(180deg, rgba(13, 45, 76, 0.52), rgba(3, 14, 28, 0.42));
-  background-size: 100% 25%;
-}
-
-.bus-series-column {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: end;
-  gap: 2px;
-  height: 100%;
-  min-width: 0;
-}
-
-.bus-series-column i,
-.bus-series-column em {
-  display: block;
-  min-height: 4px;
-  border-radius: 999px 999px 2px 2px;
-}
-
-.bus-series-column i.vehicle {
-  background: linear-gradient(180deg, #58d8ff, rgba(88, 216, 255, 0.24));
-}
-
-.bus-series-column i.bus {
-  background: linear-gradient(180deg, #4fe39a, rgba(79, 227, 154, 0.22));
-}
-
-.bus-series-column em {
-  position: absolute;
-  left: 50%;
-  bottom: 0;
-  width: 2px;
-  background: linear-gradient(180deg, #ffd36a, rgba(255, 211, 106, 0.16));
-  transform: translateX(-50%);
-}
-
-.bus-priority-legend {
-  display: flex;
-  gap: 10px;
-  color: #8fb8d2;
-  font-size: 0.66rem;
-}
-
-.bus-priority-legend span::before {
-  content: '';
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 5px;
-  border-radius: 999px;
-  vertical-align: 1px;
-  background: #58d8ff;
-}
-
-.bus-priority-legend .bus::before {
-  background: #4fe39a;
-}
-
-.bus-priority-legend .speed::before {
-  background: #ffd36a;
-}
-
 .bus-priority-bars.compact {
   gap: 10px;
 }
@@ -7049,17 +6951,6 @@ button.task-card-main {
 
 .bus-priority-bar-row.served b {
   background: linear-gradient(90deg, rgba(79, 227, 154, 0.72), rgba(157, 239, 196, 0.92));
-}
-
-.bus-command-card span,
-.bus-command-card small {
-  color: #86aec8;
-  font-size: 0.68rem;
-}
-
-.bus-command-card strong {
-  color: #e9fbff;
-  font-size: 1rem;
 }
 
 .empty-panel.compact {

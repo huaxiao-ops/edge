@@ -463,18 +463,45 @@ export interface SectionControlMetricSummary {
   priorityCompleted: number
 }
 
+export interface SectionControlVehicleSpeed {
+  vehicleId: string
+  busId?: string
+  routeId?: string
+  edgeId?: string
+  laneId?: string
+  lanePositionM?: number
+  speedMps?: number
+  speedKph?: number
+  simTimeS?: number
+  stage?: string
+}
+
+export interface SectionControlLaneSpeed {
+  laneId: string
+  simTimeS?: number
+  vehicleCount?: number
+  averageSpeedKph?: number
+  queueCount?: number
+  stoppedCount?: number
+}
+
 export interface SectionControlSummary {
   taskId?: number
   sceneId?: number
   simTimeS?: number
+  currentSimTimeS?: number
   playbackStepS?: number
   playbackSpeed?: number
+  playbackTimeCompensationS?: number
   source?: string
   sourceLabel?: string
   scope?: string
   strategy?: string
+  runStatus?: string
   media?: StationControlSummary['media']
   metrics?: SectionControlMetricSummary
+  currentVehicleSpeeds?: SectionControlVehicleSpeed[]
+  currentLaneSpeeds?: SectionControlLaneSpeed[]
   commands?: StationControlCommandRow[]
   effects?: StationControlEffectRow[]
   events?: LiveSignalEvent[]

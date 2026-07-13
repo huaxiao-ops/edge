@@ -9,11 +9,11 @@ Tracked routes:
 - bnew_0: distance=351.42 m, segment=259 255 201 117
 - v3_route_8_5_to_12: distance=351.42 m, segment=259 255 201 117
 
-Baseline avg speed: 18.182 km/h
-Priority avg speed: 21.520 km/h
-Improvement: 18.36%
-Baseline completed buses: 27
-Priority completed buses: 27
+Baseline avg speed: 25.652 km/h
+Priority avg speed: 25.079 km/h
+Improvement: -2.24%
+Baseline completed buses: 3
+Priority completed buses: 3
 
 Selected strategy: ext15_queue_first
 fixed_extension_s=15.0
@@ -21,6 +21,4 @@ distance_trigger_m=180.0
 lane_change_duration=12.0
 
 Trial ranking:
-- ext15_queue_first: improvement=18.36%, avg_speed=21.52 km/h, count_ok=True
-- ext12_lane_balance: improvement=6.50%, avg_speed=19.36 km/h, count_ok=True
-- ext8_lane_balance: improvement=-3.00%, avg_speed=17.64 km/h, count_ok=True
+- ext15_queue_first: improvement=-2.24%, avg_speed=25.08 km/h, count_ok=True

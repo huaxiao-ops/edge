@@ -79,44 +79,23 @@ const stationResultStats = computed(() => [
     total: totalEffectCount.value,
   },
 ])
-
-function clampPercent(value: number) {
-  if (!Number.isFinite(value)) return '4%'
-  return `${Math.max(4, Math.min(100, value))}%`
-}
-
-const stationFlowChart = computed(() => {
-  const rows =
-    stationResultScope.value === 'all' && allCommandRows.value.length ? allCommandRows.value.slice(-14) : props.commandRows
-  const effects = stationResultScope.value === 'all' && allEffectRows.value.length ? allEffectRows.value : props.effectRows
-  const effectByCommand = new Map(effects.map((row) => [`${row.commandId}-${row.busId}`, row]))
-  const maxRequest = Math.max(1, ...rows.map((row) => Math.abs(Number(row.requestedSeconds) || 0)))
-  const maxSaved = Math.max(1, ...effects.map((row) => Math.abs(Number(row.optimizationSeconds) || 0)))
-  const maxSpeed = Math.max(1, ...rows.map((row) => Math.abs(Number(row.targetSpeedKph) || 0)))
-  return rows.map((row, index) => {
-    const effect = effectByCommand.get(`${row.commandId}-${row.busId}`)
-    const savedSeconds = Math.abs(Number(effect?.optimizationSeconds) || 0)
-    const targetSpeed = Math.abs(Number(row.targetSpeedKph) || 0)
-    return {
-      key: `${row.commandId}-${row.busId}-${index}`,
-      label: row.triggerTime || row.busId,
-      requestPct: clampPercent(((Math.abs(Number(row.requestedSeconds) || 0) || 1) / maxRequest) * 100),
-      servedPct: clampPercent(((savedSeconds || (effect?.effective ? 1 : 0)) / maxSaved) * 100),
-      speedPct: clampPercent(((targetSpeed || 1) / maxSpeed) * 100),
-    }
-  })
-})
-const hasStationFlowChart = computed(() => stationFlowChart.value.length > 0)
 const sectionResultScope = ref<'current' | 'all'>('current')
 const sectionCommandRows = computed(() => {
   if (sectionResultScope.value === 'all' && props.sectionControl?.allCommands?.length) return props.sectionControl.allCommands
-  return props.commandRows
+  return props.sectionControl?.commands ?? props.commandRows
 })
 const sectionEffectRows = computed(() => {
   if (sectionResultScope.value === 'all' && props.sectionControl?.allEffects?.length) return props.sectionControl.allEffects
-  return props.effectRows
+  return props.sectionControl?.effects ?? props.effectRows
 })
 const sectionMetrics = computed(() => props.sectionControl?.metrics ?? null)
+const sectionVehicleSpeedRows = computed(() => props.sectionControl?.currentVehicleSpeeds ?? [])
+const sectionLaneSpeedRows = computed(() => props.sectionControl?.currentLaneSpeeds ?? [])
+const sectionFrameTimeLabel = computed(() => {
+  const value = props.sectionControl?.currentSimTimeS ?? props.sectionControl?.simTimeS
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '当前帧'
+  return `仿真 ${value.toFixed(1)}s`
+})
 const sectionStats = computed(() => [
   { key: 'baseline', label: '基线均速', value: sectionMetrics.value ? `${sectionMetrics.value.baselineAvgKph.toFixed(2)} km/h` : '-' },
   { key: 'priority', label: '优化均速', value: sectionMetrics.value ? `${sectionMetrics.value.priorityAvgKph.toFixed(2)} km/h` : '-' },
@@ -276,31 +255,6 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
         <div v-else class="empty-panel compact">启动进出站保障任务后显示准点、早到、晚到分类。</div>
       </section>
 
-      <section v-if="hasStationFlowChart" class="station-control-block">
-        <div class="station-control-block-head">
-          <strong>公交优先结果趋势</strong>
-          <span>{{ stationFlowChart.length }} 个触发点</span>
-        </div>
-        <div class="bus-priority-chart-card">
-          <div class="bus-priority-chart-head">
-            <strong>请求 / 生效 / 速度目标</strong>
-            <span>{{ stationResultScope === 'all' ? '全量记录' : '最近触发' }}</span>
-          </div>
-          <div class="bus-priority-series-chart">
-            <div v-for="point in stationFlowChart" :key="point.key" class="bus-series-column" :title="point.label">
-              <i class="vehicle" :style="{ height: point.requestPct }"></i>
-              <i class="bus" :style="{ height: point.servedPct }"></i>
-              <em :style="{ height: point.speedPct }"></em>
-            </div>
-          </div>
-          <div class="bus-priority-legend">
-            <span>请求秒数</span>
-            <span class="bus">优化生效</span>
-            <span class="speed">速度目标</span>
-          </div>
-        </div>
-      </section>
-
       <section class="station-control-block">
         <div class="station-control-block-head">
           <strong>控制指令</strong>
@@ -424,6 +378,67 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
             <strong>{{ stat.value }}</strong>
           </article>
         </div>
+      </section>
+
+      <section class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>当前帧车辆速度</strong>
+          <span>{{ sectionFrameTimeLabel }} · {{ sectionVehicleSpeedRows.length }} 辆</span>
+        </div>
+        <div v-if="sectionVehicleSpeedRows.length" class="table-wrap station-control-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>车辆ID</th>
+                <th>位置</th>
+                <th>速度</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in sectionVehicleSpeedRows" :key="`${row.vehicleId}-${row.laneId}`">
+                <td><span class="control-candidate-id">{{ row.vehicleId || row.busId }}</span></td>
+                <td>
+                  {{ row.edgeId || '-' }}
+                  <small>{{ row.laneId || '-' }} · {{ row.lanePositionM?.toFixed?.(1) ?? '-' }}m</small>
+                </td>
+                <td>
+                  {{ row.speedKph?.toFixed?.(2) ?? '-' }} km/h
+                  <small>{{ row.speedMps?.toFixed?.(2) ?? '-' }} m/s</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty-panel compact">当前仿真时刻暂无进入 J9-J12 区段的车辆。</div>
+      </section>
+
+      <section class="station-control-block">
+        <div class="station-control-block-head">
+          <strong>车道平均速度</strong>
+          <span>{{ sectionFrameTimeLabel }} · 动态帧</span>
+        </div>
+        <div v-if="sectionLaneSpeedRows.length" class="table-wrap station-control-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>车道</th>
+                <th>均速</th>
+                <th>车辆/排队</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in sectionLaneSpeedRows" :key="row.laneId">
+                <td><span class="control-candidate-id">{{ row.laneId }}</span></td>
+                <td>{{ row.averageSpeedKph?.toFixed?.(2) ?? '-' }} km/h</td>
+                <td>
+                  {{ row.vehicleCount ?? 0 }} 辆
+                  <small>排队 {{ row.queueCount ?? 0 }} · 停车 {{ row.stoppedCount ?? 0 }}</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty-panel compact">当前仿真时刻暂无车道速度帧。</div>
       </section>
 
       <section class="station-control-block">

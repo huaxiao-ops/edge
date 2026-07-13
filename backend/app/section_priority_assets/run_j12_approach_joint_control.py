@@ -1,4 +1,5 @@
 import csv
+import os
 import statistics
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -26,6 +27,8 @@ RED_CHARS = set("rRyY")
 STOPPED_SPEED = 0.1
 RED_WAIT_DISTANCE = 120.0
 GREEN_ENTRY_BUFFER = 1.2
+ANALYSIS_START_TIME_S = 800.0
+ANALYSIS_END_TIME_S = 2600.0
 
 BASELINE_CSV = OUTPUT_DIR / "j12_approach_bus_stats_baseline_current.csv"
 PRIORITY_CSV = OUTPUT_DIR / "j12_approach_bus_stats_priority_current.csv"
@@ -33,6 +36,8 @@ TRIALS_CSV = OUTPUT_DIR / "j12_approach_control_trials.csv"
 SUMMARY_TXT = OUTPUT_DIR / "j12_approach_control_summary.txt"
 LANE_EVENTS_CSV = OUTPUT_DIR / "j12_approach_lane_selection_events.csv"
 SIGNAL_EVENTS_CSV = OUTPUT_DIR / "j12_approach_signal_extension_events.csv"
+VEHICLE_TIMELINE_CSV = OUTPUT_DIR / "vehicle_prediction_log.csv"
+LANE_SPEED_TIMELINE_CSV = OUTPUT_DIR / "j12_approach_lane_speed_timeline.csv"
 
 
 @dataclass(frozen=True)
@@ -192,10 +197,61 @@ def read_csv_records(path):
     return records
 
 
+def timeline_vehicle_row(sim_time, veh_id, route_id, current_stage):
+    edge_id = traci.vehicle.getRoadID(veh_id)
+    lane_id = traci.vehicle.getLaneID(veh_id)
+    return {
+        "sim_time_s": round(sim_time, 2),
+        "vehicle_id": veh_id,
+        "route_id": route_id,
+        "edge_id": edge_id,
+        "lane_id": lane_id,
+        "lane_position_m": round(traci.vehicle.getLanePosition(veh_id), 2),
+        "speed_mps": round(max(0.0, traci.vehicle.getSpeed(veh_id)), 3),
+        "current_stage": current_stage,
+    }
+
+
+def lane_speed_rows(sim_time):
+    rows = []
+    for edge_id in APPROACH_EDGES:
+        try:
+            lane_count = int(traci.edge.getLaneNumber(edge_id))
+        except traci.TraCIException:
+            lane_count = 0
+        for lane_index in range(lane_count):
+            lane_id = f"{edge_id}_{lane_index}"
+            try:
+                vehicle_ids = list(traci.lane.getLastStepVehicleIDs(lane_id))
+                speeds = [max(0.0, traci.vehicle.getSpeed(veh_id)) for veh_id in vehicle_ids]
+                mean_speed = sum(speeds) / len(speeds) if speeds else 0.0
+                rows.append(
+                    {
+                        "sim_time_s": round(sim_time, 2),
+                        "lane_id": lane_id,
+                        "vehicle_count": len(vehicle_ids),
+                        "average_speed_kph": round(mean_speed * 3.6, 3),
+                        "queue_count": sum(1 for speed in speeds if speed < 3.33),
+                        "stopped_count": sum(1 for speed in speeds if speed < STOPPED_SPEED),
+                    }
+                )
+            except traci.TraCIException:
+                continue
+    return rows
+
+
 def mean_speed(records):
     if not records:
         return 0.0
     return statistics.mean(record["avg_speed_kph"] for record in records)
+
+
+def analysis_window_records(records):
+    return [
+        record
+        for record in records
+        if ANALYSIS_START_TIME_S <= float(record.get("start_time_s", 0)) <= ANALYSIS_END_TIME_S
+    ]
 
 
 def is_red_waiting(veh_id):
@@ -356,17 +412,23 @@ class J12ApproachController:
         self.maybe_extend_green(sim_time, veh_id, route_id)
 
 
-def run_simulation(target_segments, controller=None):
+def run_simulation(target_segments, controller=None, collect_timeline=False, expected_completed=None, stop_after_s=None):
     sim_end = load_sim_end()
+    if stop_after_s is not None:
+        sim_end = min(sim_end, float(stop_after_s))
     edge_meta = load_net()
     tracked = {}
     completed = []
+    vehicle_timeline = []
+    lane_speed_timeline = []
 
     traci.start(
         [
             SUMO_BINARY,
             "-c",
             str(CFG_PATH),
+            "--end",
+            str(ANALYSIS_END_TIME_S),
             "--no-step-log",
             "true",
             "--no-warnings",
@@ -412,6 +474,16 @@ def run_simulation(target_segments, controller=None):
                 if is_red_waiting(veh_id):
                     data["red_wait_s"] += 1
 
+                if collect_timeline:
+                    vehicle_timeline.append(
+                        timeline_vehicle_row(
+                            sim_time,
+                            veh_id,
+                            data["route_id"],
+                            "priority" if controller is not None else "baseline",
+                        )
+                    )
+
                 if current_edge != END_EDGE:
                     continue
 
@@ -423,15 +495,29 @@ def run_simulation(target_segments, controller=None):
                 if controller is not None:
                     controller.reset_vehicle(veh_id)
                 tracked.pop(veh_id, None)
+
+            if collect_timeline:
+                lane_speed_timeline.extend(lane_speed_rows(sim_time))
+
+            if expected_completed and len(completed) >= expected_completed and not tracked:
+                break
     finally:
         traci.close()
 
+    if collect_timeline:
+        return completed, vehicle_timeline, lane_speed_timeline
     return completed
 
 
 def evaluate_trial(target_segments, baseline_records, config):
     controller = J12ApproachController(target_segments, config)
-    records = run_simulation(target_segments, controller)
+    records = run_simulation(
+        target_segments,
+        controller,
+        expected_completed=len(baseline_records) or None,
+        stop_after_s=ANALYSIS_END_TIME_S,
+    )
+    records = analysis_window_records(records)
     baseline_avg = mean_speed(baseline_records)
     priority_avg = mean_speed(records)
     improvement = (priority_avg - baseline_avg) / baseline_avg * 100.0
@@ -499,32 +585,81 @@ def main():
     for route_id in sorted(target_segments):
         print(f"- {route_id}: {' '.join(target_segments[route_id]['segment_edges'])}")
 
-    if BASELINE_CSV.exists():
-        baseline_records = read_csv_records(BASELINE_CSV)
-        print("")
-        print(f"Reusing existing baseline file: {BASELINE_CSV.name}")
-    else:
-        baseline_records = run_simulation(target_segments)
-        write_csv(baseline_records, BASELINE_CSV)
+    print("")
+    print("Running baseline simulation for the current replay window.")
+    baseline_records = analysis_window_records(run_simulation(target_segments, stop_after_s=ANALYSIS_END_TIME_S))
+    write_csv(baseline_records, BASELINE_CSV)
     baseline_avg = mean_speed(baseline_records)
     print("")
     print(f"Baseline J12-approach avg speed: {baseline_avg:.3f} km/h, count={len(baseline_records)}")
 
+    configs = STRATEGY_CANDIDATES if os.environ.get("SECTION_PRIORITY_SEARCH") == "1" else [STRATEGY_CANDIDATES[-1]]
     trials = []
-    for config in STRATEGY_CANDIDATES:
+    if len(configs) == 1:
+        config = configs[0]
         print("")
         print(f"Running strategy: {config.name}")
-        trial = evaluate_trial(target_segments, baseline_records, config)
-        trials.append(trial)
-        print(
-            f"  avg speed={trial['priority_avg_kph']:.3f} km/h, "
-            f"improvement={trial['improvement_pct']:.2f}%, count_ok={trial['count_ok']}"
+        controller = J12ApproachController(target_segments, config)
+        replay_records, vehicle_timeline, lane_speed_timeline = run_simulation(
+            target_segments,
+            controller,
+            collect_timeline=True,
+            expected_completed=len(baseline_records) or None,
+            stop_after_s=ANALYSIS_END_TIME_S,
         )
-        if trial["improvement_pct"] >= 15.0 and trial["count_ok"]:
-            print("  Target reached in search; stopping early.")
-            break
-
-    best_trial = pick_best_trial(trials)
+        replay_records = analysis_window_records(replay_records)
+        priority_avg = mean_speed(replay_records)
+        improvement = (priority_avg - baseline_avg) / (baseline_avg or 1.0) * 100.0
+        best_trial = {
+            "config": config,
+            "records": replay_records,
+            "controller": controller,
+            "baseline_avg_kph": baseline_avg,
+            "priority_avg_kph": priority_avg,
+            "improvement_pct": improvement,
+            "count_ok": len(replay_records) >= len(baseline_records),
+            "vehicle_timeline": vehicle_timeline,
+            "lane_speed_timeline": lane_speed_timeline,
+        }
+        trials.append(best_trial)
+        print(
+            f"  avg speed={best_trial['priority_avg_kph']:.3f} km/h, "
+            f"improvement={best_trial['improvement_pct']:.2f}%, count_ok={best_trial['count_ok']}"
+        )
+    else:
+        for config in configs:
+            print("")
+            print(f"Running strategy: {config.name}")
+            trial = evaluate_trial(target_segments, baseline_records, config)
+            trials.append(trial)
+            print(
+                f"  avg speed={trial['priority_avg_kph']:.3f} km/h, "
+                f"improvement={trial['improvement_pct']:.2f}%, count_ok={trial['count_ok']}"
+            )
+            if trial["improvement_pct"] >= 15.0 and trial["count_ok"]:
+                print("  Target reached in search; stopping early.")
+                break
+        best_trial = pick_best_trial(trials)
+        replay_controller = J12ApproachController(target_segments, best_trial["config"])
+        replay_records, vehicle_timeline, lane_speed_timeline = run_simulation(
+            target_segments,
+            replay_controller,
+            collect_timeline=True,
+            expected_completed=len(baseline_records) or None,
+            stop_after_s=ANALYSIS_END_TIME_S,
+        )
+        replay_records = analysis_window_records(replay_records)
+        baseline_avg_for_replay = best_trial["baseline_avg_kph"] or 1.0
+        best_trial = {
+            **best_trial,
+            "records": replay_records,
+            "controller": replay_controller,
+            "priority_avg_kph": mean_speed(replay_records),
+            "improvement_pct": (mean_speed(replay_records) - baseline_avg_for_replay) / baseline_avg_for_replay * 100.0,
+            "count_ok": len(replay_records) >= len(baseline_records),
+            "vehicle_timeline": vehicle_timeline,
+            "lane_speed_timeline": lane_speed_timeline,
+        }
     write_csv(best_trial["records"], PRIORITY_CSV)
     write_rows(
         TRIALS_CSV,
@@ -562,6 +697,16 @@ def main():
         SIGNAL_EVENTS_CSV,
         best_trial["controller"].signal_events,
         ["time_s", "vehicle_id", "route_id", "distance_m", "remaining_before_s", "eta_s", "fixed_extension_s"],
+    )
+    write_rows(
+        VEHICLE_TIMELINE_CSV,
+        best_trial.get("vehicle_timeline") or [],
+        ["sim_time_s", "vehicle_id", "route_id", "edge_id", "lane_id", "lane_position_m", "speed_mps", "current_stage"],
+    )
+    write_rows(
+        LANE_SPEED_TIMELINE_CSV,
+        best_trial.get("lane_speed_timeline") or [],
+        ["sim_time_s", "lane_id", "vehicle_count", "average_speed_kph", "queue_count", "stopped_count"],
     )
     SUMMARY_TXT.write_text(build_summary(target_segments, baseline_records, best_trial, trials), encoding="utf-8")
 

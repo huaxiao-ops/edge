@@ -20,9 +20,11 @@ from .perception_engine import PerceptionEngine
 from .roadnet_asset import build_uploaded_roadnet_asset
 from .section_priority import (
     SECTION_PRIORITY_CONTROL_ALGO_KEY,
+    SECTION_PRIORITY_OUTPUT_DIR,
     SECTION_PRIORITY_PLAYBACK_SPEED,
     SECTION_PRIORITY_PLAYBACK_STEP_S,
     SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
+    SUMOCFG_PATH,
     build_section_priority_runtime,
     is_section_priority_control_task,
     refresh_section_priority_runtime,
@@ -2125,9 +2127,11 @@ class PlatformStore:
         if not scene:
             raise ValueError("区段保障控制任务未绑定场景。")
         try:
+            rerun_section_priority_assets()
+            clear_sumo_perception_cache()
             now = now_ms()
             playback_context = self._section_priority_playback_context({"startedAt": now})
-            simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
+            simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
             runtime = build_section_priority_runtime(task, scene, binding, playback_context, simulation_frame)
         except Exception as exc:
             self.update_control_task(int(task.get("id") or 0), {"status": "ready"})
@@ -2144,11 +2148,12 @@ class PlatformStore:
         if not self._is_section_priority_control_task(task, scene):
             raise ValueError("仅区段保障控制任务支持重跑。")
         result = rerun_section_priority_assets()
+        clear_sumo_perception_cache()
         runtime = self.get_runtime(task_id)
         if str(task.get("status") or "") == "running":
             binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
             playback_context = self._section_priority_playback_context(runtime)
-            simulation_frame = self._station_priority_simulation_frame(task, scene or {}, binding, playback_context)
+            simulation_frame = self._section_priority_simulation_frame(task, scene or {}, binding, playback_context)
             runtime = refresh_section_priority_runtime(task, scene or {}, runtime, simulation_frame)
             self._save_runtime(runtime)
         return {"rerun": result, "runtime": runtime}
@@ -2237,7 +2242,7 @@ class PlatformStore:
         ):
             binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
             playback_context = self._section_priority_playback_context(runtime)
-            simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
+            simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
             refreshed = refresh_section_priority_runtime(task, scene, runtime, simulation_frame)
             self._save_runtime(refreshed)
             return refreshed
@@ -2308,6 +2313,30 @@ class PlatformStore:
             "playbackStepS": SECTION_PRIORITY_PLAYBACK_STEP_S,
             "playbackSpeed": SECTION_PRIORITY_PLAYBACK_SPEED,
         }
+
+    def _section_priority_simulation_frame(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        binding: Dict[str, Any],
+        playback_context: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        playback_scene = json.loads(json_dumps(scene or {}))
+        semantic = playback_scene.get("semanticObjects") if isinstance(playback_scene.get("semanticObjects"), dict) else {}
+        perception_sumo = semantic.get("perceptionSumo") if isinstance(semantic.get("perceptionSumo"), dict) else {}
+        perception_sumo.update(
+            {
+                "enabled": True,
+                "moduleRoot": str(SECTION_PRIORITY_OUTPUT_DIR),
+                "sumocfgPath": str(SUMOCFG_PATH),
+                "outputDir": str(SECTION_PRIORITY_OUTPUT_DIR),
+                "runner": "run_j12_approach_joint_control.py",
+                "useGui": False,
+            }
+        )
+        semantic["perceptionSumo"] = perception_sumo
+        playback_scene["semanticObjects"] = semantic
+        return self._station_priority_simulation_frame(task, playback_scene, binding, playback_context)
 
     def _station_priority_simulation_frame(
         self,

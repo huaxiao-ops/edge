@@ -19,8 +19,11 @@ LANE_EVENTS_CSV = SECTION_PRIORITY_OUTPUT_DIR / "j12_approach_lane_selection_eve
 SIGNAL_EVENTS_CSV = SECTION_PRIORITY_OUTPUT_DIR / "j12_approach_signal_extension_events.csv"
 BASELINE_CSV = SECTION_PRIORITY_OUTPUT_DIR / "j12_approach_bus_stats_baseline_current.csv"
 PRIORITY_CSV = SECTION_PRIORITY_OUTPUT_DIR / "j12_approach_bus_stats_priority_current.csv"
+VEHICLE_TIMELINE_CSV = SECTION_PRIORITY_OUTPUT_DIR / "vehicle_prediction_log.csv"
+LANE_SPEED_TIMELINE_CSV = SECTION_PRIORITY_OUTPUT_DIR / "j12_approach_lane_speed_timeline.csv"
 SUMMARY_TXT = SECTION_PRIORITY_OUTPUT_DIR / "j12_approach_control_summary.txt"
 RUNNER_SCRIPT = SECTION_PRIORITY_ASSET_ROOT / "run_j12_approach_joint_control.py"
+SUMOCFG_PATH = SECTION_PRIORITY_ASSET_ROOT / "vissim_net_with_internal_14400.sumocfg"
 
 SECTION_PRIORITY_PLAYBACK_STEP_S = 1.0
 SECTION_PRIORITY_PLAYBACK_SPEED = 1.0
@@ -130,7 +133,7 @@ def refresh_section_priority_runtime(
     return next_runtime
 
 
-def rerun_section_priority_assets(timeout_s: int = 180) -> Dict[str, Any]:
+def rerun_section_priority_assets(timeout_s: int = 900) -> Dict[str, Any]:
     missing = []
     if shutil.which("sumo") is None:
         missing.append("sumo")
@@ -155,6 +158,7 @@ def rerun_section_priority_assets(timeout_s: int = 180) -> Dict[str, Any]:
         "status": "succeeded",
         "message": "区段保障算法已重跑并刷新离线结果。",
         "stdout": proc.stdout[-4000:],
+        "outputDir": str(SECTION_PRIORITY_OUTPUT_DIR),
     }
 
 
@@ -177,6 +181,8 @@ def _build_section_control_summary(
     priority_records = rows["priority"]
     lane_events = rows["lane_events"]
     signal_events = rows["signal_events"]
+    vehicle_timeline = rows["vehicle_timeline"]
+    lane_speed_timeline = rows["lane_speed_timeline"]
 
     metrics = _section_metrics(trials, baseline_records, priority_records)
     all_commands = _section_command_rows(lane_events, signal_events)
@@ -184,6 +190,8 @@ def _build_section_control_summary(
     visible_commands = [row for row in all_commands if float(row.get("triggerSimTimeS") or 0) <= sim_time + 0.5]
     visible_effects = [row for row in all_effects if float(row.get("endSimTimeS") or 0) <= sim_time + 0.5]
     visible_events = _section_event_rows(visible_commands, visible_effects)
+    current_vehicle_speeds = _current_vehicle_speed_rows(vehicle_timeline, sim_time)
+    current_lane_speeds = _current_lane_speed_rows(lane_speed_timeline, sim_time)
     simulation_frame = simulation_frame if isinstance(simulation_frame, dict) else {}
     simulation_summary = simulation_frame.get("summary") if isinstance(simulation_frame.get("summary"), dict) else {}
 
@@ -191,6 +199,7 @@ def _build_section_control_summary(
         "taskId": task.get("id"),
         "sceneId": scene.get("id"),
         "simTimeS": sim_time,
+        "currentSimTimeS": sim_time,
         "playbackStepS": SECTION_PRIORITY_PLAYBACK_STEP_S,
         "playbackSpeed": SECTION_PRIORITY_PLAYBACK_SPEED,
         "playbackTimeCompensationS": SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
@@ -198,8 +207,11 @@ def _build_section_control_summary(
         "sourceLabel": "SUMO output",
         "scope": "J9_to_J12 / J12 approach",
         "strategy": metrics.get("selectedStrategy") or "ext15_queue_first",
+        "runStatus": "succeeded",
         "media": simulation_frame.get("media") if isinstance(simulation_frame.get("media"), dict) else {},
         "metrics": metrics,
+        "currentVehicleSpeeds": current_vehicle_speeds,
+        "currentLaneSpeeds": current_lane_speeds,
         "commands": visible_commands,
         "effects": visible_effects,
         "events": visible_events,
@@ -230,6 +242,8 @@ def _load_section_rows() -> Dict[str, List[Dict[str, Any]]]:
         "signal_events": _read_csv(SIGNAL_EVENTS_CSV),
         "baseline": _read_csv(BASELINE_CSV),
         "priority": _read_csv(PRIORITY_CSV),
+        "vehicle_timeline": _read_csv(VEHICLE_TIMELINE_CSV) if VEHICLE_TIMELINE_CSV.is_file() else [],
+        "lane_speed_timeline": _read_csv(LANE_SPEED_TIMELINE_CSV) if LANE_SPEED_TIMELINE_CSV.is_file() else [],
     }
 
 
@@ -435,6 +449,65 @@ def _section_event_rows(
             }
         )
     return events
+
+
+def _nearest_timeline_rows(rows: List[Dict[str, Any]], sim_time: float) -> Tuple[float, List[Dict[str, Any]]]:
+    if not rows:
+        return sim_time, []
+    buckets: Dict[float, List[Dict[str, Any]]] = {}
+    for row in rows:
+        frame_time = _to_float(row.get("sim_time_s"), -1)
+        if frame_time < 0:
+            continue
+        buckets.setdefault(frame_time, []).append(row)
+    if not buckets:
+        return sim_time, []
+    eligible = [value for value in buckets if value <= sim_time + 0.001]
+    if not eligible:
+        return min(buckets), []
+    frame_time = max(eligible)
+    return frame_time, buckets.get(frame_time) or []
+
+
+def _current_vehicle_speed_rows(rows: List[Dict[str, Any]], sim_time: float) -> List[Dict[str, Any]]:
+    frame_time, frame_rows = _nearest_timeline_rows(rows, sim_time)
+    result = []
+    for row in frame_rows:
+        speed_mps = _to_float(row.get("speed_mps"), 0)
+        vehicle_id = str(row.get("vehicle_id") or "-")
+        result.append(
+            {
+                "vehicleId": vehicle_id,
+                "busId": vehicle_id,
+                "routeId": str(row.get("route_id") or ""),
+                "edgeId": str(row.get("edge_id") or ""),
+                "laneId": str(row.get("lane_id") or ""),
+                "lanePositionM": round(_to_float(row.get("lane_position_m"), 0), 2),
+                "speedMps": round(speed_mps, 3),
+                "speedKph": round(speed_mps * 3.6, 2),
+                "simTimeS": frame_time,
+                "stage": str(row.get("current_stage") or ""),
+            }
+        )
+    return sorted(result, key=lambda item: str(item.get("vehicleId") or ""))
+
+
+def _current_lane_speed_rows(rows: List[Dict[str, Any]], sim_time: float) -> List[Dict[str, Any]]:
+    frame_time, frame_rows = _nearest_timeline_rows(rows, sim_time)
+    result = []
+    for row in frame_rows:
+        lane_id = str(row.get("lane_id") or "-")
+        result.append(
+            {
+                "laneId": lane_id,
+                "simTimeS": frame_time,
+                "vehicleCount": int(_to_float(row.get("vehicle_count"), 0)),
+                "averageSpeedKph": round(_to_float(row.get("average_speed_kph"), 0), 2),
+                "queueCount": int(_to_float(row.get("queue_count"), 0)),
+                "stoppedCount": int(_to_float(row.get("stopped_count"), 0)),
+            }
+        )
+    return sorted(result, key=lambda item: str(item.get("laneId") or ""))
 
 
 def _mean_kph(records: List[Dict[str, Any]]) -> float:
