@@ -82,7 +82,7 @@ function proxyRequest(clientRequest, clientResponse) {
         ...clientRequest.headers,
         host: apiTarget.host,
       },
-      timeout: Number(process.env.CLAWTLC_PROXY_TIMEOUT_MS || 15000),
+      timeout: Number(process.env.CLAWTLC_PROXY_TIMEOUT_MS || 120000),
     },
     (proxyResponse) => {
       proxyResponseStarted = true

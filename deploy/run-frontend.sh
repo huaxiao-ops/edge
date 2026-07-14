@@ -6,6 +6,7 @@ cd "$ROOT_DIR/frontend"
 
 export TMPDIR="${TMPDIR:-/data/tmp}"
 export PATH="$HOME/.local/bin:$PATH"
+export CLAWTLC_PROXY_TIMEOUT_MS="${CLAWTLC_PROXY_TIMEOUT_MS:-120000}"
 mkdir -p "$TMPDIR"
 
 if [ ! -d dist ]; then

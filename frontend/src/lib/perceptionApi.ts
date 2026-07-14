@@ -8,6 +8,7 @@ import type {
   TaskRecord,
 } from '../data/monitorData'
 import { apiFetch, resolveMonitorAssetUrl } from './workspaceApi'
+import type { ApiFetchOptions } from './workspaceApi'
 
 interface PerceptionEnvelope {
   ok: boolean
@@ -330,7 +331,7 @@ async function readEnvelope<T extends PerceptionEnvelope>(response: Response): P
   return payload
 }
 
-async function requestPerception<T extends PerceptionEnvelope>(path: string, init?: RequestInit) {
+async function requestPerception<T extends PerceptionEnvelope>(path: string, init?: ApiFetchOptions) {
   const response = await apiFetch(getPerceptionApiUrl(path), init)
   return readEnvelope<T>(response)
 }
@@ -493,6 +494,7 @@ export async function startPerceptionTask(
     headers: {
       'Content-Type': 'application/json',
     },
+    timeoutMs: 60000,
     body: JSON.stringify({
       focusPointId: context?.focusPointId ?? task.binding?.focusPointId ?? null,
       binding: task.binding ?? null,

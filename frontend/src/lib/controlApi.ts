@@ -887,6 +887,7 @@ async function updateControlTaskRuntime(taskId: number, action: 'start' | 'compl
     headers: {
       'Content-Type': 'application/json',
     },
+    timeoutMs: action === 'start' ? 180000 : 30000,
     body: JSON.stringify({}),
   })
   const payload = (await response.json().catch(() => null)) as ControlTaskEnvelope | null
