@@ -218,14 +218,14 @@ const selectedSenseDeviceSummary = computed(() => {
 const senseDataSourceCheck = computed(() => senseDraftBinding.value?.dataSourceCheck ?? null)
 const senseDataSourceCheckSummary = computed(() => {
   const check = senseDataSourceCheck.value
-  if (!check) return '等待后端校验'
+  if (!check) return senseDraftView.value?.summary.dataSourceCheck ?? `${senseDataSummary.value} · 校验中`
   if (check.issue) return check.issue
   return senseDraftView.value?.summary.dataSourceCheck ?? `${check.sourceName || senseDraft.value.dataSource} · ${check.detail || '已登记'}`
 })
 const senseDraftCheckSummary = computed(() => {
   if (store.workspaceMode !== 'remote') return selectedSenseDeviceSummary.value
   if (senseDraftRuntimeError.value) return senseDraftRuntimeError.value
-  if (!senseDraftBinding.value) return '等待后端校验'
+  if (!senseDraftBinding.value) return senseDraftView.value?.summary.check ?? `${senseSceneSummary.value} · 感知输入校验中`
   return senseDraftView.value?.summary.check ?? senseDraftBinding.value.checkSummary ?? (senseDraftBinding.value.runnable ? '感知输入可运行' : '感知输入不可运行')
 })
 const controlAlgoSummary = computed(() => controlDraftView.value?.summary.algorithm ?? selectedControlAlgo.value?.name ?? '未选择算法')
@@ -271,7 +271,7 @@ const controlDraftCheckSummary = computed(() => {
   if (!selectedControlScene.value) return '请选择控制场景'
   if (store.workspaceMode !== 'remote') return controlSceneSummary.value
   if (controlDraftRuntimeError.value) return controlDraftRuntimeError.value
-  if (!controlDraftBinding.value) return '等待后端校验'
+  if (!controlDraftBinding.value) return controlDraftView.value?.summary.check ?? `${controlSceneSummary.value} · 控制输入校验中`
   return (
     controlDraftView.value?.summary.check ??
     controlDraftBinding.value.checkSummary ??
@@ -314,7 +314,7 @@ const sceneDeviceDataOptions = [
 const sceneDraftCheckSummary = computed(() => {
   if (sceneDraftValidationError.value) return sceneDraftValidationError.value
   if (adapterSceneDraftView.value?.summary.check) return adapterSceneDraftView.value.summary.check
-  if (!sceneDraftValidation.value) return '等待后端校验'
+  if (!sceneDraftValidation.value) return '接入配置校验中'
   if (sceneDraftValidation.value.issue) return sceneDraftValidation.value.issue
   return sceneDraftValidation.value.canSave ? '接入配置可保存' : '接入配置不可保存'
 })
@@ -484,7 +484,7 @@ watch(
     if (scene && store.workspaceMode === 'remote') {
       void store.refreshSceneContext(scene.id)
       void store.refreshSensorSceneRuntime(scene.id)
-      void store.refreshSenseDraftView(scene.id)
+      store.scheduleSenseDraftViewRefresh(scene.id)
     }
   },
   { immediate: true },
@@ -571,7 +571,7 @@ watch(
   () => {
     const scene = selectedSenseScene.value
     if (scene && store.workspaceMode === 'remote') {
-      void store.refreshSenseDraftView(scene.id)
+      store.scheduleSenseDraftViewRefresh(scene.id)
     }
   },
   { immediate: true },
@@ -589,7 +589,7 @@ watch(
   () => {
     const scene = selectedSenseScene.value
     if (scene && store.workspaceMode === 'remote') {
-      void store.refreshSenseDraftView(scene.id)
+      store.scheduleSenseDraftViewRefresh(scene.id)
     }
   },
 )
@@ -599,7 +599,7 @@ watch(
   () => {
     const scene = selectedSenseScene.value
     if (scene && store.workspaceMode === 'remote') {
-      void store.refreshSenseDraftView(scene.id)
+      store.scheduleSenseDraftViewRefresh(scene.id)
     }
   },
 )

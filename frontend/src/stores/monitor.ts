@@ -236,6 +236,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   const senseParameterSchemaError = ref('')
   let senseDraftViewRequestId = 0
   let controlDraftViewRequestId = 0
+  let senseDraftViewRefreshTimer: number | null = null
+  let controlDraftViewRefreshTimer: number | null = null
+  const draftViewRefreshDebounceMs = 180
   const controlSceneRuntimes = ref<Record<number, ControlSceneRuntime>>({})
   const controlDraftTaskTypeOptions = ref<OptionItem[]>([])
   const controlDraftAlgorithmOptions = ref<AlgoEntry[]>([])
@@ -740,7 +743,7 @@ export const useMonitorStore = defineStore('monitor', () => {
       modalError.value = ''
       void refreshSenseParameterSchema()
       if (typeof taskDraft.sceneId === 'number') {
-        void refreshSenseDraftView(taskDraft.sceneId)
+        scheduleSenseDraftViewRefresh(taskDraft.sceneId, 0)
       }
     } catch (error) {
       senseDraftDataSourceOptions.value = []
@@ -766,7 +769,7 @@ export const useMonitorStore = defineStore('monitor', () => {
       controlDraftTaskTypeOptions.value = taskTypeOptions
       modalError.value = ''
       if (typeof taskDraft.sceneId === 'number') {
-        void refreshControlDraftView(taskDraft.sceneId)
+        scheduleControlDraftViewRefresh(taskDraft.sceneId, 0)
       }
     } catch (error) {
       controlDraftTargetOptions.value = []
@@ -797,6 +800,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function closeModal() {
+    clearDraftViewRefreshTimers()
     activeModal.value = null
     modalError.value = ''
   }
@@ -2215,6 +2219,41 @@ export const useMonitorStore = defineStore('monitor', () => {
     }
   }
 
+  function clearDraftViewRefreshTimers() {
+    clearSenseDraftViewRefreshTimer()
+    clearControlDraftViewRefreshTimer()
+  }
+
+  function clearSenseDraftViewRefreshTimer() {
+    if (senseDraftViewRefreshTimer !== null) {
+      window.clearTimeout(senseDraftViewRefreshTimer)
+      senseDraftViewRefreshTimer = null
+    }
+  }
+
+  function clearControlDraftViewRefreshTimer() {
+    if (controlDraftViewRefreshTimer !== null) {
+      window.clearTimeout(controlDraftViewRefreshTimer)
+      controlDraftViewRefreshTimer = null
+    }
+  }
+
+  function scheduleSenseDraftViewRefresh(sceneId: number, delay = draftViewRefreshDebounceMs) {
+    clearSenseDraftViewRefreshTimer()
+    senseDraftViewRefreshTimer = window.setTimeout(() => {
+      senseDraftViewRefreshTimer = null
+      void refreshSenseDraftView(sceneId)
+    }, delay)
+  }
+
+  function scheduleControlDraftViewRefresh(sceneId: number, delay = draftViewRefreshDebounceMs) {
+    clearControlDraftViewRefreshTimer()
+    controlDraftViewRefreshTimer = window.setTimeout(() => {
+      controlDraftViewRefreshTimer = null
+      void refreshControlDraftView(sceneId)
+    }, delay)
+  }
+
   async function refreshSenseDraftView(sceneId: number) {
     const requestId = ++senseDraftViewRequestId
     const scene = scenes.value.find((item) => item.id === sceneId) ?? null
@@ -2263,9 +2302,6 @@ export const useMonitorStore = defineStore('monitor', () => {
       return view
     } catch (error) {
       if (requestId !== senseDraftViewRequestId) return null
-      senseDraftView.value = null
-      senseDraftRuntime.value = null
-      senseDraftBinding.value = null
       senseDraftRuntimeError.value = error instanceof Error ? error.message : '感知草稿视图读取失败。'
       return null
     }
@@ -2303,8 +2339,6 @@ export const useMonitorStore = defineStore('monitor', () => {
       return view
     } catch (error) {
       if (requestId !== controlDraftViewRequestId) return null
-      controlDraftView.value = null
-      controlDraftBinding.value = null
       controlDraftRuntimeError.value = error instanceof Error ? error.message : '控制草稿视图读取失败。'
       return null
     }
@@ -2992,8 +3026,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     () => [senseDraft.value.algoKey, senseDraft.value.typeName],
     () => {
       if (senseDraft.value.sceneId && workspaceMode.value === 'remote') {
-        void refreshSenseDraftView(senseDraft.value.sceneId)
+        scheduleSenseDraftViewRefresh(senseDraft.value.sceneId)
       } else {
+        clearSenseDraftViewRefreshTimer()
         void refreshSenseParameterSchema()
       }
     },
@@ -3020,7 +3055,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     () => [senseDraft.value.sceneId, senseDraft.value.dataSource, senseDraft.value.deviceIds.join('|')],
     ([sceneId]) => {
       if (typeof sceneId === 'number' && workspaceMode.value === 'remote') {
-        void refreshSenseDraftView(sceneId)
+        scheduleSenseDraftViewRefresh(sceneId)
+      } else {
+        clearSenseDraftViewRefreshTimer()
       }
     },
   )
@@ -3042,7 +3079,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     ],
     ([sceneId]) => {
       if (typeof sceneId === 'number' && workspaceMode.value === 'remote') {
-        void refreshControlDraftView(sceneId)
+        scheduleControlDraftViewRefresh(sceneId)
+      } else {
+        clearControlDraftViewRefreshTimer()
       }
     },
   )
@@ -3277,6 +3316,8 @@ export const useMonitorStore = defineStore('monitor', () => {
     refreshSensorPageView,
     refreshSenseDraftView,
     refreshControlDraftView,
+    scheduleSenseDraftViewRefresh,
+    scheduleControlDraftViewRefresh,
     refreshSenseParameterSchema,
     applySenseParameterPresetDefaults,
     updateSenseParameterValue,
