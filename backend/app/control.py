@@ -1358,8 +1358,9 @@ def _section_control_from_runtime(runtime: Dict[str, Any]) -> Dict[str, Any]:
 
 def control_task_view(task: Dict[str, Any], runtime: Dict[str, Any], feature_key: str = "chain") -> Dict[str, Any]:
     status = str(task.get("status") or runtime.get("status") or "ready")
-    station_control = _station_control_from_runtime(runtime)
-    section_control = _section_control_from_runtime(runtime)
+    expose_results = status in {"running", "done"}
+    station_control = _station_control_from_runtime(runtime) if expose_results else {}
+    section_control = _section_control_from_runtime(runtime) if expose_results else {}
     is_station_priority = str(task.get("algoKey") or "") == STATION_PRIORITY_CONTROL_ALGO_KEY
     is_section_priority = str(task.get("algoKey") or "") == SECTION_PRIORITY_CONTROL_ALGO_KEY
     valid_stage_keys = _control_algorithm_meta(str(task.get("algoKey") or "")).get("stagePoints")

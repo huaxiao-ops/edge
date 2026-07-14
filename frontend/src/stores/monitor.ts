@@ -591,6 +591,11 @@ export const useMonitorStore = defineStore('monitor', () => {
 
   function setActiveSenseTask(id: number | null) {
     activeSenseTaskId.value = id
+    if (typeof id !== 'number') return
+    const task = senseTasks.value.find((item) => item.id === id)
+    if (task && !['running', 'done'].includes(task.status)) {
+      clearPerceptionTaskState(id)
+    }
   }
 
   function setActiveAlgo(domain: AlgoDomain, key: string) {
@@ -2660,6 +2665,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   async function ensureSenseTaskResult(taskId: number, force = false) {
     const task = senseTasks.value.find((item) => item.id === taskId)
     if (!task) return false
+    if (!['running', 'done'].includes(task.status)) {
+      clearPerceptionTaskState(taskId)
+      return false
+    }
     return !force && perceptionFrames.value[taskId] ? true : pollSenseTaskResult(taskId)
   }
 

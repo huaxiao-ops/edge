@@ -30,8 +30,10 @@ const {
 let liveTimer: number | null = null
 let controlRefreshBusy = false
 let lastControlRefreshAt = 0
+let lastControlPageRefreshAt = 0
 const CONTROL_REPLAY_REFRESH_MS = 750
 const CONTROL_IDLE_REFRESH_MS = 2000
+const CONTROL_PAGE_REFRESH_MS = 3000
 
 const stationControl = computed(() => activeControlTaskView.value?.stationControl ?? null)
 const sectionControl = computed(() => activeControlTaskView.value?.sectionControl ?? null)
@@ -105,7 +107,16 @@ async function refreshControlViewSafely(force = false) {
   controlRefreshBusy = true
   lastControlRefreshAt = now
   try {
-    await store.refreshControlView()
+    if (shouldUseReplayCadence && !force) {
+      await store.refreshControlTaskView()
+      if (now - lastControlPageRefreshAt >= CONTROL_PAGE_REFRESH_MS) {
+        lastControlPageRefreshAt = now
+        void store.refreshControlPageView()
+      }
+    } else {
+      lastControlPageRefreshAt = now
+      await store.refreshControlView()
+    }
   } finally {
     controlRefreshBusy = false
   }

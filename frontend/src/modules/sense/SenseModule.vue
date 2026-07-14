@@ -127,6 +127,7 @@ const showSumoTablePanel = computed(
 const shouldRefreshSumoResult = computed(() => {
   const task = activeSenseTask.value
   if (!task) return false
+  if (!['running', 'done'].includes(task.status)) return false
   const text = [
     task.algoKey,
     task.algoName,
@@ -313,13 +314,17 @@ function browseTask(taskId: number, sceneId: number | null | undefined) {
   store.setActiveSenseTask(taskId)
   focusTaskScene(sceneId)
   store.setSideCollapsed('sense', 'left', true)
-  void store.ensureSenseTaskResult(taskId, true)
+  if (['running', 'done'].includes(activeSenseTask.value?.status ?? '')) {
+    void store.ensureSenseTaskResult(taskId, true)
+  }
 }
 
 function showRoadnet(taskId: number, sceneId: number | null | undefined) {
   store.setActiveSenseTask(taskId)
   focusTaskScene(sceneId)
-  void store.ensureSenseTaskResult(taskId, true)
+  if (['running', 'done'].includes(activeSenseTask.value?.status ?? '')) {
+    void store.ensureSenseTaskResult(taskId, true)
+  }
 }
 
 function handleRunTask(taskId: number, sceneId: number | null | undefined) {

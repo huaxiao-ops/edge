@@ -4018,6 +4018,24 @@ class PlatformStore:
 
     def _sumo_sensor_results(self, task_id: int, task: Dict[str, Any], binding: Dict[str, Any]) -> Dict[str, Any]:
         runtime = self.get_runtime(task_id)
+        status = str(task.get("status") or runtime.get("status") or "ready")
+        if status not in {"running", "done"} and not runtime.get("startedAt"):
+            runtime.update(
+                {
+                    "status": status,
+                    "source": "sumo-perception",
+                    "error": "感知任务尚未启动，暂无 SUMO 感知结果。",
+                    "updatedAt": now_ms(),
+                }
+            )
+            self._save_runtime(runtime)
+            return {
+                "task": runtime,
+                "frames": [],
+                "nextSince": runtime.get("cursor", -1),
+                "empty": True,
+                "view": build_sensor_result_view(task, runtime, None, binding, runtime.get("error") or ""),
+            }
         scene_id = task.get("sceneId") or (task.get("binding") or {}).get("sceneId")
         scene = self.get_scene(int(scene_id)) if scene_id not in (None, "") else None
         frame = None
