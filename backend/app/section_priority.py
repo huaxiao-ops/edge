@@ -98,11 +98,15 @@ def build_section_priority_runtime(
     playback = dict(playback_context or {})
     now = int(time.time() * 1000)
     started_at = int(playback.get("startedAt") or playback.get("playbackStartedAt") or now)
+    run_status = str(playback.get("runStatus") or "succeeded")
+    run_message = str(playback.get("runMessage") or "")
     sim_time = _current_sim_time(started_at)
-    summary = _build_section_control_summary(task, scene, binding, started_at, sim_time, simulation_frame)
+    summary = _build_section_control_summary(task, scene, binding, started_at, sim_time, simulation_frame, run_status, run_message)
     return {
         "taskId": task.get("id"),
         "status": "running",
+        "runStatus": run_status,
+        "runMessage": run_message,
         "startedAt": started_at,
         "updatedAt": now,
         "stoppedAt": None,
@@ -128,8 +132,19 @@ def refresh_section_priority_runtime(
 ) -> Dict[str, Any]:
     started_at = int(runtime.get("startedAt") or int(time.time() * 1000))
     binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else {}
-    next_runtime = build_section_priority_runtime(task, scene, binding, {"startedAt": started_at}, simulation_frame)
+    next_runtime = build_section_priority_runtime(
+        task,
+        scene,
+        binding,
+        {
+            "startedAt": started_at,
+            "runStatus": runtime.get("runStatus") or "succeeded",
+            "runMessage": runtime.get("runMessage") or "",
+        },
+        simulation_frame,
+    )
     next_runtime["controlCommand"] = runtime.get("controlCommand")
+    next_runtime["rerun"] = runtime.get("rerun")
     return next_runtime
 
 
@@ -174,6 +189,8 @@ def _build_section_control_summary(
     started_at: int,
     sim_time: float,
     simulation_frame: Optional[Dict[str, Any]] = None,
+    run_status: str = "succeeded",
+    run_message: str = "",
 ) -> Dict[str, Any]:
     rows = _load_section_rows()
     trials = rows["trials"]
@@ -207,7 +224,8 @@ def _build_section_control_summary(
         "sourceLabel": "SUMO output",
         "scope": "J9_to_J12 / J12 approach",
         "strategy": metrics.get("selectedStrategy") or "ext15_queue_first",
-        "runStatus": "succeeded",
+        "runStatus": run_status,
+        "runMessage": run_message,
         "media": simulation_frame.get("media") if isinstance(simulation_frame.get("media"), dict) else {},
         "metrics": metrics,
         "currentVehicleSpeeds": current_vehicle_speeds,

@@ -6,6 +6,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -2108,19 +2109,74 @@ class PlatformStore:
     ) -> Dict[str, Any]:
         if not scene:
             raise ValueError("区段保障控制任务未绑定场景。")
-        try:
-            rerun_section_priority_assets()
-            clear_sumo_perception_cache()
-            now = now_ms()
-            playback_context = self._section_priority_playback_context({"startedAt": now})
-            simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
-            runtime = build_section_priority_runtime(task, scene, binding, playback_context, simulation_frame)
-        except Exception as exc:
-            self.update_control_task(int(task.get("id") or 0), {"status": "ready"})
-            self._save_control_task_start_error(int(task.get("id") or 0), str(exc))
-            raise ValueError(str(exc))
+        now = now_ms()
+        playback_context = {
+            **self._section_priority_playback_context({"startedAt": now}),
+            "runStatus": "running",
+            "runMessage": "区段保障 SUMO 仿真重跑中。",
+        }
+        simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
+        runtime = build_section_priority_runtime(task, scene, binding, playback_context, simulation_frame)
         self._save_runtime(runtime)
+        self._start_section_priority_rerun_worker(int(task.get("id") or 0))
         return runtime
+
+    def _start_section_priority_rerun_worker(self, task_id: int) -> None:
+        thread = threading.Thread(
+            target=self._run_section_priority_rerun_worker,
+            args=(task_id,),
+            name=f"section-priority-rerun-{task_id}",
+            daemon=True,
+        )
+        thread.start()
+
+    def _run_section_priority_rerun_worker(self, task_id: int) -> None:
+        try:
+            result = rerun_section_priority_assets()
+            clear_sumo_perception_cache()
+            task = self.get_control_task(task_id)
+            if not task:
+                return
+            scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
+            if not scene:
+                return
+            runtime = self.get_runtime(task_id)
+            binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
+            runtime.update(
+                {
+                    "runStatus": "succeeded",
+                    "runMessage": result.get("message") or "区段保障 SUMO 仿真已完成。",
+                    "rerun": result,
+                    "updatedAt": now_ms(),
+                }
+            )
+            playback_context = self._section_priority_playback_context(runtime)
+            simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
+            refreshed = refresh_section_priority_runtime(task, scene, runtime, simulation_frame)
+            refreshed["rerun"] = result
+            self._save_runtime(refreshed)
+        except Exception as exc:
+            task = self.get_control_task(task_id)
+            if task:
+                self.update_control_task(task_id, {"status": "ready"})
+            runtime = self.get_runtime(task_id)
+            runtime.update(
+                {
+                    "status": "ready",
+                    "runStatus": "error",
+                    "runMessage": str(exc),
+                    "error": str(exc),
+                    "updatedAt": now_ms(),
+                    "stoppedAt": now_ms(),
+                }
+            )
+            latest_frame = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
+            summary = latest_frame.get("summary") if isinstance(latest_frame.get("summary"), dict) else {}
+            section_control = summary.get("sectionControl") if isinstance(summary.get("sectionControl"), dict) else {}
+            if section_control:
+                section_control["runStatus"] = "error"
+                section_control["runMessage"] = str(exc)
+            self._save_runtime(runtime)
 
     def rerun_section_priority_control_task(self, task_id: int) -> Dict[str, Any]:
         task = self.get_control_task(task_id)
