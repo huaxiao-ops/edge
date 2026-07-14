@@ -113,8 +113,6 @@ export async function apiFetch(pathOrUrl: string, init: ApiFetchOptions = {}) {
   const { timeoutMs = DEFAULT_API_TIMEOUT_MS, dedupeKey, signal, ...fetchInit } = init
   const url = resolveApiUrl(pathOrUrl)
   const key = dedupeKey ?? buildApiRequestKey(url, fetchInit)
-  const previous = inFlightApiRequests.get(key)
-  if (previous) previous.abort()
 
   const controller = new AbortController()
   let timeoutId: number | null = null
