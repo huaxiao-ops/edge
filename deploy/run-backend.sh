@@ -17,5 +17,8 @@ python -m pip install -r requirements.txt
 export CLAWTLC_DB_PATH="${CLAWTLC_DB_PATH:-$ROOT_DIR/backend/instance/clawtlc.sqlite3}"
 export CLAWTLC_STATIC_ROOT="${CLAWTLC_STATIC_ROOT:-$ROOT_DIR/frontend/public}"
 export CLAWTLC_UPLOAD_ROOT="${CLAWTLC_UPLOAD_ROOT:-$ROOT_DIR/backend/instance/uploads}"
+if [ -d /usr/share/sumo ]; then
+  export SUMO_HOME="${SUMO_HOME:-/usr/share/sumo}"
+fi
 
-exec python -m app --host 0.0.0.0 --port "${CLAWTLC_BACKEND_PORT:-5010}"
+exec waitress-serve --host=0.0.0.0 --port="${CLAWTLC_BACKEND_PORT:-5010}" wsgi:app

@@ -7,7 +7,7 @@ import type {
   SceneDevice,
   TaskRecord,
 } from '../data/monitorData'
-import { getMonitorApiBaseUrl, resolveMonitorAssetUrl } from './workspaceApi'
+import { apiFetch, resolveMonitorAssetUrl } from './workspaceApi'
 
 interface PerceptionEnvelope {
   ok: boolean
@@ -308,7 +308,7 @@ interface SensorTaskDraftCheck extends Partial<TaskRecord> {
 }
 
 function getPerceptionApiUrl(path: string) {
-  return `${getMonitorApiBaseUrl()}${path}`
+  return path
 }
 
 async function readEnvelope<T extends PerceptionEnvelope>(response: Response): Promise<T> {
@@ -331,7 +331,7 @@ async function readEnvelope<T extends PerceptionEnvelope>(response: Response): P
 }
 
 async function requestPerception<T extends PerceptionEnvelope>(path: string, init?: RequestInit) {
-  const response = await fetch(getPerceptionApiUrl(path), init)
+  const response = await apiFetch(getPerceptionApiUrl(path), init)
   return readEnvelope<T>(response)
 }
 

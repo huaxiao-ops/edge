@@ -1,4 +1,4 @@
-import { getMonitorApiBaseUrl } from './workspaceApi'
+import { apiFetch } from './workspaceApi'
 import type { WorkspaceTaskDraft } from './workspaceApi'
 import type { AlgoEntry, OptionItem, SceneDevice, TaskRecord } from '../data/monitorData'
 
@@ -686,7 +686,7 @@ export function createEmptyControlEffects(): ControlEffects {
 }
 
 export async function fetchLiveSignalReplay() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/control/signal/replay`)
+  const response = await apiFetch('/api/control/signal/replay')
   const payload = (await response.json().catch(() => null)) as ReplayEnvelope | null
   if (!response.ok || !payload?.ok || !payload.replay) {
     throw new Error(payload?.error || `信号回放接口请求失败: ${response.status}`)
@@ -700,7 +700,7 @@ export async function fetchLiveSignalView(frameIndex?: number) {
     params.set('frameIndex', String(frameIndex))
   }
   const suffix = params.toString() ? `?${params}` : ''
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/control/signal/view${suffix}`)
+  const response = await apiFetch(`/api/control/signal/view${suffix}`)
   const payload = (await response.json().catch(() => null)) as SignalViewEnvelope | null
   if (!response.ok || !payload?.ok || !payload.view) {
     throw new Error(payload?.error || `信号视图接口请求失败: ${response.status}`)
@@ -714,7 +714,7 @@ export async function fetchControlEffects(algoKey: string | undefined | null) {
     params.set('algoKey', algoKey)
   }
   const suffix = params.toString() ? `?${params}` : ''
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/effects${suffix}`)
+  const response = await apiFetch(`/api/controller/effects${suffix}`)
   const payload = (await response.json().catch(() => null)) as EffectsEnvelope | null
   if (!response.ok || !payload?.ok || !payload.effects) {
     throw new Error(payload?.error || `控制效果接口请求失败: ${response.status}`)
@@ -723,7 +723,7 @@ export async function fetchControlEffects(algoKey: string | undefined | null) {
 }
 
 export async function fetchSignalStatus() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/status`)
+  const response = await apiFetch('/api/status', { dedupeKey: 'GET /api/status' })
   const payload = (await response.json().catch(() => null)) as SignalStatusEnvelope | null
   if (!response.ok || !payload?.ok || !payload.status) {
     throw new Error(payload?.error || `信号状态接口请求失败: ${response.status}`)
@@ -732,7 +732,7 @@ export async function fetchSignalStatus() {
 }
 
 export async function fetchSignalDeviceStatus(deviceId: string) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/signals/${encodeURIComponent(deviceId)}/status`)
+  const response = await apiFetch(`/api/controller/signals/${encodeURIComponent(deviceId)}/status`)
   const payload = (await response.json().catch(() => null)) as SignalDeviceStatusEnvelope | null
   if (!response.ok || !payload?.ok || !payload.status) {
     throw new Error(payload?.error || `信号机状态接口请求失败: ${response.status}`)
@@ -741,7 +741,7 @@ export async function fetchSignalDeviceStatus(deviceId: string) {
 }
 
 export async function requestGreenExtension(deviceId: string, input: { targetPhase: number; requestedSeconds: number }) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/signals/${encodeURIComponent(deviceId)}/green-extension`, {
+  const response = await apiFetch(`/api/controller/signals/${encodeURIComponent(deviceId)}/green-extension`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -757,7 +757,7 @@ export async function requestGreenExtension(deviceId: string, input: { targetPha
 
 export async function fetchControlCommands(limit = 50) {
   const params = new URLSearchParams({ limit: String(limit) })
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/commands?${params}`)
+  const response = await apiFetch(`/api/controller/commands?${params}`)
   const payload = (await response.json().catch(() => null)) as ControlCommandsEnvelope | null
   if (!response.ok || !payload?.ok || !payload.commands) {
     throw new Error(payload?.error || `控制命令列表接口请求失败: ${response.status}`)
@@ -767,7 +767,7 @@ export async function fetchControlCommands(limit = 50) {
 
 export async function fetchSignalCommands(deviceId: string, limit = 50) {
   const params = new URLSearchParams({ limit: String(limit) })
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/signals/${encodeURIComponent(deviceId)}/commands?${params}`)
+  const response = await apiFetch(`/api/controller/signals/${encodeURIComponent(deviceId)}/commands?${params}`)
   const payload = (await response.json().catch(() => null)) as ControlCommandsEnvelope | null
   if (!response.ok || !payload?.ok || !payload.commands) {
     throw new Error(payload?.error || `信号机命令列表接口请求失败: ${response.status}`)
@@ -776,7 +776,7 @@ export async function fetchSignalCommands(deviceId: string, limit = 50) {
 }
 
 export async function fetchControlSceneRuntime(sceneId: number) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/scenes/${sceneId}/runtime`)
+  const response = await apiFetch(`/api/controller/scenes/${sceneId}/runtime`)
   const payload = (await response.json().catch(() => null)) as ControlSceneRuntimeEnvelope | null
   if (!response.ok || !payload?.ok || !payload.runtime) {
     throw new Error(payload?.error || `控制运行上下文接口请求失败: ${response.status}`)
@@ -785,7 +785,7 @@ export async function fetchControlSceneRuntime(sceneId: number) {
 }
 
 export async function fetchControlTasks() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks`)
+  const response = await apiFetch('/api/controller/tasks')
   const payload = (await response.json().catch(() => null)) as ControlTasksEnvelope | null
   if (!response.ok || !payload?.ok || !payload.tasks) {
     throw new Error(payload?.error || `控制任务列表接口请求失败: ${response.status}`)
@@ -799,7 +799,7 @@ export async function fetchControlTaskDraft(input: { sceneId?: number | null } =
     params.set('sceneId', String(input.sceneId))
   }
   const suffix = params.toString() ? `?${params}` : ''
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/draft${suffix}`)
+  const response = await apiFetch(`/api/controller/tasks/draft${suffix}`)
   const payload = (await response.json().catch(() => null)) as ControlTaskDraftEnvelope | null
   if (!response.ok || !payload?.ok || !payload.draft) {
     throw new Error(payload?.error || `控制任务草稿接口请求失败: ${response.status}`)
@@ -808,7 +808,7 @@ export async function fetchControlTaskDraft(input: { sceneId?: number | null } =
 }
 
 export async function fetchControlTaskDraftView(input: { sceneId?: number | null; task?: Partial<WorkspaceTaskDraft & TaskRecord> }) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/draft/view`, {
+  const response = await apiFetch('/api/controller/tasks/draft/view', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -827,7 +827,7 @@ export async function fetchControlTaskDraftView(input: { sceneId?: number | null
 
 export async function checkControlTaskBinding(input: { taskId?: number; task?: Partial<WorkspaceTaskDraft & TaskRecord> }) {
   const taskId = input.taskId ?? input.task?.id ?? 0
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}/bindings/check`, {
+  const response = await apiFetch(`/api/controller/tasks/${taskId}/bindings/check`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -842,7 +842,7 @@ export async function checkControlTaskBinding(input: { taskId?: number; task?: P
 }
 
 export async function createControlTask(task: WorkspaceTaskDraft) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks`, {
+  const response = await apiFetch('/api/controller/tasks', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -857,7 +857,7 @@ export async function createControlTask(task: WorkspaceTaskDraft) {
 }
 
 export async function updateControlTask(taskId: number, task: Partial<TaskRecord>) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}`, {
+  const response = await apiFetch(`/api/controller/tasks/${taskId}`, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
@@ -872,7 +872,7 @@ export async function updateControlTask(taskId: number, task: Partial<TaskRecord
 }
 
 export async function deleteControlTask(taskId: number) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}`, {
+  const response = await apiFetch(`/api/controller/tasks/${taskId}`, {
     method: 'DELETE',
   })
   const payload = (await response.json().catch(() => null)) as ControlDeleteEnvelope | null
@@ -882,7 +882,7 @@ export async function deleteControlTask(taskId: number) {
 }
 
 async function updateControlTaskRuntime(taskId: number, action: 'start' | 'complete' | 'stop') {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}/${action}`, {
+  const response = await apiFetch(`/api/controller/tasks/${taskId}/${action}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -911,7 +911,9 @@ export function stopControlTask(taskId: number) {
 export async function fetchControlTaskView(taskId: number, featureKey: string) {
   const params = new URLSearchParams()
   params.set('featureKey', featureKey)
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/tasks/${taskId}/view?${params}`)
+  const response = await apiFetch(`/api/controller/tasks/${taskId}/view?${params}`, {
+    dedupeKey: `GET /api/controller/tasks/${taskId}/view`,
+  })
   const payload = (await response.json().catch(() => null)) as ControlTaskViewEnvelope | null
   if (!response.ok || !payload?.ok || !payload.view) {
     throw new Error(payload?.error || `控制任务视图接口请求失败: ${response.status}`)
@@ -925,7 +927,7 @@ export async function fetchControlPageView(input: { query?: string } = {}) {
     params.set('query', input.query.trim())
   }
   const suffix = params.toString() ? `?${params}` : ''
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/controller/page/view${suffix}`)
+  const response = await apiFetch(`/api/controller/page/view${suffix}`)
   const payload = (await response.json().catch(() => null)) as ControlPageViewEnvelope | null
   if (!response.ok || !payload?.ok || !payload.view) {
     throw new Error(payload?.error || `控制页视图接口请求失败: ${response.status}`)

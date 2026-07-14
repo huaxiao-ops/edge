@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="${CLAWTLC_PLATFORM_DIR:-/data/ClawTLC/clawtlc-platform}"
+BACKEND_PORT="${CLAWTLC_BACKEND_PORT:-5010}"
+FRONTEND_PORT="${CLAWTLC_FRONTEND_PORT:-5011}"
+LOG_DIR="$ROOT_DIR/backend/instance"
+TMPDIR="${TMPDIR:-/data/tmp}"
+
+export TMPDIR
+export PATH="$HOME/.local/bin:$PATH"
+export CLAWTLC_BACKEND_PORT="$BACKEND_PORT"
+export CLAWTLC_FRONTEND_PORT="$FRONTEND_PORT"
+export CLAWTLC_API_TARGET="${CLAWTLC_API_TARGET:-http://127.0.0.1:$BACKEND_PORT}"
+
+mkdir -p "$LOG_DIR" "$TMPDIR"
+cd "$ROOT_DIR"
+
+git pull --ff-only
+
+cd "$ROOT_DIR/backend"
+if [ ! -d .venv ]; then
+  python3 -m venv .venv
+fi
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+deactivate
+
+cd "$ROOT_DIR/frontend"
+npm ci
+VITE_MONITOR_API_BASE=same-origin npm run build
+
+stop_pidfile() {
+  local pidfile="$1"
+  if [ ! -f "$pidfile" ]; then
+    return
+  fi
+  local pid
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pidfile"
+}
+
+stop_port() {
+  local port="$1"
+  local pids
+  pids="$(lsof -ti tcp:"$port" 2>/dev/null || true)"
+  if [ -z "$pids" ] && command -v fuser >/dev/null 2>&1; then
+    pids="$(fuser "$port"/tcp 2>/dev/null || true)"
+  fi
+  if [ -n "$pids" ]; then
+    kill $pids 2>/dev/null || true
+    sleep 1
+    kill -9 $pids 2>/dev/null || true
+  fi
+}
+
+stop_pidfile "$LOG_DIR/backend-$BACKEND_PORT.pid"
+stop_pidfile "$LOG_DIR/frontend-$FRONTEND_PORT.pid"
+stop_port "$BACKEND_PORT"
+stop_port "$FRONTEND_PORT"
+
+cd "$ROOT_DIR"
+nohup deploy/run-backend.sh > "$LOG_DIR/backend-$BACKEND_PORT.log" 2>&1 &
+echo $! > "$LOG_DIR/backend-$BACKEND_PORT.pid"
+nohup deploy/run-frontend.sh > "$LOG_DIR/frontend-$FRONTEND_PORT.log" 2>&1 &
+echo $! > "$LOG_DIR/frontend-$FRONTEND_PORT.pid"
+
+sleep 2
+curl -fsS "http://127.0.0.1:$BACKEND_PORT/api/health" >/dev/null
+curl -fsS "http://127.0.0.1:$FRONTEND_PORT/" >/dev/null
+
+echo "deployed backend=$BACKEND_PORT frontend=$FRONTEND_PORT"

@@ -283,8 +283,20 @@ export const useMonitorStore = defineStore('monitor', () => {
   const controlDraft = ref<TaskDraft>(createInitialTaskDraft(platformConfig.value))
   const activeSenseTaskId = ref<number | null>(senseTasks.value[0]?.id ?? null)
   let clockId: number | null = null
+  let signalStatusBusy = false
+  const signalStatusRefreshMs = 2000
   let noticeTimer: number | null = null
   let adapterScenePageViewRequestId = 0
+  let sensorPageViewBusy = false
+  let controlPageViewBusy = false
+  let activeSceneRefreshTimer: number | null = null
+  let sensorPageRefreshTimer: number | null = null
+  let adapterPageRefreshTimer: number | null = null
+  let controlPageRefreshTimer: number | null = null
+  let computerRefreshTimer: number | null = null
+  const viewRefreshDebounceMs = 250
+  const controlTaskViewBusy: Record<string, boolean> = {}
+  const perceptionTaskResultBusy: Record<number, boolean> = {}
   const perceptionPollers: Record<number, number> = {}
   const controlTaskBusy = ref<Record<number, boolean>>({})
 
@@ -569,6 +581,15 @@ export const useMonitorStore = defineStore('monitor', () => {
 
   function setActiveTab(tab: TabKey) {
     activeTab.value = tab
+    const scene = activeScene.value
+    if (scene) {
+      scheduleTimer('activeScene', () => refreshActiveTabSceneState(scene), 0)
+    }
+    if (workspaceMode.value === 'remote' && tab === 'algo') {
+      scheduleTimer('computer', () => {
+        void refreshComputerView()
+      }, 0)
+    }
   }
 
   function setQuery(value: string) {
@@ -594,10 +615,13 @@ export const useMonitorStore = defineStore('monitor', () => {
 
   function setActiveSenseTask(id: number | null) {
     activeSenseTaskId.value = id
+    stopInactiveSensePolling(id)
     if (typeof id !== 'number') return
     const task = senseTasks.value.find((item) => item.id === id)
     if (task && !['running', 'done'].includes(task.status)) {
       clearPerceptionTaskState(id)
+    } else if (task?.status === 'running') {
+      startSensePolling(id)
     }
   }
 
@@ -827,6 +851,53 @@ export const useMonitorStore = defineStore('monitor', () => {
       uiNotice.value = null
       noticeTimer = null
     }, 2200)
+  }
+
+  function scheduleTimer(slot: 'activeScene' | 'sensorPage' | 'adapterPage' | 'controlPage' | 'computer', action: () => void, delay = viewRefreshDebounceMs) {
+    const current =
+      slot === 'activeScene'
+        ? activeSceneRefreshTimer
+        : slot === 'sensorPage'
+          ? sensorPageRefreshTimer
+          : slot === 'adapterPage'
+            ? adapterPageRefreshTimer
+            : slot === 'controlPage'
+              ? controlPageRefreshTimer
+              : computerRefreshTimer
+    if (current !== null) window.clearTimeout(current)
+    const next = window.setTimeout(() => {
+      if (slot === 'activeScene') activeSceneRefreshTimer = null
+      else if (slot === 'sensorPage') sensorPageRefreshTimer = null
+      else if (slot === 'adapterPage') adapterPageRefreshTimer = null
+      else if (slot === 'controlPage') controlPageRefreshTimer = null
+      else computerRefreshTimer = null
+      action()
+    }, delay)
+    if (slot === 'activeScene') activeSceneRefreshTimer = next
+    else if (slot === 'sensorPage') sensorPageRefreshTimer = next
+    else if (slot === 'adapterPage') adapterPageRefreshTimer = next
+    else if (slot === 'controlPage') controlPageRefreshTimer = next
+    else computerRefreshTimer = next
+  }
+
+  function refreshActiveTabSceneState(scene: SceneRecord) {
+    void ensureRoadnetLoaded(scene.roadnetId)
+    if (workspaceMode.value !== 'remote') return
+    if (activeTab.value === 'scene') {
+      void refreshSceneContext(scene.id)
+      void refreshAdapterScenePageView()
+      void refreshSpatialBindingCandidates(scene.id)
+      return
+    }
+    if (activeTab.value === 'sense') {
+      void refreshSensorSceneRuntime(scene.id)
+      void refreshSensorPageView()
+      return
+    }
+    if (activeTab.value === 'control') {
+      void refreshControlSceneRuntime(scene.id)
+      void refreshControlPageView()
+    }
   }
 
   function updateSceneDraft<K extends keyof SceneDraft>(key: K, value: SceneDraft[K]) {
@@ -2099,6 +2170,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshSensorSceneRuntime(sceneId: number) {
+    if (sensorSceneRuntimeLoading.value[sceneId]) {
+      return sensorSceneRuntimes.value[sceneId] ?? null
+    }
     sensorSceneRuntimeLoading.value = {
       ...sensorSceneRuntimeLoading.value,
       [sceneId]: true,
@@ -2134,6 +2208,8 @@ export const useMonitorStore = defineStore('monitor', () => {
       sensorPageViewError.value = ''
       return sensorPageView.value
     }
+    if (sensorPageViewBusy) return sensorPageView.value
+    sensorPageViewBusy = true
 
     try {
       const view = await fetchSensorPageView({
@@ -2149,6 +2225,8 @@ export const useMonitorStore = defineStore('monitor', () => {
     } catch (error) {
       sensorPageViewError.value = error instanceof Error ? error.message : '感知页面视图读取失败。'
       return null
+    } finally {
+      sensorPageViewBusy = false
     }
   }
 
@@ -2463,27 +2541,36 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshControlPageView() {
+    if (controlPageViewBusy) return true
+    controlPageViewBusy = true
     try {
       controlPageView.value = await fetchControlPageView({ query: query.value })
       return true
     } catch (error) {
       signalStatusError.value = error instanceof Error ? error.message : '控制页视图读取失败。'
       return false
+    } finally {
+      controlPageViewBusy = false
     }
   }
 
   async function refreshControlTaskView(task = activeControlTask.value, featureKey = activeControlFeatureKey.value) {
     if (!task) return false
+    const key = controlTaskViewKey(task.id, featureKey)
+    if (controlTaskViewBusy[key]) return true
+    controlTaskViewBusy[key] = true
     try {
       const view = await fetchControlTaskView(task.id, featureKey)
       controlTaskViews.value = {
         ...controlTaskViews.value,
-        [controlTaskViewKey(task.id, featureKey)]: view,
+        [key]: view,
       }
       return true
     } catch (error) {
       signalStatusError.value = error instanceof Error ? error.message : '控制任务视图读取失败。'
       return false
+    } finally {
+      controlTaskViewBusy[key] = false
     }
   }
 
@@ -2522,6 +2609,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshControlSceneRuntime(sceneId: number) {
+    if (controlRuntimeLoading.value[sceneId]) {
+      return controlSceneRuntimes.value[sceneId] ?? null
+    }
     controlRuntimeLoading.value = {
       ...controlRuntimeLoading.value,
       [sceneId]: true,
@@ -2644,7 +2734,20 @@ export const useMonitorStore = defineStore('monitor', () => {
     delete perceptionPollers[taskId]
   }
 
+  function stopInactiveSensePolling(activeTaskId = activeSenseTaskId.value) {
+    Object.keys(perceptionPollers).forEach((taskIdText) => {
+      const taskId = Number(taskIdText)
+      if (taskId !== activeTaskId) {
+        stopSensePolling(taskId)
+      }
+    })
+  }
+
   async function pollSenseTaskResult(taskId: number) {
+    if (activeSenseTaskId.value !== taskId || document.hidden || perceptionTaskResultBusy[taskId]) {
+      if (activeSenseTaskId.value !== taskId) stopSensePolling(taskId)
+      return false
+    }
     const task = senseTasks.value.find((item) => item.id === taskId)
     if (!task) {
       stopSensePolling(taskId)
@@ -2652,6 +2755,7 @@ export const useMonitorStore = defineStore('monitor', () => {
       return false
     }
 
+    perceptionTaskResultBusy[taskId] = true
     try {
       const result = await fetchPerceptionTaskResults(taskId, 1)
       applyPerceptionSnapshot(result.task)
@@ -2683,10 +2787,14 @@ export const useMonitorStore = defineStore('monitor', () => {
         [taskId]: error instanceof Error ? error.message : '感知结果读取失败。',
       }
       return false
+    } finally {
+      perceptionTaskResultBusy[taskId] = false
     }
   }
 
   function startSensePolling(taskId: number) {
+    if (activeSenseTaskId.value !== taskId) return
+    stopInactiveSensePolling(taskId)
     stopSensePolling(taskId)
     void pollSenseTaskResult(taskId).then((shouldContinue) => {
       if (!shouldContinue || perceptionPollers[taskId]) return
@@ -2703,6 +2811,7 @@ export const useMonitorStore = defineStore('monitor', () => {
       clearPerceptionTaskState(taskId)
       return false
     }
+    if (activeSenseTaskId.value !== taskId && !force) return !!perceptionFrames.value[taskId]
     return !force && perceptionFrames.value[taskId] ? true : pollSenseTaskResult(taskId)
   }
 
@@ -2772,11 +2881,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function resumeRunningSenseTasks() {
-    senseTasks.value
-      .filter((task) => task.status === 'running')
-      .forEach((task) => {
-        startSensePolling(task.id)
-      })
+    const taskId = activeSenseTaskId.value
+    if (typeof taskId === 'number' && senseTasks.value.some((task) => task.id === taskId && task.status === 'running')) {
+      startSensePolling(taskId)
+    }
   }
 
   async function removeTask(kind: 'sense' | 'control', taskId: number) {
@@ -2887,6 +2995,8 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshSignalStatus() {
+    if (signalStatusBusy || document.hidden) return
+    signalStatusBusy = true
     try {
       const status = await fetchSignalStatus()
       currentPhase.value = status.current_phase
@@ -2896,21 +3006,31 @@ export const useMonitorStore = defineStore('monitor', () => {
       advancePhase()
     } catch (error) {
       signalStatusError.value = error instanceof Error ? error.message : '信号状态接口请求失败。'
+    } finally {
+      signalStatusBusy = false
+    }
+  }
+
+  function handleClockVisibilityChange() {
+    if (!document.hidden) {
+      void refreshSignalStatus()
     }
   }
 
   function startClock() {
     if (clockId !== null) return
     void refreshSignalStatus()
+    document.addEventListener('visibilitychange', handleClockVisibilityChange)
     clockId = window.setInterval(() => {
       void refreshSignalStatus()
-    }, 1000)
+    }, signalStatusRefreshMs)
   }
 
   function stopClock() {
     if (clockId === null) return
     window.clearInterval(clockId)
     clockId = null
+    document.removeEventListener('visibilitychange', handleClockVisibilityChange)
   }
 
   async function ensureRoadnetLoaded(roadnetId: RoadnetId) {
@@ -2940,15 +3060,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     activeScene,
     (scene) => {
       if (scene) {
-        void ensureRoadnetLoaded(scene.roadnetId)
-        if (workspaceMode.value === 'remote') {
-          void refreshSceneContext(scene.id)
-          void refreshAdapterScenePageView()
-          void refreshSpatialBindingCandidates(scene.id)
-          void refreshSensorSceneRuntime(scene.id)
-          void refreshSensorPageView()
-          void refreshControlSceneRuntime(scene.id)
-        }
+        scheduleTimer('activeScene', () => refreshActiveTabSceneState(scene))
       }
     },
     { immediate: true },
@@ -2957,8 +3069,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   watch(
     () => [activeSceneId.value, query.value],
     () => {
-      if (workspaceMode.value === 'remote') {
-        void refreshAdapterScenePageView()
+      if (workspaceMode.value === 'remote' && activeTab.value === 'scene') {
+        scheduleTimer('adapterPage', () => {
+          void refreshAdapterScenePageView()
+        })
       }
     },
     { immediate: true },
@@ -2967,9 +3081,15 @@ export const useMonitorStore = defineStore('monitor', () => {
   watch(
     () => query.value,
     () => {
-      if (workspaceMode.value === 'remote') {
-        void refreshControlPageView()
-        void refreshComputerView()
+      if (workspaceMode.value === 'remote' && activeTab.value === 'control') {
+        scheduleTimer('controlPage', () => {
+          void refreshControlPageView()
+        })
+      }
+      if (workspaceMode.value === 'remote' && activeTab.value === 'algo') {
+        scheduleTimer('computer', () => {
+          void refreshComputerView()
+        })
       }
     },
   )
@@ -3005,9 +3125,11 @@ export const useMonitorStore = defineStore('monitor', () => {
     [activeSenseHotspotId, senseTasks],
     () => {
       const sceneId = activeScene.value?.id
-      if (sceneId && workspaceMode.value === 'remote') {
-        void refreshSensorSceneRuntime(sceneId)
-        void refreshSensorPageView()
+      if (sceneId && workspaceMode.value === 'remote' && activeTab.value === 'sense') {
+        scheduleTimer('sensorPage', () => {
+          void refreshSensorSceneRuntime(sceneId)
+          void refreshSensorPageView()
+        })
       }
     },
   )
@@ -3015,8 +3137,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   watch(
     () => [activeSenseTaskId.value, collapsed.value.sense.left, query.value],
     () => {
-      if (workspaceMode.value === 'remote') {
-        void refreshSensorPageView()
+      if (workspaceMode.value === 'remote' && activeTab.value === 'sense') {
+        scheduleTimer('sensorPage', () => {
+          void refreshSensorPageView()
+        })
       }
     },
     { immediate: true },
@@ -3107,7 +3231,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   watch(
     activeControlTask,
     (task) => {
-      void refreshControlTaskView(task)
+      if (activeTab.value === 'control') {
+        void refreshControlTaskView(task)
+      }
     },
     { immediate: true },
   )
@@ -3119,7 +3245,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   })
 
   watch(activeControlFeatureKey, () => {
-    void refreshControlTaskView()
+    if (activeTab.value === 'control') {
+      void refreshControlTaskView()
+    }
   })
 
   return {

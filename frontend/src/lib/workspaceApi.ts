@@ -57,6 +57,7 @@ export interface WorkspaceImportedSceneDraft extends WorkspaceSceneDraft {
 function getMonitorApiBase() {
   const fromEnv = String(import.meta.env.VITE_MONITOR_API_BASE ?? '').trim()
   if (fromEnv) {
+    if (fromEnv === 'same-origin') return ''
     return fromEnv.replace(/\/+$/, '')
   }
 
@@ -88,6 +89,64 @@ function getMonitorApiUrl(path: string) {
   return `${getMonitorApiBase()}${path}`
 }
 
+export interface ApiFetchOptions extends RequestInit {
+  timeoutMs?: number
+  dedupeKey?: string
+}
+
+const inFlightApiRequests = new Map<string, AbortController>()
+const DEFAULT_API_TIMEOUT_MS = 8000
+
+function buildApiRequestKey(url: string, init?: RequestInit) {
+  const method = String(init?.method ?? 'GET').toUpperCase()
+  const body = typeof init?.body === 'string' ? init.body : ''
+  return `${method} ${url} ${body}`
+}
+
+function resolveApiUrl(pathOrUrl: string) {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl
+  if (pathOrUrl.startsWith('/')) return getMonitorApiUrl(pathOrUrl)
+  return pathOrUrl
+}
+
+export async function apiFetch(pathOrUrl: string, init: ApiFetchOptions = {}) {
+  const { timeoutMs = DEFAULT_API_TIMEOUT_MS, dedupeKey, signal, ...fetchInit } = init
+  const url = resolveApiUrl(pathOrUrl)
+  const key = dedupeKey ?? buildApiRequestKey(url, fetchInit)
+  const previous = inFlightApiRequests.get(key)
+  if (previous) previous.abort()
+
+  const controller = new AbortController()
+  let timeoutId: number | null = null
+  const handleAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', handleAbort, { once: true })
+  }
+  if (timeoutMs > 0) {
+    timeoutId = window.setTimeout(() => controller.abort(), timeoutMs)
+  }
+  inFlightApiRequests.set(key, controller)
+
+  try {
+    return await fetch(url, {
+      ...fetchInit,
+      signal: controller.signal,
+    })
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`后端请求超时或已被新请求替换：${url}`)
+    }
+    throw error
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId)
+    if (signal) signal.removeEventListener('abort', handleAbort)
+    if (inFlightApiRequests.get(key) === controller) {
+      inFlightApiRequests.delete(key)
+    }
+  }
+}
+
 async function readEnvelope(response: Response) {
   let payload: WorkspaceEnvelope | null = null
 
@@ -111,10 +170,10 @@ async function readEnvelope(response: Response) {
 async function requestWorkspace(path: string, init?: RequestInit) {
   let response: Response
   try {
-    response = await fetch(getMonitorApiUrl(path), init)
+    response = await apiFetch(path, init)
   } catch (error) {
     if (error instanceof TypeError && /fetch/i.test(error.message)) {
-      throw new Error(`无法连接后端服务 ${getMonitorApiBaseUrl()}，请确认后端已启动后刷新页面。`)
+      throw new Error(`无法连接后端服务 ${getMonitorApiBaseUrl() || '同源 API'}，请确认后端已启动后刷新页面。`)
     }
     throw error
   }

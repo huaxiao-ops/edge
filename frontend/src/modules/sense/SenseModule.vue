@@ -127,7 +127,7 @@ const showSumoTablePanel = computed(
 const shouldRefreshSumoResult = computed(() => {
   const task = activeSenseTask.value
   if (!task) return false
-  if (!['running', 'done'].includes(task.status)) return false
+  if (task.status !== 'running') return false
   const text = [
     task.algoKey,
     task.algoName,

@@ -12,7 +12,7 @@ import type { RoadnetSceneAsset } from './sceneMap'
 import type { MonitorWorkspaceSnapshot } from './workspaceApi'
 import type { WorkspaceBuiltinSceneDraft } from './workspaceApi'
 import type { WorkspaceImportedSceneDraft } from './workspaceApi'
-import { getMonitorApiBaseUrl } from './workspaceApi'
+import { apiFetch } from './workspaceApi'
 
 export interface SceneContext {
   scene: SceneRecord
@@ -369,7 +369,7 @@ export interface AdapterSumoDraftInspectResult {
 interface SumoDraftInspectEnvelope extends AdapterEnvelope, AdapterSumoDraftInspectResult {}
 
 function getAdapterApiUrl(path: string) {
-  return `${getMonitorApiBaseUrl()}${path}`
+  return path
 }
 
 async function readEnvelope<T extends AdapterEnvelope>(response: Response): Promise<T> {
@@ -385,10 +385,10 @@ async function readEnvelope<T extends AdapterEnvelope>(response: Response): Prom
 
 async function requestAdapter<T extends AdapterEnvelope>(path: string, init?: RequestInit) {
   try {
-    return await readEnvelope<T>(await fetch(getAdapterApiUrl(path), init))
+    return await readEnvelope<T>(await apiFetch(getAdapterApiUrl(path), init))
   } catch (error) {
     if (error instanceof TypeError && /fetch/i.test(error.message)) {
-      throw new Error(`无法连接后端服务 ${getMonitorApiBaseUrl()}，请确认后端已启动后刷新页面。`)
+      throw new Error('无法连接后端服务，请确认后端已启动后刷新页面。')
     }
     throw error
   }

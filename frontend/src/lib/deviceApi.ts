@@ -1,4 +1,4 @@
-import { getMonitorApiBaseUrl } from './workspaceApi'
+import { apiFetch } from './workspaceApi'
 
 export interface DeviceCheckResult {
   ok: boolean
@@ -8,11 +8,11 @@ export interface DeviceCheckResult {
 }
 
 function getDeviceApiUrl(path: string) {
-  return `${getMonitorApiBaseUrl()}${path}`
+  return path
 }
 
 export async function checkDeviceConnection(endpoint: string, proto: string) {
-  const response = await fetch(getDeviceApiUrl('/api/monitor/devices/check'), {
+  const response = await apiFetch(getDeviceApiUrl('/api/monitor/devices/check'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

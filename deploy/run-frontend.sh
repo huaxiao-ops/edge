@@ -5,6 +5,7 @@ ROOT_DIR="${CLAWTLC_PLATFORM_DIR:-/data/ClawTLC/clawtlc-platform}"
 cd "$ROOT_DIR/frontend"
 
 export TMPDIR="${TMPDIR:-/data/tmp}"
+export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$TMPDIR"
 
 if [ ! -d dist ]; then
@@ -12,4 +13,5 @@ if [ ! -d dist ]; then
   exit 1
 fi
 
-exec python3 -m http.server "${CLAWTLC_FRONTEND_PORT:-5011}" --bind 0.0.0.0 --directory "$ROOT_DIR/frontend/dist"
+export CLAWTLC_API_TARGET="${CLAWTLC_API_TARGET:-http://127.0.0.1:${CLAWTLC_BACKEND_PORT:-5010}}"
+exec npm run serve:prod

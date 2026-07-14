@@ -1,5 +1,5 @@
 import type { AlgoEntry } from '../data/monitorData'
-import { getMonitorApiBaseUrl } from './workspaceApi'
+import { apiFetch } from './workspaceApi'
 
 interface ComputerEnvelope {
   ok: boolean
@@ -148,25 +148,25 @@ async function readComputerEnvelope<T extends ComputerEnvelope>(response: Respon
 }
 
 export async function fetchComputerAlgorithms() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/algorithms`)
+  const response = await apiFetch('/api/computer/algorithms')
   const payload = await readComputerEnvelope<AlgorithmsEnvelope>(response)
   return payload.algorithms
 }
 
 export async function fetchComputerResources() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/resources`)
+  const response = await apiFetch('/api/computer/resources')
   const payload = await readComputerEnvelope<ResourcesEnvelope>(response)
   return payload.resources
 }
 
 export async function fetchComputerRunners() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/runners`)
+  const response = await apiFetch('/api/computer/runners')
   const payload = await readComputerEnvelope<RunnersEnvelope>(response)
   return payload.runners
 }
 
 export async function fetchComputerWorker() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/worker`)
+  const response = await apiFetch('/api/computer/worker')
   const payload = await readComputerEnvelope<WorkerEnvelope>(response)
   return payload.worker
 }
@@ -177,20 +177,20 @@ export async function fetchComputerPageView(input: { limit?: number; query?: str
   if (input.query?.trim()) {
     params.set('query', input.query.trim())
   }
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/page/view?${params}`)
+  const response = await apiFetch(`/api/computer/page/view?${params}`)
   const payload = await readComputerEnvelope<PageViewEnvelope>(response)
   return payload.view
 }
 
 export async function fetchComputerJobs(limit = 20) {
   const params = new URLSearchParams({ limit: String(limit) })
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/jobs?${params}`)
+  const response = await apiFetch(`/api/computer/jobs?${params}`)
   const payload = await readComputerEnvelope<JobsEnvelope>(response)
   return payload.jobs
 }
 
 export async function createComputerJob(algorithmKey: string, params: Record<string, unknown> = {}) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/jobs`, {
+  const response = await apiFetch('/api/computer/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ algorithmKey, params }),
@@ -200,7 +200,7 @@ export async function createComputerJob(algorithmKey: string, params: Record<str
 }
 
 export async function runComputerJob(jobId: string) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/jobs/${encodeURIComponent(jobId)}/run`, {
+  const response = await apiFetch(`/api/computer/jobs/${encodeURIComponent(jobId)}/run`, {
     method: 'POST',
   })
   const payload = await readComputerEnvelope<JobEnvelope>(response)
@@ -208,7 +208,7 @@ export async function runComputerJob(jobId: string) {
 }
 
 export async function tickComputerJob(jobId: string) {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/computer/jobs/${encodeURIComponent(jobId)}/tick`, {
+  const response = await apiFetch(`/api/computer/jobs/${encodeURIComponent(jobId)}/tick`, {
     method: 'POST',
   })
   const payload = await readComputerEnvelope<JobEnvelope>(response)

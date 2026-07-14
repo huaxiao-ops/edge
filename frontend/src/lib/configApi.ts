@@ -6,7 +6,7 @@ import type {
   SenseDeviceCategory,
   SignalHeadConfig,
 } from '../data/monitorData'
-import { getMonitorApiBaseUrl } from './workspaceApi'
+import { apiFetch } from './workspaceApi'
 
 export interface PlatformConfig {
   version: number
@@ -36,7 +36,7 @@ interface ConfigEnvelope {
 }
 
 export async function fetchPlatformConfig() {
-  const response = await fetch(`${getMonitorApiBaseUrl()}/api/config`)
+  const response = await apiFetch('/api/config')
   let payload: ConfigEnvelope | null = null
 
   try {

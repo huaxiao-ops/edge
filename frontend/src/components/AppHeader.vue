@@ -4,7 +4,7 @@ import { useMonitorStore } from '../stores/monitor'
 import { getMonitorApiBaseUrl } from '../lib/workspaceApi'
 
 const store = useMonitorStore()
-const backendLabel = computed(() => (store.workspaceMode === 'local' ? '本地持久化' : getMonitorApiBaseUrl()))
+const backendLabel = computed(() => (store.workspaceMode === 'local' ? '本地持久化' : getMonitorApiBaseUrl() || '同源 API'))
 const workspaceStatus = computed(() => {
   if (!store.workspaceReady) return '工作区加载中'
   if (store.workspaceSaving) return '正在保存'
