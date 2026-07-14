@@ -30,6 +30,11 @@ function isProxyPath(pathname) {
 }
 
 function sendText(response, status, text) {
+  if (response.destroyed || response.writableEnded) return
+  if (response.headersSent) {
+    response.end()
+    return
+  }
   response.writeHead(status, {
     'Content-Type': 'text/plain; charset=utf-8',
     'Content-Length': Buffer.byteLength(text),
@@ -65,6 +70,7 @@ function serveStatic(request, response) {
 
 function proxyRequest(clientRequest, clientResponse) {
   const target = new URL(clientRequest.url || '/', apiTarget)
+  let proxyResponseStarted = false
   const proxy = httpRequest(
     {
       protocol: target.protocol,
@@ -79,14 +85,33 @@ function proxyRequest(clientRequest, clientResponse) {
       timeout: Number(process.env.CLAWTLC_PROXY_TIMEOUT_MS || 15000),
     },
     (proxyResponse) => {
+      proxyResponseStarted = true
+      if (clientResponse.destroyed || clientResponse.writableEnded) {
+        proxyResponse.resume()
+        return
+      }
       clientResponse.writeHead(proxyResponse.statusCode || 502, proxyResponse.headers)
       proxyResponse.pipe(clientResponse)
     },
   )
+  clientRequest.on('aborted', () => {
+    proxy.destroy()
+  })
+  clientResponse.on('close', () => {
+    if (!clientResponse.writableEnded) {
+      proxy.destroy()
+    }
+  })
   proxy.on('timeout', () => {
     proxy.destroy(new Error('API proxy timeout'))
   })
   proxy.on('error', (error) => {
+    if (proxyResponseStarted || clientResponse.headersSent) {
+      if (!clientResponse.destroyed && !clientResponse.writableEnded) {
+        clientResponse.end()
+      }
+      return
+    }
     sendText(clientResponse, 502, `API proxy error: ${error.message}`)
   })
   clientRequest.pipe(proxy)
