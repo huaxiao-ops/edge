@@ -56,6 +56,7 @@ from .sumo_perception import (
     sumo_perception_config,
 )
 from .sumo_runtime_stream import SumoRuntimeManager
+from .station_priority_runtime_adapter import StationPriorityRuntimeManager
 
 
 WORKSPACE_VERSION = 1
@@ -122,6 +123,7 @@ class PlatformStore:
             on_persist=self._persist_live_sumo_frame,
             on_status=self._update_live_sumo_status,
         )
+        self.station_priority_runtime = StationPriorityRuntimeManager(self.sumo_runtime)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
         self.init_schema()
@@ -2380,11 +2382,20 @@ class PlatformStore:
             if int(task.get("sceneId") or 0) != scene_id or str(task.get("status") or "") != "running":
                 continue
             try:
-                self.get_control_runtime_for_view(task)
+                runtime = self.get_runtime(int(task.get("id") or 0))
+                if self._is_station_priority_control_task(task, self.get_scene(scene_id)):
+                    control_run_id = str(runtime.get("controlRunId") or "")
+                    if control_run_id and self.station_priority_runtime.has(control_run_id):
+                        self._tick_station_priority_control_task(task, self.get_scene(scene_id) or {}, runtime)
+                elif self._is_section_priority_control_task(task, self.get_scene(scene_id)):
+                    scene = self.get_scene(scene_id) or {}
+                    refreshed = refresh_section_priority_runtime(task, scene, runtime, {}, sim_time_s=sim_time)
+                    self._save_runtime(refreshed)
             except Exception as exc:
                 message = "控制任务消费 SUMO 实时帧失败：%s" % exc
                 self.update_control_task(int(task.get("id") or 0), {"status": "error"})
                 runtime = self.get_runtime(int(task.get("id") or 0))
+                self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
                 runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
                 self._save_runtime(runtime)
 
@@ -2451,6 +2462,8 @@ class PlatformStore:
                 }
             )
             self._save_runtime(runtime)
+        if status in {"done", "error", "stopped"}:
+            self.station_priority_runtime.stop_scene(scene_id)
 
     def get_sumo_runtime_map_config(self, scene_id: int) -> Dict[str, Any]:
         scene = self.get_scene(scene_id)
@@ -2936,50 +2949,22 @@ class PlatformStore:
             raise ValueError("进出站保障控制启动前需要持续运行的 SUMO 感知流。")
         stream = self._refresh_sumo_perception_stream(scene, stream)
         control_run_id = "station-control-%s-%s" % (task.get("id"), now)
-        playback_context = {
-            "playbackStartedAt": stream.get("startedAt") or now,
-            "startedAt": stream.get("startedAt") or now,
-            "playbackTimeCompensationS": STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
-            "playbackStepS": STATION_PRIORITY_PLAYBACK_STEP_S,
-            "playbackSpeed": STATION_PRIORITY_PLAYBACK_SPEED,
-            "perceptionRunId": stream.get("runId"),
-            "controlRunId": control_run_id,
-        }
         context = self._sumo_control_context_from_perception_stream(scene, stream)
         context["controlRunId"] = control_run_id
-        simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
-        commands, effects, control_cases, classification_groups = self._station_priority_control_tables(task, binding, context)
         current_sim_time = float(context.get("simTimeS") or 0)
-        visible_control_cases = self._station_priority_visible_classification_rows(
-            control_cases,
-            context,
-            current_sim_time,
-        )
-        visible_commands = self._station_priority_visible_command_rows(commands, current_sim_time, visible_control_cases)
-        visible_effects = self._station_priority_visible_effect_rows(effects, visible_commands, current_sim_time)
-        visible_classification_groups = self._station_priority_classification_groups(visible_control_cases)
-        created_commands = self._execute_station_priority_visible_commands(
-            visible_commands,
-            task,
-            binding,
-            control_run_id,
-            now,
-        )
-        primary_command = created_commands[0] if created_commands else {}
         latest_frame = self._station_priority_control_frame(
             task,
             binding,
             context,
-            visible_commands,
-            visible_effects,
-            simulation_frame,
-            all_commands=commands,
-            all_effects=effects,
-            control_cases=visible_control_cases,
-            classification_groups=visible_classification_groups,
-            all_control_cases=control_cases,
+            [],
+            [],
+            {},
+            all_commands=[],
+            all_effects=[],
+            control_cases=[],
+            classification_groups=self._station_priority_classification_groups([]),
+            all_control_cases=[],
         )
-        latest_frame = self._attach_control_command_to_frame(latest_frame, primary_command)
         runtime = {
             "taskId": task.get("id"),
             "status": "running",
@@ -2988,10 +2973,10 @@ class PlatformStore:
             "stoppedAt": None,
             "cursor": int(context.get("simTimeS") or 0),
             "latestFrame": latest_frame,
-            "source": "station-priority-control",
+            "source": "station-priority-live-algorithm",
             "error": "",
             "binding": binding,
-            "controlCommand": self._control_command_summary(primary_command),
+            "controlCommand": {},
             "controlRunId": control_run_id,
             "perceptionRunId": stream.get("runId"),
             "currentSimTimeS": current_sim_time,
@@ -2999,34 +2984,368 @@ class PlatformStore:
             "runStatus": "running",
             "playbackStartedAt": stream.get("startedAt") or now,
         }
-        self._save_runtime(runtime)
-        self._record_station_control_logs(control_run_id, task, visible_commands, visible_effects, visible_control_cases, current_sim_time)
-        self._record_station_priority_control_result(task, visible_commands, visible_effects, primary_command)
-        return runtime
+        try:
+            self.station_priority_runtime.start(
+                int(scene.get("id") or 0),
+                int(task.get("id") or 0),
+                control_run_id,
+                str(stream.get("runId") or ""),
+            )
+            self._save_runtime(runtime)
+            return self._tick_station_priority_control_task(task, scene, runtime)
+        except Exception as exc:
+            self.station_priority_runtime.stop(control_run_id)
+            self.update_control_task(int(task.get("id") or 0), {"status": "ready"})
+            runtime.update(
+                {
+                    "status": "ready",
+                    "updatedAt": now_ms(),
+                    "stoppedAt": now_ms(),
+                    "runStatus": "error",
+                    "error": "进出站保障实时算法启动失败：%s" % exc,
+                }
+            )
+            self._save_runtime(runtime)
+            raise
 
     def get_control_runtime_for_view(self, task: Dict[str, Any]) -> Dict[str, Any]:
-        task_id = int(task.get("id") or 0)
-        runtime = self.get_runtime(task_id)
-        scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
-        if (
-            scene
-            and self._is_station_priority_control_task(task, scene)
-            and str(task.get("status") or "") == "running"
-            and str(runtime.get("status") or "") == "running"
-        ):
-            return self._refresh_station_priority_control_runtime(task, scene, runtime)
-        if (
-            scene
-            and self._is_section_priority_control_task(task, scene)
-            and str(task.get("status") or "") == "running"
-            and str(runtime.get("status") or "") == "running"
-        ):
-            binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
-            live_frame = self.latest_sumo_runtime_frame(int(scene.get("id") or 0))
-            sim_time_s = self._optional_float(live_frame.get("simTimeS"))
-            refreshed = refresh_section_priority_runtime(task, scene, runtime, {}, sim_time_s=sim_time_s)
-            self._save_runtime(refreshed)
-            return refreshed
+        return self.get_runtime(int(task.get("id") or 0))
+
+    def _station_priority_sqlite_snapshot(
+        self,
+        stream: Dict[str, Any],
+        control_run_id: str,
+    ) -> Dict[str, Any]:
+        run_id = str(stream.get("runId") or "")
+        sim_time = float(stream.get("simTimeS") or 0.0)
+        return {
+            "simTimeS": sim_time,
+            "perceptionRunId": run_id,
+            "controlRunId": control_run_id,
+            "vehicles": self._perceived_payloads_at_time("perceived_motion_state", run_id, sim_time),
+            "lanes": self._perceived_payloads_at_time("perceived_lane_state", run_id, sim_time),
+            "signals": self._perceived_payloads_at_time("perceived_signal_state", run_id, sim_time),
+        }
+
+    def _station_priority_algorithm_cases(
+        self,
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        result: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        target = binding.get("controlTarget") if isinstance(binding.get("controlTarget"), dict) else {}
+        device_label = str(target.get("label") or target.get("deviceId") or "SUMO/信号控制接口")
+        parameter_values = self._station_priority_parameter_values(task, binding)
+        rows: List[Dict[str, Any]] = []
+        for decision in result.get("decisions") or []:
+            status = self._station_priority_status_from_prediction(str(decision.get("predicted_status") or ""))
+            if not status:
+                continue
+            row = self._station_priority_case_from_decision(
+                decision,
+                status,
+                device_label,
+                8,
+                parameter_values,
+            )
+            row["source"] = "v3_03-live-algorithm"
+            rows.append(row)
+        return sorted(rows, key=lambda item: str(item.get("pairId") or ""))
+
+    def _station_priority_algorithm_commands(
+        self,
+        result: Dict[str, Any],
+        cases: List[Dict[str, Any]],
+        control_run_id: str,
+    ) -> List[Dict[str, Any]]:
+        case_by_pair = {str(item.get("pairId") or ""): item for item in cases}
+        rows: List[Dict[str, Any]] = []
+        for raw in result.get("commands") or []:
+            command_type = str(raw.get("command_type") or "")
+            if not command_type or command_type == "MONITOR_ONLY":
+                continue
+            pair_id = str(raw.get("pair_id") or "")
+            case = case_by_pair.get(pair_id) or {}
+            source_decision_id = str(raw.get("source_decision_id") or raw.get("command_id") or "")
+            bus_id = str(raw.get("bus_id") or "")
+            trigger = float(raw.get("timestamp") or raw.get("sim_time_s") or 0.0)
+            requested = int(float(raw.get("requested_extension_s") or 0))
+            hold_seconds = int(float(raw.get("duration_s") or 0)) if command_type == "HOLD_COMMAND" else 0
+            speed_mps = self._optional_float(raw.get("target_speed_mps"))
+            if command_type == "SIGNAL_PRIORITY_REQUEST":
+                command_text = "绿灯延长 +%ss" % requested
+                items = [{"label": "绿灯延长", "value": "+%ss" % requested, "tone": "good"}]
+                station_name = "J9信号路口"
+            elif command_type == "SPEED_GUIDANCE_COMMAND":
+                speed_kph = round(float(speed_mps or 0) * 3.6, 1)
+                command_text = "速度引导 %.1fkm/h" % speed_kph
+                items = [{"label": "速度引导", "value": "%.1fkm/h" % speed_kph, "tone": "good"}]
+                station_name = "J9上游控制区"
+            else:
+                command_text = "驻站等待 %ss" % hold_seconds
+                items = [{"label": "驻站等待", "value": "%ss" % hold_seconds, "tone": "warn"}]
+                station_name = "J9上游虚拟站"
+            execution_status = str(raw.get("execution_status") or "pending")
+            reject_reason = str(raw.get("reject_reason") or "")
+            rows.append(
+                {
+                    "commandId": "station-live-%s-%s-%s" % (
+                        safe_id(control_run_id),
+                        safe_id(source_decision_id),
+                        safe_id(command_type),
+                    ),
+                    "caseId": case.get("caseId") or "",
+                    "pairId": pair_id,
+                    "busId": bus_id,
+                    "frontBusId": case.get("frontBusId") or "",
+                    "stationName": station_name,
+                    "triggerSimTimeS": round(trigger, 1),
+                    "triggerTime": "仿真 %.1fs" % trigger,
+                    "target": "SUMO/TraCI",
+                    "targetPhase": 0,
+                    "classification": case.get("status") or "",
+                    "classificationLabel": case.get("statusLabel") or "",
+                    "tone": case.get("tone") or "normal",
+                    "actionType": case.get("actionType") or "",
+                    "command": command_text,
+                    "commandItems": items,
+                    "requestedSeconds": requested,
+                    "holdSeconds": hold_seconds,
+                    "targetSpeedMps": speed_mps,
+                    "targetSpeedKph": round(float(speed_mps or 0) * 3.6, 1) if speed_mps is not None else None,
+                    "signalRequest": command_type == "SIGNAL_PRIORITY_REQUEST",
+                    "status": execution_status,
+                    "statusLabel": "已执行" if execution_status in {"accepted", "applied", "assumed_accepted"} else "已拒绝" if execution_status == "rejected" else "待执行",
+                    "instruction": command_text,
+                    "reason": reject_reason or str(raw.get("reason") or ""),
+                    "sourceDecisionId": source_decision_id,
+                    "executionStatus": execution_status,
+                    "rejectReason": reject_reason,
+                    "previousNextSwitchSimTimeS": raw.get("previousNextSwitchSimTimeS"),
+                    "nextSwitchSimTimeS": raw.get("nextSwitchSimTimeS"),
+                    "platformAck": raw.get("platform_ack") or {},
+                }
+            )
+        return sorted(rows, key=lambda item: (float(item.get("triggerSimTimeS") or 0), str(item.get("commandId") or "")))
+
+    def _station_priority_algorithm_effects(
+        self,
+        result: Dict[str, Any],
+        cases: List[Dict[str, Any]],
+        commands: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        case_by_pair = {str(item.get("pairId") or ""): item for item in cases}
+        command_by_pair = {str(item.get("pairId") or ""): item for item in commands}
+        effects: List[Dict[str, Any]] = []
+        for record in result.get("pairRecords") or []:
+            actual = self._optional_float(record.get("actual_headway_after_control_s"))
+            if actual is None:
+                continue
+            pair_id = str(record.get("pair_id") or "")
+            case = case_by_pair.get(pair_id) or {}
+            command = command_by_pair.get(pair_id) or {}
+            expected = self._optional_float(record.get("expected_headway_after_control_s"))
+            recovered = 150.0 <= actual <= 210.0
+            effects.append(
+                {
+                    "commandId": command.get("commandId") or "",
+                    "caseId": case.get("caseId") or "",
+                    "pairId": pair_id,
+                    "busId": record.get("rear_bus_id") or case.get("busId") or "",
+                    "stationName": "J9进出站走廊",
+                    "classification": case.get("status") or "",
+                    "classificationLabel": case.get("statusLabel") or "",
+                    "commandSummary": command.get("command") or "仅监测",
+                    "expectedHeadwayS": expected,
+                    "actualHeadwayS": actual,
+                    "optimizationSeconds": round(abs(actual - expected), 1) if expected is not None else 0.0,
+                    "optimizationTime": "时距 %.1fs" % actual,
+                    "effective": recovered,
+                    "result": "有效" if recovered else "未恢复",
+                    "evidence": "两车均到达下游站，实际时距 %.1fs%s。" % (
+                        actual,
+                        "，已恢复到150-210s区间" if recovered else "",
+                    ),
+                }
+            )
+        return effects
+
+    def _record_station_algorithm_logs(
+        self,
+        run_id: str,
+        task: Dict[str, Any],
+        log_rows: Dict[str, List[Dict[str, Any]]],
+    ) -> None:
+        if not run_id:
+            return
+        created_at = now_ms()
+        with self.connect() as conn:
+            for kind, rows in log_rows.items():
+                for index, row in enumerate(rows):
+                    sim_time = self._float_or_default(row.get("sim_time_s", row.get("timestamp")), 0.0)
+                    entity_id = ":".join(
+                        str(value)
+                        for value in (
+                            row.get("bus_id") or row.get("vehicle_id") or "",
+                            row.get("pair_id") or "",
+                            row.get("command_type") or row.get("candidate_action") or row.get("event_type") or "",
+                            row.get("source_decision_id") or row.get("command_id") or index,
+                        )
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO control_runtime_logs(run_id, task_id, scene_id, kind, sim_time_s, entity_id, payload_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(run_id, kind, sim_time_s, entity_id) DO UPDATE SET
+                            payload_json = excluded.payload_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            run_id,
+                            int(task.get("id") or 0),
+                            task.get("sceneId"),
+                            kind,
+                            sim_time,
+                            entity_id,
+                            json_dumps(row),
+                            created_at,
+                            created_at,
+                        ),
+                    )
+
+    def _mirror_station_algorithm_signal_commands(
+        self,
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        control_run_id: str,
+        log_rows: Dict[str, List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        target = binding.get("controlTarget") if isinstance(binding.get("controlTarget"), dict) else {}
+        command_lookup = {
+            (str(row.get("source_decision_id") or ""), str(row.get("command_type") or "")): row
+            for row in log_rows.get("command") or []
+        }
+        mirrored = []
+        for execution in log_rows.get("execution") or []:
+            if str(execution.get("command_type") or "") != "SIGNAL_PRIORITY_REQUEST":
+                continue
+            source_decision_id = str(execution.get("source_decision_id") or "")
+            raw = command_lookup.get((source_decision_id, "SIGNAL_PRIORITY_REQUEST")) or {}
+            command_id = "station-live-%s-%s-signal" % (safe_id(control_run_id), safe_id(source_decision_id))
+            existing = self.get_control_command(command_id)
+            if existing:
+                mirrored.append(existing)
+                continue
+            ack = execution.get("platform_ack") if isinstance(execution.get("platform_ack"), dict) else {}
+            record = self.create_control_command(
+                {
+                    "commandId": command_id,
+                    "deviceId": str(target.get("deviceId") or target.get("targetId") or "sumo-traci"),
+                    "type": "green-extension",
+                    "targetPhase": 0,
+                    "requestedSeconds": int(float(raw.get("requested_extension_s") or 0)),
+                    "status": str(execution.get("execution_status") or "rejected"),
+                    "ack": ack or {
+                        "state": execution.get("execution_status") or "rejected",
+                        "message": execution.get("reject_reason") or execution.get("actual_action") or "",
+                    },
+                    "signal": self.sumo_runtime.signal_status(int(task.get("sceneId") or 0), "J9"),
+                    "audit": [
+                        {
+                            "time": now_ms(),
+                            "actor": "station-priority-v3_03",
+                            "action": "SIGNAL_PRIORITY_REQUEST",
+                            "detail": source_decision_id,
+                        }
+                    ],
+                }
+            )
+            mirrored.append(record)
+        return mirrored
+
+    def _tick_station_priority_control_task(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        runtime: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
+        if not stream:
+            raise RuntimeError("进出站保障实时算法缺少运行中的感知流。")
+        self._ensure_control_perception_prerequisites(task, scene)
+        expected_perception_run_id = str(runtime.get("perceptionRunId") or "")
+        if expected_perception_run_id and expected_perception_run_id != str(stream.get("runId") or ""):
+            raise RuntimeError("感知流已重启，请重新启动控制任务以绑定新的 perceptionRunId。")
+        control_run_id = str(runtime.get("controlRunId") or "")
+        snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id)
+        result = self.station_priority_runtime.tick(control_run_id, snapshot)
+        self._record_station_algorithm_logs(control_run_id, task, result.get("logRows") or {})
+        binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
+        cases = self._station_priority_algorithm_cases(task, binding, result)
+        commands = self._station_priority_algorithm_commands(result, cases, control_run_id)
+        effects = self._station_priority_algorithm_effects(result, cases, commands)
+        context = self._sumo_control_context_from_perception_stream(scene, stream)
+        context.update(
+            {
+                "source": "sqlite-perception-live-algorithm",
+                "label": "SQLite持续感知 · v3_03实时控制",
+                "controlRunId": control_run_id,
+                "perceptionRunId": stream.get("runId"),
+            }
+        )
+        for signal in context.get("signals") or []:
+            if isinstance(signal, dict):
+                signal["signalSupplyState"] = result.get("signalSupplyState") or ""
+        groups = self._station_priority_classification_groups(cases)
+        latest_frame = self._station_priority_control_frame(
+            task,
+            binding,
+            context,
+            commands,
+            effects,
+            {},
+            all_commands=commands,
+            all_effects=effects,
+            control_cases=cases,
+            classification_groups=groups,
+            all_control_cases=cases,
+        )
+        station_control = ((latest_frame.get("summary") or {}).get("stationControl") or {})
+        station_control.update(
+            {
+                "runStatus": "running",
+                "pendingRecoveryS": result.get("pendingRecoveryS") or 0.0,
+                "signalSupplyState": result.get("signalSupplyState") or "",
+            }
+        )
+        mirrored = self._mirror_station_algorithm_signal_commands(
+            task,
+            binding,
+            control_run_id,
+            result.get("logRows") or {},
+        )
+        primary = mirrored[-1] if mirrored else {}
+        if primary:
+            latest_frame = self._attach_control_command_to_frame(latest_frame, primary)
+        current_sim_time = float(snapshot.get("simTimeS") or 0.0)
+        runtime.update(
+            {
+                "status": "running",
+                "updatedAt": now_ms(),
+                "cursor": int(current_sim_time),
+                "latestFrame": latest_frame,
+                "source": "station-priority-live-algorithm",
+                "error": "",
+                "controlCommand": self._control_command_summary(primary),
+                "perceptionRunId": stream.get("runId"),
+                "currentSimTimeS": current_sim_time,
+                "signalSupplyState": result.get("signalSupplyState") or "",
+                "runStatus": "running",
+            }
+        )
+        self._save_runtime(runtime)
+        if mirrored:
+            self._record_station_priority_control_result(task, commands, effects, primary)
         return runtime
 
     def _refresh_station_priority_control_runtime(
@@ -3035,69 +3354,6 @@ class PlatformStore:
         scene: Dict[str, Any],
         runtime: Dict[str, Any],
     ) -> Dict[str, Any]:
-        binding = resolve_control_task_runtime(task, scene)
-        playback_context = self._station_priority_playback_context(runtime)
-        stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
-        context = self._sumo_control_context_from_perception_stream(scene, stream) if stream else build_sumo_control_context(scene, self.static_root, playback_context)
-        context["controlRunId"] = runtime.get("controlRunId") or ""
-        simulation_frame = {}
-        commands, effects, control_cases, classification_groups = self._station_priority_control_tables(task, binding, context)
-        current_sim_time = float(context.get("simTimeS") or 0)
-        visible_control_cases = self._station_priority_visible_classification_rows(
-            control_cases,
-            context,
-            current_sim_time,
-        )
-        visible_commands = self._station_priority_visible_command_rows(commands, current_sim_time, visible_control_cases)
-        visible_effects = self._station_priority_visible_effect_rows(effects, visible_commands, current_sim_time)
-        visible_classification_groups = self._station_priority_classification_groups(visible_control_cases)
-        executed_commands = self._execute_station_priority_visible_commands(
-            visible_commands,
-            task,
-            binding,
-            str(runtime.get("controlRunId") or ""),
-            now_ms(),
-        )
-        latest_frame = self._station_priority_control_frame(
-            task,
-            binding,
-            context,
-            visible_commands,
-            visible_effects,
-            simulation_frame,
-            all_commands=commands,
-            all_effects=effects,
-            control_cases=visible_control_cases,
-            classification_groups=visible_classification_groups,
-            all_control_cases=control_cases,
-        )
-        if executed_commands:
-            latest_frame = self._attach_control_command_to_frame(latest_frame, executed_commands[0])
-        runtime.update(
-            {
-                "status": "running",
-                "updatedAt": now_ms(),
-                "cursor": int(current_sim_time),
-                "latestFrame": latest_frame,
-                "source": "station-priority-control",
-                "error": "",
-                "perceptionRunId": (stream or {}).get("runId") or runtime.get("perceptionRunId"),
-                "currentSimTimeS": current_sim_time,
-                "signalSupplyState": self._station_signal_supply_state(context),
-                "runStatus": "running",
-            }
-        )
-        self._record_station_control_logs(
-            str(runtime.get("controlRunId") or self._runtime_control_command_id(runtime) or task.get("id")),
-            task,
-            visible_commands,
-            visible_effects,
-            visible_control_cases,
-            current_sim_time,
-        )
-        if executed_commands:
-            self._record_station_priority_control_result(task, visible_commands, visible_effects, executed_commands[0])
-        self._save_runtime(runtime)
         return runtime
 
     def _station_priority_playback_context(self, runtime: Dict[str, Any]) -> Dict[str, Any]:
@@ -4628,6 +4884,11 @@ class PlatformStore:
             )
             self._save_runtime(runtime)
             raise ValueError(runtime["error"])
+        if self._is_station_priority_control_task(
+            task,
+            self.get_scene(int(task.get("sceneId") or 0)) if task.get("sceneId") else None,
+        ):
+            self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
         command = self._ack_control_command_for_stopped_task(task, runtime)
         latest_frame = runtime.get("latestFrame") or signal_status()
         if command:

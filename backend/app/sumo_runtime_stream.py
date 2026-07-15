@@ -187,6 +187,7 @@ class SceneSumoRuntime:
         self.connection: Any = None
         self.control_queue: queue.Queue = queue.Queue()
         self.signal_extensions: Dict[str, Dict[str, Any]] = {}
+        self.control_results: Dict[str, Dict[str, Any]] = {}
         self.map_config = build_runtime_map_config(scene, repo_root, upload_root)
 
     def start(self) -> None:
@@ -219,22 +220,97 @@ class SceneSumoRuntime:
                 self.subscribers.remove(subscription)
 
     def extend_green(self, signal_id: str, target_phase: int, requested_seconds: int, timeout: float = 3.0) -> Dict[str, Any]:
+        return self._submit_control(
+            {
+                "action": "extend-green",
+                "signalId": str(signal_id or ""),
+                "targetPhase": int(target_phase),
+                "requestedSeconds": int(requested_seconds),
+            },
+            timeout,
+        )
+
+    def set_phase_duration(
+        self,
+        signal_id: str,
+        target_phase: int,
+        duration_s: float,
+        command_key: str = "",
+        timeout: float = 3.0,
+    ) -> Dict[str, Any]:
+        return self._submit_control(
+            {
+                "action": "set-phase-duration",
+                "signalId": str(signal_id or ""),
+                "targetPhase": int(target_phase),
+                "durationS": float(duration_s),
+                "commandKey": str(command_key or ""),
+            },
+            timeout,
+        )
+
+    def slow_down(
+        self,
+        vehicle_id: str,
+        speed_mps: float,
+        duration_s: float,
+        command_key: str = "",
+        timeout: float = 3.0,
+    ) -> Dict[str, Any]:
+        return self._submit_control(
+            {
+                "action": "slow-down",
+                "vehicleId": str(vehicle_id or ""),
+                "speedMps": float(speed_mps),
+                "durationS": float(duration_s),
+                "commandKey": str(command_key or ""),
+            },
+            timeout,
+        )
+
+    def hold_vehicle(
+        self,
+        vehicle_id: str,
+        stop_id: str,
+        duration_s: float,
+        command_key: str = "",
+        timeout: float = 3.0,
+    ) -> Dict[str, Any]:
+        return self._submit_control(
+            {
+                "action": "hold-vehicle",
+                "vehicleId": str(vehicle_id or ""),
+                "stopId": str(stop_id or ""),
+                "durationS": float(duration_s),
+                "commandKey": str(command_key or ""),
+            },
+            timeout,
+        )
+
+    def _submit_control(self, values: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+        command_key = str(values.get("commandKey") or "")
+        if command_key and command_key in self.control_results:
+            return dict(self.control_results[command_key])
         if threading.current_thread() is self.thread:
             if self.connection is None:
                 raise RuntimeError("SUMO TraCI connection 尚未就绪。")
-            return self._apply_green_extension(self.connection, signal_id, target_phase, requested_seconds)
+            result = self._execute_control(self.connection, values)
+            if command_key:
+                self.control_results[command_key] = dict(result)
+            return result
         request: Dict[str, Any] = {
-            "signalId": str(signal_id or ""),
-            "targetPhase": int(target_phase),
-            "requestedSeconds": int(requested_seconds),
+            **values,
             "event": threading.Event(),
         }
         self.control_queue.put(request)
         if not request["event"].wait(timeout):
-            raise RuntimeError("SUMO 绿延命令执行超时。")
+            raise RuntimeError("SUMO 控制命令执行超时。")
         if request.get("error"):
             raise RuntimeError(str(request["error"]))
-        return dict(request.get("result") or {})
+        result = dict(request.get("result") or {})
+        if command_key:
+            self.control_results[command_key] = result
+        return result
 
     def _publish(self, frame: Dict[str, Any]) -> None:
         with self.lock:
@@ -334,12 +410,13 @@ class SceneSumoRuntime:
             except queue.Empty:
                 return
             try:
-                request["result"] = self._apply_green_extension(
-                    connection,
-                    str(request.get("signalId") or ""),
-                    int(request.get("targetPhase") or 0),
-                    int(request.get("requestedSeconds") or 0),
-                )
+                command_key = str(request.get("commandKey") or "")
+                if command_key and command_key in self.control_results:
+                    request["result"] = dict(self.control_results[command_key])
+                else:
+                    request["result"] = self._execute_control(connection, request)
+                    if command_key:
+                        self.control_results[command_key] = dict(request["result"])
             except Exception as exc:
                 request["error"] = str(exc)
             finally:
@@ -353,6 +430,120 @@ class SceneSumoRuntime:
                 return
             request["error"] = message
             request["event"].set()
+
+    def _execute_control(self, connection: Any, request: Dict[str, Any]) -> Dict[str, Any]:
+        action = str(request.get("action") or "extend-green")
+        if action == "extend-green":
+            return self._apply_green_extension(
+                connection,
+                str(request.get("signalId") or ""),
+                int(request.get("targetPhase") or 0),
+                int(request.get("requestedSeconds") or 0),
+            )
+        if action == "set-phase-duration":
+            return self._apply_phase_duration(
+                connection,
+                str(request.get("signalId") or ""),
+                int(request.get("targetPhase") or 0),
+                float(request.get("durationS") or 0),
+            )
+        if action == "slow-down":
+            return self._apply_slow_down(
+                connection,
+                str(request.get("vehicleId") or ""),
+                float(request.get("speedMps") or 0),
+                float(request.get("durationS") or 0),
+            )
+        if action == "hold-vehicle":
+            return self._apply_vehicle_hold(
+                connection,
+                str(request.get("vehicleId") or ""),
+                str(request.get("stopId") or ""),
+                float(request.get("durationS") or 0),
+            )
+        raise ValueError("未知 SUMO 控制动作：%s" % action)
+
+    def _signal_phase_snapshot(self, connection: Any, signal_id: str, target_phase: int) -> Tuple[float, int, float, float]:
+        signal_id = str(signal_id or "").strip()
+        if not signal_id:
+            raise ValueError("SUMO 信号控制命令缺少 tlLogicId。")
+        if signal_id not in {str(item) for item in connection.trafficlight.getIDList()}:
+            raise ValueError("SUMO 场景中不存在信号机 %s。" % signal_id)
+        sim_time = float(connection.simulation.getTime())
+        current_phase = int(connection.trafficlight.getPhase(signal_id))
+        if current_phase != int(target_phase):
+            raise RuntimeError(
+                "SUMO 信号机 %s 当前相位为 %s，目标相位 %s 不可执行。"
+                % (signal_id, current_phase, target_phase)
+            )
+        next_switch = float(connection.trafficlight.getNextSwitch(signal_id))
+        return sim_time, current_phase, next_switch, max(0.0, next_switch - sim_time)
+
+    def _apply_phase_duration(
+        self,
+        connection: Any,
+        signal_id: str,
+        target_phase: int,
+        duration_s: float,
+    ) -> Dict[str, Any]:
+        if duration_s <= 0:
+            raise ValueError("SUMO 相位剩余时长必须大于 0。")
+        sim_time, current_phase, previous_next_switch, previous_remaining = self._signal_phase_snapshot(
+            connection, signal_id, target_phase
+        )
+        connection.trafficlight.setPhaseDuration(signal_id, duration_s)
+        next_switch = float(connection.trafficlight.getNextSwitch(signal_id))
+        delta = next_switch - previous_next_switch
+        if delta > 0:
+            self.signal_extensions[signal_id] = {
+                "phaseIndex": current_phase,
+                "extensionS": delta,
+                "nextSwitchSimTimeS": next_switch,
+            }
+        return {
+            "state": "applied",
+            "duration": round(delta, 3),
+            "message": "SUMO TraCI 已将 %s 相位 %s 剩余时长设置为 %.1fs。" % (signal_id, current_phase, duration_s),
+            "receivedAt": int(time.time() * 1000),
+            "source": "sumo-traci",
+            "signalId": signal_id,
+            "targetPhase": current_phase,
+            "simTimeS": round(sim_time, 3),
+            "previousRemainingS": round(previous_remaining, 3),
+            "remainingS": round(max(0.0, next_switch - sim_time), 3),
+            "previousNextSwitchSimTimeS": round(previous_next_switch, 3),
+            "nextSwitchSimTimeS": round(next_switch, 3),
+        }
+
+    def _apply_slow_down(self, connection: Any, vehicle_id: str, speed_mps: float, duration_s: float) -> Dict[str, Any]:
+        if vehicle_id not in {str(item) for item in connection.vehicle.getIDList()}:
+            raise ValueError("SUMO 场景中不存在运行车辆 %s。" % vehicle_id)
+        if speed_mps < 0 or duration_s <= 0:
+            raise ValueError("SUMO 速度引导参数无效。")
+        connection.vehicle.slowDown(vehicle_id, speed_mps, duration_s)
+        return {
+            "state": "applied",
+            "source": "sumo-traci",
+            "vehicleId": vehicle_id,
+            "speedMps": round(speed_mps, 3),
+            "duration": round(duration_s, 3),
+            "simTimeS": round(float(connection.simulation.getTime()), 3),
+        }
+
+    def _apply_vehicle_hold(self, connection: Any, vehicle_id: str, stop_id: str, duration_s: float) -> Dict[str, Any]:
+        if vehicle_id not in {str(item) for item in connection.vehicle.getIDList()}:
+            raise ValueError("SUMO 场景中不存在运行车辆 %s。" % vehicle_id)
+        if not stop_id or duration_s <= 0:
+            raise ValueError("SUMO 驻站保持参数无效。")
+        connection.vehicle.setBusStop(vehicle_id, stop_id, duration=duration_s)
+        return {
+            "state": "applied",
+            "source": "sumo-traci",
+            "vehicleId": vehicle_id,
+            "stopId": stop_id,
+            "duration": round(duration_s, 3),
+            "simTimeS": round(float(connection.simulation.getTime()), 3),
+        }
 
     def _apply_green_extension(self, connection: Any, signal_id: str, target_phase: int, requested_seconds: int) -> Dict[str, Any]:
         signal_id = str(signal_id or "").strip()
@@ -412,8 +603,10 @@ class SceneSumoRuntime:
                         "edgeId": str(connection.vehicle.getRoadID(vehicle_id) or ""),
                         "laneId": str(connection.vehicle.getLaneID(vehicle_id) or ""),
                         "lanePositionM": round(float(connection.vehicle.getLanePosition(vehicle_id)), 2),
+                        "routeIndex": int(connection.vehicle.getRouteIndex(vehicle_id)),
                         "speedMps": round(max(0.0, float(connection.vehicle.getSpeed(vehicle_id))), 3),
                         "speedKph": round(max(0.0, float(connection.vehicle.getSpeed(vehicle_id))) * 3.6, 2),
+                        "accelerationMps2": round(float(connection.vehicle.getAcceleration(vehicle_id)), 3),
                         "angle": round(float(connection.vehicle.getAngle(vehicle_id)), 2),
                         "position": {"lng": lng, "lat": lat},
                         "targetBus": "target_bus" in str(vehicle_id).lower() or "target" in route_id.lower(),
@@ -567,6 +760,46 @@ class SumoRuntimeManager:
         if not worker or not worker.thread.is_alive():
             raise ValueError("当前场景没有运行中的 SUMO 感知流。")
         return worker.extend_green(signal_id, target_phase, requested_seconds)
+
+    def set_phase_duration(
+        self,
+        scene_id: int,
+        signal_id: str,
+        target_phase: int,
+        duration_s: float,
+        command_key: str = "",
+    ) -> Dict[str, Any]:
+        worker = self._running_worker(scene_id)
+        return worker.set_phase_duration(signal_id, target_phase, duration_s, command_key)
+
+    def slow_down(
+        self,
+        scene_id: int,
+        vehicle_id: str,
+        speed_mps: float,
+        duration_s: float,
+        command_key: str = "",
+    ) -> Dict[str, Any]:
+        worker = self._running_worker(scene_id)
+        return worker.slow_down(vehicle_id, speed_mps, duration_s, command_key)
+
+    def hold_vehicle(
+        self,
+        scene_id: int,
+        vehicle_id: str,
+        stop_id: str,
+        duration_s: float,
+        command_key: str = "",
+    ) -> Dict[str, Any]:
+        worker = self._running_worker(scene_id)
+        return worker.hold_vehicle(vehicle_id, stop_id, duration_s, command_key)
+
+    def _running_worker(self, scene_id: int) -> SceneSumoRuntime:
+        with self.lock:
+            worker = self.workers.get(int(scene_id))
+        if not worker or not worker.thread.is_alive():
+            raise ValueError("当前场景没有运行中的 SUMO 感知流。")
+        return worker
 
     def signal_status(self, scene_id: int, signal_id: str) -> Dict[str, Any]:
         frame = self.latest(scene_id)

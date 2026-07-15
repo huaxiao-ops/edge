@@ -473,12 +473,19 @@ def run_smoke() -> dict[str, Any]:
         "SUMO green extension should move the authoritative next switch time",
     )
     assert_true(float(after_j9.get("extensionS") or 0) >= 1.9, "SUMO runtime frame should expose the active extension")
+    def fail_on_station_reference_cases(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise AssertionError("running station control must not read static reference cases")
+
+    store._station_priority_reference_cases = fail_on_station_reference_cases
     station_started = post_json(client, "/api/controller/tasks/%s/start" % stale_station_task["id"], {})["task"]
     assert_true(station_started.get("status") == "running", "station priority control should start with fresh perception")
     station_view = get_json(client, "/api/controller/tasks/%s/view" % stale_station_task["id"])["view"]
     station_control = station_view.get("stationControl") or {}
     assert_true(station_control.get("perceptionRunId"), "station control should expose perceptionRunId")
-    assert_true(station_control.get("source") == "sqlite-perception", "station control should consume SQLite perception stream")
+    assert_true(
+        station_control.get("source") == "sqlite-perception-live-algorithm",
+        "station control should consume SQLite through the live v3_03 adapter",
+    )
     assert_true(station_control.get("simTimeS") is not None, "station control should expose simTimeS")
     assert_true(
         all(int(item.get("targetPhase")) == 0 for item in station_control.get("allCommands") or []),
@@ -520,7 +527,12 @@ def run_smoke() -> dict[str, Any]:
             "SELECT COUNT(*) AS count FROM control_runtime_logs WHERE task_id = ?",
             (stale_station_task["id"],),
         ).fetchone()["count"]
-        assert_true(log_count == 0, "station control should not write future runtime results before a live trigger")
+        physical_command_count = conn.execute(
+            "SELECT COUNT(*) AS count FROM control_commands WHERE command_id LIKE ?",
+            ("station-live-%",),
+        ).fetchone()["count"]
+        assert_true(log_count > 0, "live station algorithm should persist runtime observations without REST-driven execution")
+        assert_true(physical_command_count == 0, "station control should not write a physical command before algorithm eligibility")
     post_json(client, "/api/controller/tasks/%s/stop" % stale_station_task["id"], {})
     for task in refreshed_tasks:
         post_json(client, "/api/perception/tasks/%s/stop" % task["id"], {})
