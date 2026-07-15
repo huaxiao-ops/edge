@@ -6,7 +6,6 @@ import re
 import shutil
 import socket
 import sqlite3
-import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -15,23 +14,17 @@ from urllib.parse import quote, urlparse
 from . import seed
 from .computer import build_runner_registry, execute_runner, initial_job_result, started_job_result
 from .config import SCENE_ROADNET_OPTIONS
+from .control_runtime_log_writer import ControlRuntimeLogWriter
 from .control import LIVE_SIGNAL_REPLAY, STATION_PRIORITY_CONTROL_ALGO_KEY, resolve_control_task_runtime, signal_status
 from .devices import get_signal_controller
 from .perception_engine import PerceptionEngine
 from .roadnet_asset import build_uploaded_roadnet_asset
 from .section_priority import (
     SECTION_PRIORITY_CONTROL_ALGO_KEY,
-    SECTION_PRIORITY_OUTPUT_DIR,
-    SECTION_PRIORITY_PLAYBACK_SPEED,
-    SECTION_PRIORITY_PLAYBACK_STEP_S,
-    SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
-    SUMOCFG_PATH,
-    build_section_priority_runtime,
     is_section_priority_control_task,
-    refresh_section_priority_runtime,
-    rerun_section_priority_assets,
     section_priority_algorithm_entry,
 )
+from .section_priority_runtime_adapter import SectionPriorityRuntimeManager
 from .sensor import (
     build_sensor_result_view,
     infer_device_capabilities,
@@ -48,7 +41,6 @@ from .sumo_perception import (
     _resolve_output_dir,
     build_sumo_control_context,
     build_sumo_perception_result,
-    clear_sumo_perception_cache,
     has_sumo_perception,
     is_sumo_data_source_name,
     is_sumo_perception_algorithm,
@@ -124,21 +116,26 @@ class PlatformStore:
             on_status=self._update_live_sumo_status,
         )
         self.station_priority_runtime = StationPriorityRuntimeManager(self.sumo_runtime)
+        self.section_priority_runtime = SectionPriorityRuntimeManager(self.sumo_runtime)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
         self.init_schema()
+        self.control_runtime_logs = ControlRuntimeLogWriter(self.connect, json_dumps)
         self.recover_interrupted_runtime()
         self.seed_if_empty()
         self.ensure_sumo_algorithms()
 
     def connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 30000")
         return conn
 
     def init_schema(self) -> None:
         with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS metadata (
@@ -2389,13 +2386,15 @@ class PlatformStore:
                         self._tick_station_priority_control_task(task, self.get_scene(scene_id) or {}, runtime)
                 elif self._is_section_priority_control_task(task, self.get_scene(scene_id)):
                     scene = self.get_scene(scene_id) or {}
-                    refreshed = refresh_section_priority_runtime(task, scene, runtime, {}, sim_time_s=sim_time)
-                    self._save_runtime(refreshed)
+                    control_run_id = str(runtime.get("controlRunId") or "")
+                    if control_run_id and self.section_priority_runtime.has(control_run_id):
+                        self._tick_section_priority_control_task(task, scene, runtime)
             except Exception as exc:
                 message = "控制任务消费 SUMO 实时帧失败：%s" % exc
                 self.update_control_task(int(task.get("id") or 0), {"status": "error"})
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
+                self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
                 runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
                 self._save_runtime(runtime)
 
@@ -2464,6 +2463,7 @@ class PlatformStore:
             self._save_runtime(runtime)
         if status in {"done", "error", "stopped"}:
             self.station_priority_runtime.stop_scene(scene_id)
+            self.section_priority_runtime.stop_scene(scene_id)
 
     def get_sumo_runtime_map_config(self, scene_id: int) -> Dict[str, Any]:
         scene = self.get_scene(scene_id)
@@ -2846,76 +2846,145 @@ class PlatformStore:
         if not scene:
             raise ValueError("区段保障控制任务未绑定场景。")
         now = now_ms()
-        playback_context = {
-            **self._section_priority_playback_context({"startedAt": now}),
+        stream = self._fresh_sumo_perception_stream(int(scene.get("id") or 0))
+        if not stream:
+            raise ValueError("区段保障控制启动前需要持续运行的 SUMO 感知流。")
+        stream = self._refresh_sumo_perception_stream(scene, stream)
+        control_run_id = "section-control-%s-%s" % (task.get("id"), now)
+        parameter_values = self._station_priority_parameter_values(task, binding)
+        runtime = {
+            "taskId": task.get("id"),
+            "status": "running",
+            "startedAt": now,
+            "updatedAt": now,
+            "stoppedAt": None,
+            "cursor": int(stream.get("simTimeS") or 0),
+            "latestFrame": {
+                "timestamp": now,
+                "simTimeS": stream.get("simTimeS") or 0,
+                "summary": {"sectionControl": {}},
+            },
+            "source": "section-priority-live-algorithm",
+            "error": "",
+            "binding": binding,
+            "controlCommand": {},
+            "controlRunId": control_run_id,
+            "perceptionRunId": stream.get("runId"),
+            "currentSimTimeS": float(stream.get("simTimeS") or 0),
             "runStatus": "running",
-            "runMessage": "区段保障 SUMO 仿真重跑中。",
         }
-        live_frame = self.latest_sumo_runtime_frame(int(scene.get("id") or 0))
-        if live_frame.get("simTimeS") is not None:
-            playback_context["simTimeS"] = live_frame.get("simTimeS")
-        simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
-        runtime = build_section_priority_runtime(task, scene, binding, playback_context, simulation_frame)
-        self._save_runtime(runtime)
-        self._start_section_priority_rerun_worker(int(task.get("id") or 0))
-        return runtime
-
-    def _start_section_priority_rerun_worker(self, task_id: int) -> None:
-        thread = threading.Thread(
-            target=self._run_section_priority_rerun_worker,
-            args=(task_id,),
-            name=f"section-priority-rerun-{task_id}",
-            daemon=True,
-        )
-        thread.start()
-
-    def _run_section_priority_rerun_worker(self, task_id: int) -> None:
         try:
-            result = rerun_section_priority_assets()
-            clear_sumo_perception_cache()
-            task = self.get_control_task(task_id)
-            if not task:
-                return
-            scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
-            if not scene:
-                return
-            runtime = self.get_runtime(task_id)
-            binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
-            runtime.update(
-                {
-                    "runStatus": "succeeded",
-                    "runMessage": result.get("message") or "区段保障 SUMO 仿真已完成。",
-                    "rerun": result,
-                    "updatedAt": now_ms(),
-                }
+            self.section_priority_runtime.start(
+                int(scene.get("id") or 0),
+                int(task.get("id") or 0),
+                control_run_id,
+                parameter_values,
             )
-            playback_context = self._section_priority_playback_context(runtime)
-            simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
-            refreshed = refresh_section_priority_runtime(task, scene, runtime, simulation_frame)
-            refreshed["rerun"] = result
-            self._save_runtime(refreshed)
+            self._save_runtime(runtime)
+            return self._tick_section_priority_control_task(task, scene, runtime)
         except Exception as exc:
-            task = self.get_control_task(task_id)
-            if task:
-                self.update_control_task(task_id, {"status": "ready"})
-            runtime = self.get_runtime(task_id)
+            self.section_priority_runtime.stop(control_run_id)
+            self.update_control_task(int(task.get("id") or 0), {"status": "ready"})
             runtime.update(
                 {
                     "status": "ready",
-                    "runStatus": "error",
-                    "runMessage": str(exc),
-                    "error": str(exc),
                     "updatedAt": now_ms(),
                     "stoppedAt": now_ms(),
+                    "runStatus": "error",
+                    "error": "区段保障实时算法启动失败：%s" % exc,
                 }
             )
-            latest_frame = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
-            summary = latest_frame.get("summary") if isinstance(latest_frame.get("summary"), dict) else {}
-            section_control = summary.get("sectionControl") if isinstance(summary.get("sectionControl"), dict) else {}
-            if section_control:
-                section_control["runStatus"] = "error"
-                section_control["runMessage"] = str(exc)
             self._save_runtime(runtime)
+            raise
+
+    def _tick_section_priority_control_task(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        runtime: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
+        if not stream:
+            raise RuntimeError("区段保障实时算法缺少运行中的感知流。")
+        self._ensure_control_perception_prerequisites(task, scene)
+        if str(runtime.get("perceptionRunId") or "") != str(stream.get("runId") or ""):
+            raise RuntimeError("感知流已重启，请重新启动区段保障任务。")
+        control_run_id = str(runtime.get("controlRunId") or "")
+        snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id)
+        result = self.section_priority_runtime.tick(control_run_id, snapshot)
+        self.control_runtime_logs.write(
+            control_run_id,
+            int(task.get("id") or 0),
+            int(task.get("sceneId")) if task.get("sceneId") not in (None, "") else None,
+            result.get("logRows") or {},
+        )
+        summary = dict(result.get("summary") or {})
+        summary["perceptionRunId"] = stream.get("runId")
+        summary["controlRunId"] = control_run_id
+        primary = self._mirror_section_algorithm_signal_commands(task, runtime.get("binding") or {}, result.get("commands") or [])
+        current_sim_time = float(snapshot.get("simTimeS") or 0.0)
+        latest_frame = {
+            "timestamp": now_ms(),
+            "simTimeS": current_sim_time,
+            "summary": {"sectionControl": summary},
+        }
+        if primary:
+            latest_frame = self._attach_control_command_to_frame(latest_frame, primary)
+        runtime.update(
+            {
+                "status": "running",
+                "updatedAt": now_ms(),
+                "cursor": int(current_sim_time),
+                "latestFrame": latest_frame,
+                "source": "section-priority-live-algorithm",
+                "error": "",
+                "controlCommand": self._control_command_summary(primary),
+                "perceptionRunId": stream.get("runId"),
+                "currentSimTimeS": current_sim_time,
+                "runStatus": "running",
+            }
+        )
+        self._save_runtime(runtime)
+        return runtime
+
+    def _mirror_section_algorithm_signal_commands(
+        self,
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        commands: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        target = binding.get("controlTarget") if isinstance(binding.get("controlTarget"), dict) else {}
+        latest: Dict[str, Any] = {}
+        for row in commands:
+            if str(row.get("kind") or "") != "green-extension":
+                continue
+            command_id = "section-live-%s" % safe_id(str(row.get("commandId") or ""))
+            existing = self.get_control_command(command_id)
+            if existing:
+                latest = existing
+                continue
+            ack = row.get("platformAck") if isinstance(row.get("platformAck"), dict) else {}
+            latest = self.create_control_command(
+                {
+                    "commandId": command_id,
+                    "deviceId": str(target.get("deviceId") or target.get("targetId") or "sumo-traci"),
+                    "type": "green-extension",
+                    "targetPhase": int(ack.get("targetPhase") or 0),
+                    "requestedSeconds": int(float(row.get("requestedSeconds") or 0)),
+                    "status": str(row.get("executionStatus") or "accepted"),
+                    "ack": ack,
+                    "signal": self.sumo_runtime.signal_status(int(task.get("sceneId") or 0), "J12"),
+                    "audit": [
+                        {
+                            "time": now_ms(),
+                            "actor": "section-priority-original-adapter",
+                            "action": "green-extension",
+                            "detail": row.get("sourceDecisionId") or row.get("commandId") or "",
+                        }
+                    ],
+                }
+            )
+        return latest
 
     def rerun_section_priority_control_task(self, task_id: int) -> Dict[str, Any]:
         task = self.get_control_task(task_id)
@@ -2924,16 +2993,21 @@ class PlatformStore:
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
         if not self._is_section_priority_control_task(task, scene):
             raise ValueError("仅区段保障控制任务支持重跑。")
-        result = rerun_section_priority_assets()
-        clear_sumo_perception_cache()
         runtime = self.get_runtime(task_id)
-        if str(task.get("status") or "") == "running":
-            binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
-            playback_context = self._section_priority_playback_context(runtime)
-            simulation_frame = self._section_priority_simulation_frame(task, scene or {}, binding, playback_context)
-            runtime = refresh_section_priority_runtime(task, scene or {}, runtime, simulation_frame)
-            self._save_runtime(runtime)
-        return {"rerun": result, "runtime": runtime}
+        if not scene or not self._control_task_is_running(task, runtime):
+            raise ValueError("区段保障持续模式需要先启动任务；运行中重置会创建新的 controlRunId。")
+        self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
+        binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
+        restarted = self._start_section_priority_control_task(task, scene, binding)
+        return {
+            "rerun": {
+                "status": "succeeded",
+                "message": "区段保障算法会话已基于当前持续感知流重新初始化，未启动第二个 SUMO。",
+                "controlRunId": restarted.get("controlRunId"),
+                "perceptionRunId": restarted.get("perceptionRunId"),
+            },
+            "runtime": restarted,
+        }
 
     def _start_station_priority_control_task(
         self,
@@ -3176,42 +3250,12 @@ class PlatformStore:
         task: Dict[str, Any],
         log_rows: Dict[str, List[Dict[str, Any]]],
     ) -> None:
-        if not run_id:
-            return
-        created_at = now_ms()
-        with self.connect() as conn:
-            for kind, rows in log_rows.items():
-                for index, row in enumerate(rows):
-                    sim_time = self._float_or_default(row.get("sim_time_s", row.get("timestamp")), 0.0)
-                    entity_id = ":".join(
-                        str(value)
-                        for value in (
-                            row.get("bus_id") or row.get("vehicle_id") or "",
-                            row.get("pair_id") or "",
-                            row.get("command_type") or row.get("candidate_action") or row.get("event_type") or "",
-                            row.get("source_decision_id") or row.get("command_id") or index,
-                        )
-                    )
-                    conn.execute(
-                        """
-                        INSERT INTO control_runtime_logs(run_id, task_id, scene_id, kind, sim_time_s, entity_id, payload_json, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(run_id, kind, sim_time_s, entity_id) DO UPDATE SET
-                            payload_json = excluded.payload_json,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            run_id,
-                            int(task.get("id") or 0),
-                            task.get("sceneId"),
-                            kind,
-                            sim_time,
-                            entity_id,
-                            json_dumps(row),
-                            created_at,
-                            created_at,
-                        ),
-                    )
+        self.control_runtime_logs.write(
+            run_id,
+            int(task.get("id") or 0),
+            int(task.get("sceneId")) if task.get("sceneId") not in (None, "") else None,
+            log_rows,
+        )
 
     def _mirror_station_algorithm_signal_commands(
         self,
@@ -3367,40 +3411,6 @@ class PlatformStore:
             "perceptionRunId": runtime.get("perceptionRunId"),
             "controlRunId": runtime.get("controlRunId"),
         }
-
-    def _section_priority_playback_context(self, runtime: Dict[str, Any]) -> Dict[str, Any]:
-        started_at = int(runtime.get("startedAt") or runtime.get("playbackStartedAt") or now_ms())
-        return {
-            "playbackStartedAt": started_at,
-            "startedAt": started_at,
-            "playbackTimeCompensationS": SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
-            "playbackStepS": SECTION_PRIORITY_PLAYBACK_STEP_S,
-            "playbackSpeed": SECTION_PRIORITY_PLAYBACK_SPEED,
-        }
-
-    def _section_priority_simulation_frame(
-        self,
-        task: Dict[str, Any],
-        scene: Dict[str, Any],
-        binding: Dict[str, Any],
-        playback_context: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        playback_scene = json.loads(json_dumps(scene or {}))
-        semantic = playback_scene.get("semanticObjects") if isinstance(playback_scene.get("semanticObjects"), dict) else {}
-        perception_sumo = semantic.get("perceptionSumo") if isinstance(semantic.get("perceptionSumo"), dict) else {}
-        perception_sumo.update(
-            {
-                "enabled": True,
-                "moduleRoot": str(SECTION_PRIORITY_OUTPUT_DIR),
-                "sumocfgPath": str(SUMOCFG_PATH),
-                "outputDir": str(SECTION_PRIORITY_OUTPUT_DIR),
-                "runner": "run_j12_approach_joint_control.py",
-                "useGui": False,
-            }
-        )
-        semantic["perceptionSumo"] = perception_sumo
-        playback_scene["semanticObjects"] = semantic
-        return self._station_priority_simulation_frame(task, playback_scene, binding, playback_context)
 
     def _station_priority_simulation_frame(
         self,
@@ -4547,47 +4557,24 @@ class PlatformStore:
         control_cases: List[Dict[str, Any]],
         current_sim_time: float,
     ) -> None:
-        if not run_id:
-            return
-        now = now_ms()
         rows: List[Tuple[str, Dict[str, Any]]] = []
         rows.extend(("classification", row) for row in control_cases)
         rows.extend(("command", row) for row in commands)
         rows.extend(("effect", row) for row in effects)
-        with self.connect() as conn:
-            for index, (kind, row) in enumerate(rows):
-                sim_time = self._station_priority_row_time(row, "triggerSimTimeS", "triggerTime")
-                if kind == "effect":
-                    sim_time = self._station_priority_row_time(row, "actualDownstreamArrivalSimTimeS", "actualDownstreamArrivalTime")
-                if sim_time <= 0:
-                    sim_time = current_sim_time
-                entity_id = str(
-                    row.get("commandId")
-                    or row.get("pairId")
-                    or row.get("busId")
-                    or row.get("vehicleId")
-                    or "%s-%s" % (kind, index)
-                )
-                conn.execute(
-                    """
-                    INSERT INTO control_runtime_logs(run_id, task_id, scene_id, kind, sim_time_s, entity_id, payload_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(run_id, kind, sim_time_s, entity_id) DO UPDATE SET
-                        payload_json = excluded.payload_json,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        run_id,
-                        int(task.get("id") or 0),
-                        task.get("sceneId"),
-                        kind,
-                        float(sim_time or 0),
-                        entity_id,
-                        json_dumps(row),
-                        now,
-                        now,
-                    ),
-                )
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for kind, row in rows:
+            payload = dict(row)
+            sim_time = self._station_priority_row_time(payload, "triggerSimTimeS", "triggerTime")
+            if kind == "effect":
+                sim_time = self._station_priority_row_time(payload, "actualDownstreamArrivalSimTimeS", "actualDownstreamArrivalTime")
+            payload["sim_time_s"] = sim_time if sim_time > 0 else current_sim_time
+            grouped.setdefault(kind, []).append(payload)
+        self.control_runtime_logs.write(
+            run_id,
+            int(task.get("id") or 0),
+            int(task.get("sceneId")) if task.get("sceneId") not in (None, "") else None,
+            grouped,
+        )
 
     def _run_computer_job_for_control_task(self, task: Dict[str, Any], binding: Dict[str, Any]) -> Dict[str, Any]:
         try:
@@ -4889,6 +4876,11 @@ class PlatformStore:
             self.get_scene(int(task.get("sceneId") or 0)) if task.get("sceneId") else None,
         ):
             self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
+        if self._is_section_priority_control_task(
+            task,
+            self.get_scene(int(task.get("sceneId") or 0)) if task.get("sceneId") else None,
+        ):
+            self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
         command = self._ack_control_command_for_stopped_task(task, runtime)
         latest_frame = runtime.get("latestFrame") or signal_status()
         if command:

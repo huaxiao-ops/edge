@@ -22,6 +22,8 @@ CORRIDOR_SEGMENTS = (
     ("J10-J11", ("213", "230", "258", "259")),
     ("J11-J12", ("255", "201", "117")),
 )
+SECTION_APPROACH_LANES = ("201_0", "201_1", "201_2")
+SECTION_TARGET_ROUTES = {"b72_0", "bnew_0", "v3_route_8_5_to_12"}
 
 
 def _strip_ns(tag: str) -> str:
@@ -287,6 +289,25 @@ class SceneSumoRuntime:
             timeout,
         )
 
+    def change_lane(
+        self,
+        vehicle_id: str,
+        lane_index: int,
+        duration_s: float,
+        command_key: str = "",
+        timeout: float = 3.0,
+    ) -> Dict[str, Any]:
+        return self._submit_control(
+            {
+                "action": "change-lane",
+                "vehicleId": str(vehicle_id or ""),
+                "laneIndex": int(lane_index),
+                "durationS": float(duration_s),
+                "commandKey": str(command_key or ""),
+            },
+            timeout,
+        )
+
     def _submit_control(self, values: Dict[str, Any], timeout: float) -> Dict[str, Any]:
         command_key = str(values.get("commandKey") or "")
         if command_key and command_key in self.control_results:
@@ -461,6 +482,13 @@ class SceneSumoRuntime:
                 str(request.get("stopId") or ""),
                 float(request.get("durationS") or 0),
             )
+        if action == "change-lane":
+            return self._apply_change_lane(
+                connection,
+                str(request.get("vehicleId") or ""),
+                int(request.get("laneIndex") or 0),
+                float(request.get("durationS") or 0),
+            )
         raise ValueError("未知 SUMO 控制动作：%s" % action)
 
     def _signal_phase_snapshot(self, connection: Any, signal_id: str, target_phase: int) -> Tuple[float, int, float, float]:
@@ -545,6 +573,23 @@ class SceneSumoRuntime:
             "simTimeS": round(float(connection.simulation.getTime()), 3),
         }
 
+    def _apply_change_lane(self, connection: Any, vehicle_id: str, lane_index: int, duration_s: float) -> Dict[str, Any]:
+        if vehicle_id not in {str(item) for item in connection.vehicle.getIDList()}:
+            raise ValueError("SUMO 场景中不存在运行车辆 %s。" % vehicle_id)
+        if lane_index < 0 or duration_s <= 0:
+            raise ValueError("SUMO 换道参数无效。")
+        previous_lane = int(connection.vehicle.getLaneIndex(vehicle_id))
+        connection.vehicle.changeLane(vehicle_id, lane_index, duration_s)
+        return {
+            "state": "applied",
+            "source": "sumo-traci",
+            "vehicleId": vehicle_id,
+            "previousLaneIndex": previous_lane,
+            "laneIndex": lane_index,
+            "duration": round(duration_s, 3),
+            "simTimeS": round(float(connection.simulation.getTime()), 3),
+        }
+
     def _apply_green_extension(self, connection: Any, signal_id: str, target_phase: int, requested_seconds: int) -> Dict[str, Any]:
         signal_id = str(signal_id or "").strip()
         if not signal_id:
@@ -595,13 +640,36 @@ class SceneSumoRuntime:
                 x, y = connection.vehicle.getPosition(vehicle_id)
                 lng, lat = self.map_config["coordinateMapper"]((float(x), float(y)))
                 route_id = str(connection.vehicle.getRouteID(vehicle_id) or "")
+                edge_id = str(connection.vehicle.getRoadID(vehicle_id) or "")
+                lane_index = int(connection.vehicle.getLaneIndex(vehicle_id))
+                leader = None
+                next_tls = []
+                if route_id in SECTION_TARGET_ROUTES:
+                    raw_leader = connection.vehicle.getLeader(vehicle_id, 200.0)
+                    if raw_leader:
+                        leader_id, gap = raw_leader
+                        leader = {
+                            "vehicleId": str(leader_id),
+                            "gapM": round(float(gap), 3),
+                            "speedMps": round(max(0.0, float(connection.vehicle.getSpeed(leader_id))), 3),
+                        }
+                    next_tls = [
+                        {
+                            "tlLogicId": str(item[0]),
+                            "linkIndex": int(item[1]),
+                            "distanceM": round(float(item[2]), 3),
+                            "state": str(item[3]),
+                        }
+                        for item in connection.vehicle.getNextTLS(vehicle_id)
+                    ]
                 vehicles.append(
                     {
                         "id": str(vehicle_id),
                         "vehicleId": str(vehicle_id),
                         "routeId": route_id,
-                        "edgeId": str(connection.vehicle.getRoadID(vehicle_id) or ""),
+                        "edgeId": edge_id,
                         "laneId": str(connection.vehicle.getLaneID(vehicle_id) or ""),
+                        "laneIndex": lane_index,
                         "lanePositionM": round(float(connection.vehicle.getLanePosition(vehicle_id)), 2),
                         "routeIndex": int(connection.vehicle.getRouteIndex(vehicle_id)),
                         "speedMps": round(max(0.0, float(connection.vehicle.getSpeed(vehicle_id))), 3),
@@ -610,6 +678,8 @@ class SceneSumoRuntime:
                         "angle": round(float(connection.vehicle.getAngle(vehicle_id)), 2),
                         "position": {"lng": lng, "lat": lat},
                         "targetBus": "target_bus" in str(vehicle_id).lower() or "target" in route_id.lower(),
+                        "leader": leader,
+                        "nextTls": next_tls,
                         "simTimeS": sim_time,
                     }
                 )
@@ -706,6 +776,28 @@ class SceneSumoRuntime:
                     "simTimeS": sim_time,
                 }
             )
+        for lane_id in SECTION_APPROACH_LANES:
+            try:
+                vehicle_ids = list(connection.lane.getLastStepVehicleIDs(lane_id))
+                speeds = [max(0.0, float(connection.vehicle.getSpeed(item))) for item in vehicle_ids]
+                mean_speed = float(connection.lane.getLastStepMeanSpeed(lane_id))
+                rows.append(
+                    {
+                        "id": lane_id,
+                        "laneId": lane_id,
+                        "segment": "J12 approach",
+                        "edgeIds": ["201"],
+                        "vehicleCount": len(vehicle_ids),
+                        "averageSpeedKph": round(max(0.0, mean_speed) * 3.6, 2),
+                        "meanSpeedMps": round(max(0.0, mean_speed), 3),
+                        "queueCount": int(connection.lane.getLastStepHaltingNumber(lane_id)),
+                        "stoppedCount": sum(1 for speed in speeds if speed < 0.5),
+                        "occupancy": round(float(connection.lane.getLastStepOccupancy(lane_id)), 3),
+                        "simTimeS": sim_time,
+                    }
+                )
+            except Exception:
+                continue
         return rows
 
 
@@ -793,6 +885,17 @@ class SumoRuntimeManager:
     ) -> Dict[str, Any]:
         worker = self._running_worker(scene_id)
         return worker.hold_vehicle(vehicle_id, stop_id, duration_s, command_key)
+
+    def change_lane(
+        self,
+        scene_id: int,
+        vehicle_id: str,
+        lane_index: int,
+        duration_s: float,
+        command_key: str = "",
+    ) -> Dict[str, Any]:
+        worker = self._running_worker(scene_id)
+        return worker.change_lane(vehicle_id, lane_index, duration_s, command_key)
 
     def _running_worker(self, scene_id: int) -> SceneSumoRuntime:
         with self.lock:

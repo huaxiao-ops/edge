@@ -36,6 +36,7 @@ let lastControlPageRefreshAt = 0
 const CONTROL_REPLAY_REFRESH_MS = 2000
 const CONTROL_IDLE_REFRESH_MS = 2000
 const CONTROL_PAGE_REFRESH_MS = 3000
+const SECTION_APPROACH_EDGES = new Set(['259', '255', '201', '117'])
 const runtimeMapFrame = ref<SumoRuntimeFrame | null>(null)
 
 const stationControl = computed(() => {
@@ -62,7 +63,7 @@ const sectionControl = computed(() => {
     simTimeS: frame.simTimeS,
     currentSimTimeS: frame.simTimeS,
     currentVehicleSpeeds: frame.vehicles
-      .filter((vehicle) => vehicle.targetBus)
+      .filter((vehicle) => vehicle.targetBus && SECTION_APPROACH_EDGES.has(vehicle.edgeId || ''))
       .map((vehicle) => ({
         vehicleId: vehicle.vehicleId,
         busId: vehicle.vehicleId,

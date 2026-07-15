@@ -15,6 +15,19 @@ cd /data/ClawTLC/clawtlc-platform
 deploy/deploy-183.sh
 ```
 
+Control runtime log writes are sampled and bounded by default. Override these
+before deployment only when a different production retention profile is needed:
+
+```bash
+export CONTROL_LOG_SAMPLE_INTERVAL_S=5
+export CONTROL_LOG_MAX_ROWS_PER_TICK=500
+export CONTROL_LOG_MAX_ROWS_PER_RUN=100000
+export CONTROL_LOG_RETENTION_DAYS=7
+```
+
+Command execution, feedback, signal supply and effect rows are retained in full;
+high-frequency perception, candidate and monitoring rows use the sampling window.
+
 Manual start:
 
 ```bash
