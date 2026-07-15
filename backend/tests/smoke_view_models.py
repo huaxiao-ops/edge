@@ -380,6 +380,40 @@ def run_smoke() -> dict[str, Any]:
     )
     with store.connect() as conn:
         run_id = next(iter(run_ids))
+        now = int(time.time() * 1000)
+        for index in range(150):
+            payload = {
+                "id": "smoke-observe-%s" % index,
+                "eventKind": "observe",
+                "busId": "background-%s" % index,
+                "simTimeS": 248.0,
+            }
+            conn.execute(
+                """
+                INSERT INTO perceived_event(
+                    run_id, scene_id, task_id, sim_time_s, event_id, payload_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (run_id, sumo_scene_id, sumo_tasks[-1]["id"], 248.0, payload["id"], json.dumps(payload), now, now),
+            )
+        live_enter = upstream_events[0]
+        conn.execute(
+            """
+            INSERT INTO perceived_event(
+                run_id, scene_id, task_id, sim_time_s, event_id, payload_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                sumo_scene_id,
+                sumo_tasks[-1]["id"],
+                248.0,
+                live_enter["id"],
+                json.dumps(live_enter, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
         for table in (
             "perceived_object_state",
             "perceived_motion_state",
@@ -389,6 +423,11 @@ def run_smoke() -> dict[str, Any]:
         ):
             count = conn.execute("SELECT COUNT(*) AS count FROM %s WHERE run_id = ?" % table, (run_id,)).fetchone()["count"]
             assert_true(count > 0, "%s should have SUMO perception rows" % table)
+    control_events = store._perceived_event_payloads_until(run_id, 248.0)
+    assert_true(
+        any(item.get("eventKind") == "enter" and item.get("busId") == "v3_target_bus_02" for item in control_events),
+        "control context should not lose station events behind ordinary observations",
+    )
 
     stale_station_task = post_json(
         client,
@@ -459,7 +498,7 @@ def run_smoke() -> dict[str, Any]:
             "SELECT COUNT(*) AS count FROM control_runtime_logs WHERE task_id = ?",
             (stale_station_task["id"],),
         ).fetchone()["count"]
-        assert_true(log_count > 0, "station control should write runtime logs")
+        assert_true(log_count == 0, "station control should not write future runtime results before a live trigger")
     post_json(client, "/api/controller/tasks/%s/stop" % stale_station_task["id"], {})
     for task in refreshed_tasks:
         post_json(client, "/api/perception/tasks/%s/stop" % task["id"], {})

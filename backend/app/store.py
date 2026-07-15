@@ -2486,10 +2486,17 @@ class PlatformStore:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT payload_json FROM perceived_event
-                WHERE run_id = ? AND sim_time_s BETWEEN ? AND ?
+                SELECT payload_json FROM (
+                    SELECT id, sim_time_s, payload_json FROM perceived_event
+                    WHERE run_id = ? AND sim_time_s BETWEEN ? AND ?
+                      AND (
+                          payload_json LIKE '%"eventKind"%:%"enter"%'
+                          OR payload_json LIKE '%"eventKind"%:%"leave"%'
+                      )
+                    ORDER BY sim_time_s DESC, id DESC
+                    LIMIT 1000
+                )
                 ORDER BY sim_time_s, id
-                LIMIT 100
                 """,
                 (run_id, lower, float(sim_time or 0)),
             ).fetchall()
@@ -2951,11 +2958,13 @@ class PlatformStore:
         visible_commands = self._station_priority_visible_command_rows(commands, current_sim_time, visible_control_cases)
         visible_effects = self._station_priority_visible_effect_rows(effects, visible_commands, current_sim_time)
         visible_classification_groups = self._station_priority_classification_groups(visible_control_cases)
-        created_commands = [
-            self.execute_control_command(self.create_control_command(self._station_command_record(row, task, binding, now)))
-            for row in commands
-            if bool(row.get("signalRequest"))
-        ]
+        created_commands = self._execute_station_priority_visible_commands(
+            visible_commands,
+            task,
+            binding,
+            control_run_id,
+            now,
+        )
         primary_command = created_commands[0] if created_commands else {}
         latest_frame = self._station_priority_control_frame(
             task,
@@ -2991,8 +3000,8 @@ class PlatformStore:
             "playbackStartedAt": stream.get("startedAt") or now,
         }
         self._save_runtime(runtime)
-        self._record_station_control_logs(control_run_id, task, commands, effects, control_cases, current_sim_time)
-        self._record_station_priority_control_result(task, commands, effects, primary_command)
+        self._record_station_control_logs(control_run_id, task, visible_commands, visible_effects, visible_control_cases, current_sim_time)
+        self._record_station_priority_control_result(task, visible_commands, visible_effects, primary_command)
         return runtime
 
     def get_control_runtime_for_view(self, task: Dict[str, Any]) -> Dict[str, Any]:
@@ -3042,6 +3051,13 @@ class PlatformStore:
         visible_commands = self._station_priority_visible_command_rows(commands, current_sim_time, visible_control_cases)
         visible_effects = self._station_priority_visible_effect_rows(effects, visible_commands, current_sim_time)
         visible_classification_groups = self._station_priority_classification_groups(visible_control_cases)
+        executed_commands = self._execute_station_priority_visible_commands(
+            visible_commands,
+            task,
+            binding,
+            str(runtime.get("controlRunId") or ""),
+            now_ms(),
+        )
         latest_frame = self._station_priority_control_frame(
             task,
             binding,
@@ -3055,6 +3071,8 @@ class PlatformStore:
             classification_groups=visible_classification_groups,
             all_control_cases=control_cases,
         )
+        if executed_commands:
+            latest_frame = self._attach_control_command_to_frame(latest_frame, executed_commands[0])
         runtime.update(
             {
                 "status": "running",
@@ -3069,7 +3087,16 @@ class PlatformStore:
                 "runStatus": "running",
             }
         )
-        self._record_station_control_logs(str(runtime.get("controlRunId") or self._runtime_control_command_id(runtime) or task.get("id")), task, commands, effects, control_cases, current_sim_time)
+        self._record_station_control_logs(
+            str(runtime.get("controlRunId") or self._runtime_control_command_id(runtime) or task.get("id")),
+            task,
+            visible_commands,
+            visible_effects,
+            visible_control_cases,
+            current_sim_time,
+        )
+        if executed_commands:
+            self._record_station_priority_control_result(task, visible_commands, visible_effects, executed_commands[0])
         self._save_runtime(runtime)
         return runtime
 
@@ -4136,6 +4163,28 @@ class PlatformStore:
                 }
             ],
         }
+
+    def _execute_station_priority_visible_commands(
+        self,
+        rows: List[Dict[str, Any]],
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        control_run_id: str,
+        created_at: int,
+    ) -> List[Dict[str, Any]]:
+        executed: List[Dict[str, Any]] = []
+        run_suffix = safe_id(control_run_id or "control-run")
+        for row in rows:
+            if not bool(row.get("signalRequest")):
+                continue
+            record = self._station_command_record(row, task, binding, created_at)
+            record["commandId"] = "%s-%s" % (record.get("commandId") or "station-priority", run_suffix)
+            existing = self.get_control_command(str(record["commandId"]))
+            if existing:
+                executed.append(existing)
+                continue
+            executed.append(self.execute_control_command(self.create_control_command(record)))
+        return executed
 
     def _station_priority_control_frame(
         self,
