@@ -1,0 +1,2 @@
+﻿scene_id,scene_name,environment_type,route_id,intersection_id,upstream_stop_id,downstream_stop_id,data_source_type,active_flag,create_time,update_time
+scene_j9_v3_03,J9进出站保障,table_replay,v3_8_5_to_J9,J9,J9_upstream_virtual_stop,J9_downstream_virtual_stop,CSV_TABLE,true,2026-07-02,2026-07-02

@@ -1,0 +1,4 @@
+﻿scene_id,timestamp,event_id,object_id,bus_id,event_type,event_position,event_confidence,source_task_id
+scene_j9_v3_03,40,e1,v3_target_bus_01,v3_target_bus_01,arrive_downstream_stop,J9_downstream,1.0,pt_event_001
+scene_j9_v3_03,70,e2,v3_target_bus_02,v3_target_bus_02,enter_upstream_stop,J9_upstream,1.0,pt_event_001
+scene_j9_v3_03,20,e3,v3_target_bus_03,v3_target_bus_03,leave_upstream_stop,J9_upstream,1.0,pt_event_001

@@ -310,6 +310,121 @@ def run_smoke() -> dict[str, Any]:
     assert_true(second_started.get("status") == "running", "second same-scene control task should start after the first stops")
     post_json(client, "/api/controller/tasks/%s/stop" % second_signal_control_task["id"], {})
 
+    sumo_scene = post_json(
+        client,
+        "/api/scenes",
+        {
+            "scene": {
+                "name": "smoke-sumo-v303",
+                "roadnetSourceType": "builtin",
+                "builtinRoadnetId": "station-priority-v303",
+                "roadnetId": "station-priority-v303",
+                "roadnetFormat": "sumo",
+                "sumoImportMode": "package-path",
+                "sumoPackagePath": "backend/app/station_priority_assets/v3_03/examples/sumo_scene/03_8_5_12统一基础场景/v3_base_8_5_to_12.sumocfg",
+                "dataMode": "SUMO 仿真",
+                "sceneType": "simulation",
+                "description": "smoke temporary SUMO station priority scene",
+                "semanticObjects": {
+                    "perceptionSumo": {
+                        "enabled": True,
+                        "sumocfgPath": "backend/app/station_priority_assets/v3_03/examples/sumo_scene/03_8_5_12统一基础场景/v3_base_8_5_to_12.sumocfg",
+                        "outputDir": "backend/app/station_priority_assets/v3_03/runs/sumo_online_table_loop_20260713_214848",
+                    }
+                },
+            }
+        },
+    )["scene"]
+    sumo_scene_id = int(sumo_scene["id"])
+    sumo_tasks = []
+    for type_name, algo_key in (
+        ("对象感知", "sumo-object-perception"),
+        ("事件感知", "sumo-event-perception"),
+        ("状态感知", "sumo-state-perception"),
+    ):
+        created = post_json(
+            client,
+            "/api/sensor/tasks",
+            {
+                "task": {
+                    "typeName": type_name,
+                    "algoKey": algo_key,
+                    "sceneId": sumo_scene_id,
+                    "paramPreset": "SUMO 默认",
+                    "parameterValues": {},
+                    "dataSource": "sumo-perception",
+                    "deviceIds": [],
+                }
+            },
+        )["task"]
+        started_sumo = post_json(client, "/api/perception/tasks/%s/start" % created["id"], {})["task"]
+        assert_true(started_sumo.get("status") == "running", "%s should stay running" % type_name)
+        sumo_tasks.append(created)
+    result_payloads = []
+    for task in sumo_tasks:
+        payload = get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % task["id"])
+        assert_true(payload.get("frames"), "SUMO perception should return frames")
+        assert_true(payload.get("task", {}).get("perceptionRunId"), "SUMO perception should expose perceptionRunId")
+        result_payloads.append(payload)
+    run_ids = {payload.get("task", {}).get("perceptionRunId") for payload in result_payloads}
+    assert_true(len(run_ids) == 1, "three SUMO perception tasks should share one stream run")
+
+    store = app.config["PLATFORM_STORE"]
+    with store.connect() as conn:
+        run_id = next(iter(run_ids))
+        for table in (
+            "perceived_object_state",
+            "perceived_motion_state",
+            "perceived_lane_state",
+            "perceived_event",
+            "perceived_signal_state",
+        ):
+            count = conn.execute("SELECT COUNT(*) AS count FROM %s WHERE run_id = ?" % table, (run_id,)).fetchone()["count"]
+            assert_true(count > 0, "%s should have SUMO perception rows" % table)
+
+    stale_station_task = post_json(
+        client,
+        "/api/controller/tasks",
+        {
+            "task": {
+                "typeName": "进出站保障",
+                "algoKey": "station-priority-control",
+                "sceneId": sumo_scene_id,
+                "paramPreset": "进出站保障默认",
+                "parameterValues": {},
+                "controlTargetId": "",
+                "controlTargetType": "",
+            }
+        },
+    )["task"]
+    for task in sumo_tasks:
+        post_json(client, "/api/perception/tasks/%s/stop" % task["id"], {})
+    stale_error = post_json_error(client, "/api/controller/tasks/%s/start" % stale_station_task["id"], {})
+    assert_true("SUMO感知流无新鲜数据" in stale_error.get("error", ""), "station control should reject stale perception stream")
+
+    refreshed_tasks = []
+    for task in sumo_tasks:
+        restarted = post_json(client, "/api/perception/tasks/%s/start" % task["id"], {})["task"]
+        assert_true(restarted.get("status") == "running", "SUMO perception should restart")
+        get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % task["id"])
+        refreshed_tasks.append(task)
+    station_started = post_json(client, "/api/controller/tasks/%s/start" % stale_station_task["id"], {})["task"]
+    assert_true(station_started.get("status") == "running", "station priority control should start with fresh perception")
+    station_view = get_json(client, "/api/controller/tasks/%s/view" % stale_station_task["id"])["view"]
+    station_control = station_view.get("stationControl") or {}
+    assert_true(station_control.get("perceptionRunId"), "station control should expose perceptionRunId")
+    assert_true(station_control.get("source") == "sqlite-perception", "station control should consume SQLite perception stream")
+    assert_true(station_control.get("simTimeS") is not None, "station control should expose simTimeS")
+    with store.connect() as conn:
+        log_count = conn.execute(
+            "SELECT COUNT(*) AS count FROM control_runtime_logs WHERE task_id = ?",
+            (stale_station_task["id"],),
+        ).fetchone()["count"]
+        assert_true(log_count > 0, "station control should write runtime logs")
+    post_json(client, "/api/controller/tasks/%s/stop" % stale_station_task["id"], {})
+    for task in refreshed_tasks:
+        post_json(client, "/api/perception/tasks/%s/stop" % task["id"], {})
+
     sense_task = next((task for task in workspace.get("senseTasks") or [] if task.get("sceneId") == scene_id), None)
     assert_true(sense_task, "workspace has no sensor task for active scene")
     started = post_json(client, "/api/perception/tasks/%s/start" % sense_task["id"], {})

@@ -1,0 +1,32 @@
+executor_modes:
+  traci:
+    enabled: true
+    meaning: SUMO仿真执行器
+    sumo_tools: C:\lyb\sumo\tools
+  dry_run:
+    enabled: true
+    meaning: 不真实执行，只生成ControlCommand和反馈样例
+  obu_stub:
+    enabled: true
+    meaning: 未来OBU/司机端驻站与速度引导占位
+  signal_stub:
+    enabled: true
+    meaning: 未来真实信号机固定绿延请求占位
+signal_feedback:
+  assumed_accepted_in_sumo: false
+  sumo_supply_emulator:
+    priority_phase_id: phase_0
+    fixed_extension_s: 8.0
+    countdown_no_request_s: 12.0
+    request_lead_max_s: 45.0
+    compensation_model: next_cycle_offset_recovery
+    compensation_phase_ids: [0, 3, 6]
+    compensation_reduction_s: [3.0, 3.0, 2.0]
+    base_phase_durations_s: [65.0, 3.0, 2.0, 60.0, 3.0, 2.0, 23.0, 3.0, 2.0]
+    compensation_cycle_rejects_new_request: true
+    normal_cycle_after_compensation_reenables_request: true
+  future_required_fields:
+    - accepted_flag
+    - rejected_reason
+    - executed_extension_s
+    - feedback_status

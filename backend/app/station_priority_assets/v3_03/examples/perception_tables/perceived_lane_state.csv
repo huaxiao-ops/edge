@@ -1,0 +1,4 @@
+﻿scene_id,timestamp,lane_id,mean_speed_mps,moving_speed_median_mps,vehicle_count,halting_number,queue_vehicle_count,queue_length_m,front_queue_vehicle_count_for_bus,data_quality,source_task_id
+scene_j9_v3_03,100.0,j9_approach,8.0,8.0,5,0,0,0,0,observed,pt_lane_001
+scene_j9_v3_03,101.0,j9_approach,8.0,8.0,5,0,0,0,0,observed,pt_lane_001
+scene_j9_v3_03,102.0,j9_approach,8.0,8.0,5,0,0,0,0,observed,pt_lane_001

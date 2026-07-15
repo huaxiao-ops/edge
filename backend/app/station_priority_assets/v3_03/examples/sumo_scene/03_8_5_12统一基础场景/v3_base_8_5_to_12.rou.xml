@@ -1,0 +1,29 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+    <vType id="v3_TARGET_BUS" vClass="bus" length="12.00" minGap="3.00" maxSpeed="13.89" guiShape="bus" color="0,120,255" accel="2.6" decel="4.5" sigma="0" />
+    <route id="v3_route_8_5_to_12" edges="41 107 102 110 241 231 213 230 258 259 255 201 117">
+        <stop busStop="v3_bs_8_5_j9_upstream_virtual" duration="30.00" />
+        <stop busStop="v3_bs_j9_downstream_virtual" duration="30.00" />
+    </route>
+    <vehicle id="v3_target_bus_01" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="0.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_02" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="180.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_03" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="360.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_04" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="540.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_05" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="720.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_06" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="900.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_07" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="1080.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_08" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="1260.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_09" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="1440.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_10" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="1620.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_11" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="1800.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_12" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="1980.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_13" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="2160.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_14" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="2340.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_15" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="2520.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_16" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="2700.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_17" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="2880.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_18" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="3060.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_19" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="3240.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_20" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="3420.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+    <vehicle id="v3_target_bus_21" type="v3_TARGET_BUS" route="v3_route_8_5_to_12" depart="3710.00" departLane="0" departPos="0.00" departSpeed="max" line="v3_8_5_to_12_base" />
+</routes>
