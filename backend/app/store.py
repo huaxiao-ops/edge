@@ -3412,7 +3412,7 @@ class PlatformStore:
             "instruction": action_meta["instruction"],
             "issueCommand": effective_issue,
             "target": device_label,
-            "targetPhase": 3,
+            "targetPhase": 0,
             "requestedSeconds": requested_seconds if status == "late" else 0,
             "holdSeconds": action_meta.get("holdSeconds") or 0,
             "targetSpeedMps": action_meta.get("targetSpeedMps"),
@@ -3455,7 +3455,7 @@ class PlatformStore:
                     "triggerSimTimeS": round(sim_time, 1),
                     "triggerTime": case.get("triggerTime") or "仿真 %.1fs" % sim_time,
                     "target": device_label,
-                    "targetPhase": int(case.get("targetPhase") or 3),
+                    "targetPhase": int(case.get("targetPhase")) if case.get("targetPhase") is not None else 0,
                     "phase": lane_id,
                     "classification": status,
                     "classificationLabel": case.get("statusLabel") or "",
@@ -4136,11 +4136,12 @@ class PlatformStore:
     ) -> Dict[str, Any]:
         target = binding.get("controlTarget") if isinstance(binding.get("controlTarget"), dict) else {}
         device_id = str(target.get("deviceId") or target.get("targetId") or "sumo-traci")
+        target_phase = int(row.get("targetPhase")) if row.get("targetPhase") is not None else 0
         return {
             "commandId": row.get("commandId") or "",
             "deviceId": device_id,
             "type": "green-extension",
-            "targetPhase": int(row.get("targetPhase") or 1),
+            "targetPhase": target_phase,
             "requestedSeconds": int(row.get("requestedSeconds") or 0),
             "status": row.get("status") or "accepted_pending",
             "ack": {

@@ -480,6 +480,10 @@ def run_smoke() -> dict[str, Any]:
     assert_true(station_control.get("perceptionRunId"), "station control should expose perceptionRunId")
     assert_true(station_control.get("source") == "sqlite-perception", "station control should consume SQLite perception stream")
     assert_true(station_control.get("simTimeS") is not None, "station control should expose simTimeS")
+    assert_true(
+        all(int(item.get("targetPhase")) == 0 for item in station_control.get("allCommands") or []),
+        "station priority commands should target the J9 A green phase",
+    )
     map_config = station_view.get("mapConfig") or {}
     assert_true((map_config.get("webMap") or {}).get("lanesUrl"), "control view should expose MapLibre roadnet assets")
     signal_junctions = map_config.get("junctions") or []
