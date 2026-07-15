@@ -61,6 +61,7 @@ from .sumo_runtime_stream import SumoRuntimeManager
 WORKSPACE_VERSION = 1
 SUMO_BUS_ID_PATTERN = re.compile(r"\b(?:v\d+_target_bus_\d+|target_bus_\d+|sumo_bus_\d+|bus[_-]\d+)\b", re.IGNORECASE)
 SUMO_PERCEPTION_FRESHNESS_MS = 5000
+SUMO_CONTROL_UPSTREAM_EDGES = {"102", "110", "241", "231"}
 STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S = 2.0
 STATION_PRIORITY_PLAYBACK_STEP_S = 1.0
 STATION_PRIORITY_PLAYBACK_SPEED = 1.0
@@ -2306,6 +2307,7 @@ class PlatformStore:
             }
             for index, item in enumerate(vehicles[:8])
         ]
+        events.extend(self._live_sumo_control_events(vehicles, sim_time))
         running_tasks = self._running_sumo_sensor_tasks_for_scene(self.get_scene(scene_id) or {})
         task_by_key = {str(item.get("algoKey") or ""): item for item in running_tasks}
         with self.connect() as conn:
@@ -2385,6 +2387,30 @@ class PlatformStore:
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
                 self._save_runtime(runtime)
+
+    def _live_sumo_control_events(self, vehicles: List[Dict[str, Any]], sim_time: float) -> List[Dict[str, Any]]:
+        events: List[Dict[str, Any]] = []
+        for vehicle in vehicles:
+            vehicle_id = str(vehicle.get("vehicleId") or vehicle.get("id") or "").strip()
+            edge_id = str(vehicle.get("edgeId") or "").strip()
+            is_target_bus = bool(vehicle.get("targetBus")) or bool(SUMO_BUS_ID_PATTERN.search(vehicle_id))
+            if not vehicle_id or not is_target_bus or edge_id not in SUMO_CONTROL_UPSTREAM_EDGES:
+                continue
+            events.append(
+                {
+                    "id": "j9-upstream-enter-%s-%s" % (vehicle_id, int(sim_time)),
+                    "eventKind": "enter",
+                    "eventType": "station_enter",
+                    "busId": vehicle_id,
+                    "stationId": "j9_upstream",
+                    "stationName": "J9上游虚拟站",
+                    "edgeId": edge_id,
+                    "laneId": vehicle.get("laneId") or "",
+                    "simTimeS": sim_time,
+                    "message": "目标公交进入 J9 上游控制区",
+                }
+            )
+        return events
 
     def _update_live_sumo_status(self, scene_id: int, run_id: str, status: str, message: str) -> None:
         now = now_ms()

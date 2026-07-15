@@ -370,6 +370,14 @@ def run_smoke() -> dict[str, Any]:
     assert_true(len(run_ids) == 1, "three SUMO perception tasks should share one stream run")
 
     store = app.config["PLATFORM_STORE"]
+    upstream_events = store._live_sumo_control_events(
+        [{"vehicleId": "v3_target_bus_02", "edgeId": "102", "laneId": "102_0", "targetBus": True}],
+        248.0,
+    )
+    assert_true(
+        upstream_events and upstream_events[0].get("eventKind") == "enter" and "上游" in upstream_events[0].get("stationName", ""),
+        "live SUMO stream should emit the station enter event required by control",
+    )
     with store.connect() as conn:
         run_id = next(iter(run_ids))
         for table in (
