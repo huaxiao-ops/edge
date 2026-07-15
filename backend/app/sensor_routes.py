@@ -67,7 +67,6 @@ def register_sensor_routes(
             content_type="text/event-stream; charset=utf-8",
             headers={
                 "Cache-Control": "no-cache, no-transform",
-                "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
             },
         )
