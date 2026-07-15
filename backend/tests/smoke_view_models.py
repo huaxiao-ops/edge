@@ -455,6 +455,24 @@ def run_smoke() -> dict[str, Any]:
         assert_true(restarted.get("status") == "running", "SUMO perception should restart")
         get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % task["id"])
         refreshed_tasks.append(task)
+    before_extension_frame = store.latest_sumo_runtime_frame(sumo_scene_id)
+    before_j9 = next(item for item in before_extension_frame.get("signals") or [] if item.get("tlLogicId") == "J9")
+    extension_ack = store.sumo_runtime.extend_green(
+        sumo_scene_id,
+        "J9",
+        int(before_j9.get("phaseIndex") or 0),
+        2,
+    )
+    assert_true(extension_ack.get("state") == "applied", "SUMO green extension should be applied through TraCI")
+    assert_true(float(extension_ack.get("duration") or 0) >= 1.9, "SUMO green extension should report applied seconds")
+    time.sleep(0.3)
+    after_extension_frame = store.latest_sumo_runtime_frame(sumo_scene_id)
+    after_j9 = next(item for item in after_extension_frame.get("signals") or [] if item.get("tlLogicId") == "J9")
+    assert_true(
+        float(after_j9.get("nextSwitchSimTimeS") or 0) >= float(before_j9.get("nextSwitchSimTimeS") or 0) + 1.9,
+        "SUMO green extension should move the authoritative next switch time",
+    )
+    assert_true(float(after_j9.get("extensionS") or 0) >= 1.9, "SUMO runtime frame should expose the active extension")
     station_started = post_json(client, "/api/controller/tasks/%s/start" % stale_station_task["id"], {})["task"]
     assert_true(station_started.get("status") == "running", "station priority control should start with fresh perception")
     station_view = get_json(client, "/api/controller/tasks/%s/view" % stale_station_task["id"])["view"]

@@ -4150,6 +4150,7 @@ class PlatformStore:
                 "receivedAt": created_at,
                 "taskId": task.get("id"),
                 "sceneId": task.get("sceneId"),
+                "tlLogicId": row.get("tlLogicId") or "J9",
                 "intent": "进出站保障控制",
                 "mode": "bus-priority",
             },
@@ -4746,16 +4747,28 @@ class PlatformStore:
         if command_type not in {"green-extension", "set-mode"}:
             return command
         controller = get_signal_controller()
+        requested_ack = command.get("ack") if isinstance(command.get("ack"), dict) else {}
+        signal_snapshot: Dict[str, Any] = {}
         try:
             if command_type == "set-mode":
-                requested_ack = command.get("ack") if isinstance(command.get("ack"), dict) else {}
                 ack = controller.set_control_mode(str(command.get("deviceId") or ""), str(requested_ack.get("mode") or "auto"))
             else:
-                ack = controller.extend_green(
-                    str(command.get("deviceId") or ""),
-                    int(command.get("targetPhase") or 1),
-                    int(command.get("requestedSeconds") or 0),
-                )
+                scene_id = int(requested_ack.get("sceneId") or 0)
+                signal_id = str(requested_ack.get("tlLogicId") or "").strip()
+                if scene_id and signal_id:
+                    ack = self.sumo_runtime.extend_green(
+                        scene_id,
+                        signal_id,
+                        int(command.get("targetPhase") or 0),
+                        int(command.get("requestedSeconds") or 0),
+                    )
+                    signal_snapshot = self.sumo_runtime.signal_status(scene_id, signal_id)
+                else:
+                    ack = controller.extend_green(
+                        str(command.get("deviceId") or ""),
+                        int(command.get("targetPhase") or 1),
+                        int(command.get("requestedSeconds") or 0),
+                    )
             status = str(ack.get("state") or "accepted_pending")
         except Exception as exc:
             ack = {
@@ -4788,7 +4801,7 @@ class PlatformStore:
             **command,
             "status": status,
             "ack": {**(command.get("ack") or {}), **ack},
-            "signal": controller.get_status(),
+            "signal": signal_snapshot or controller.get_status(),
             "audit": audit,
         }
         return self.create_control_command(next_command)

@@ -184,6 +184,9 @@ class SceneSumoRuntime:
         self.subscribers: List[RuntimeSubscription] = []
         self.latest_frame: Dict[str, Any] = {}
         self.error = ""
+        self.connection: Any = None
+        self.control_queue: queue.Queue = queue.Queue()
+        self.signal_extensions: Dict[str, Dict[str, Any]] = {}
         self.map_config = build_runtime_map_config(scene, repo_root, upload_root)
 
     def start(self) -> None:
@@ -214,6 +217,24 @@ class SceneSumoRuntime:
         with self.lock:
             if subscription in self.subscribers:
                 self.subscribers.remove(subscription)
+
+    def extend_green(self, signal_id: str, target_phase: int, requested_seconds: int, timeout: float = 3.0) -> Dict[str, Any]:
+        if threading.current_thread() is self.thread:
+            if self.connection is None:
+                raise RuntimeError("SUMO TraCI connection 尚未就绪。")
+            return self._apply_green_extension(self.connection, signal_id, target_phase, requested_seconds)
+        request: Dict[str, Any] = {
+            "signalId": str(signal_id or ""),
+            "targetPhase": int(target_phase),
+            "requestedSeconds": int(requested_seconds),
+            "event": threading.Event(),
+        }
+        self.control_queue.put(request)
+        if not request["event"].wait(timeout):
+            raise RuntimeError("SUMO 绿延命令执行超时。")
+        if request.get("error"):
+            raise RuntimeError(str(request["error"]))
+        return dict(request.get("result") or {})
 
     def _publish(self, frame: Dict[str, Any]) -> None:
         with self.lock:
@@ -268,10 +289,12 @@ class SceneSumoRuntime:
             ]
             traci.start(command, label=label, verbose=False)
             connection = traci.getConnection(label)
+            self.connection = connection
             sequence = 0
             next_tick = time.monotonic()
             last_persist_sim = -SUMO_RUNTIME_PERSIST_INTERVAL_S
             while not self.stop_event.is_set():
+                self._drain_control_commands(connection)
                 connection.simulationStep()
                 sequence += 1
                 frame = self._build_frame(connection, sequence)
@@ -295,12 +318,83 @@ class SceneSumoRuntime:
             self.error = "SUMO 实时流失败：%s" % exc
             self.on_status(self.scene_id, self.run_id, "error", self.error)
         finally:
+            self.connection = None
+            self._fail_pending_control_commands(self.error or "SUMO 实时流已停止。")
             if connection is not None:
                 try:
                     connection.close(False)
                 except Exception:
                     pass
             self.ready_event.set()
+
+    def _drain_control_commands(self, connection: Any) -> None:
+        while True:
+            try:
+                request = self.control_queue.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                request["result"] = self._apply_green_extension(
+                    connection,
+                    str(request.get("signalId") or ""),
+                    int(request.get("targetPhase") or 0),
+                    int(request.get("requestedSeconds") or 0),
+                )
+            except Exception as exc:
+                request["error"] = str(exc)
+            finally:
+                request["event"].set()
+
+    def _fail_pending_control_commands(self, message: str) -> None:
+        while True:
+            try:
+                request = self.control_queue.get_nowait()
+            except queue.Empty:
+                return
+            request["error"] = message
+            request["event"].set()
+
+    def _apply_green_extension(self, connection: Any, signal_id: str, target_phase: int, requested_seconds: int) -> Dict[str, Any]:
+        signal_id = str(signal_id or "").strip()
+        if not signal_id:
+            raise ValueError("SUMO 绿延命令缺少 tlLogicId。")
+        if requested_seconds <= 0:
+            raise ValueError("SUMO 绿延秒数必须大于 0。")
+        signal_ids = {str(item) for item in connection.trafficlight.getIDList()}
+        if signal_id not in signal_ids:
+            raise ValueError("SUMO 场景中不存在信号机 %s。" % signal_id)
+        sim_time = float(connection.simulation.getTime())
+        current_phase = int(connection.trafficlight.getPhase(signal_id))
+        if current_phase != int(target_phase):
+            raise RuntimeError(
+                "SUMO 信号机 %s 当前相位为 %s，目标相位 %s 不可绿延。"
+                % (signal_id, current_phase, target_phase)
+            )
+        previous_next_switch = float(connection.trafficlight.getNextSwitch(signal_id))
+        previous_remaining = max(0.0, previous_next_switch - sim_time)
+        connection.trafficlight.setPhaseDuration(signal_id, previous_remaining + requested_seconds)
+        next_switch = float(connection.trafficlight.getNextSwitch(signal_id))
+        applied_seconds = max(0.0, next_switch - previous_next_switch)
+        self.signal_extensions[signal_id] = {
+            "phaseIndex": current_phase,
+            "extensionS": applied_seconds,
+            "nextSwitchSimTimeS": next_switch,
+        }
+        return {
+            "state": "applied",
+            "duration": round(applied_seconds, 3),
+            "message": "SUMO TraCI 已将 %s 相位 %s 延长 %.1fs。" % (signal_id, current_phase, applied_seconds),
+            "receivedAt": int(time.time() * 1000),
+            "source": "sumo-traci",
+            "signalId": signal_id,
+            "targetPhase": current_phase,
+            "requestedSeconds": requested_seconds,
+            "simTimeS": round(sim_time, 3),
+            "previousRemainingS": round(previous_remaining, 3),
+            "remainingS": round(max(0.0, next_switch - sim_time), 3),
+            "previousNextSwitchSimTimeS": round(previous_next_switch, 3),
+            "nextSwitchSimTimeS": round(next_switch, 3),
+        }
 
     def _build_frame(self, connection: Any, sequence: int) -> Dict[str, Any]:
         sim_time = round(float(connection.simulation.getTime()), 3)
@@ -350,6 +444,15 @@ class SceneSumoRuntime:
                 if 0 <= phase_index < len(phases):
                     nominal = float(phases[phase_index].get("durationS") or 0)
                 actual_duration = float(connection.trafficlight.getPhaseDuration(signal_id))
+                active_extension = self.signal_extensions.get(signal_id) or {}
+                active_phase = int(active_extension.get("phaseIndex")) if active_extension.get("phaseIndex") is not None else -1
+                if active_phase != phase_index or abs(float(active_extension.get("nextSwitchSimTimeS") or 0) - next_switch) > 0.01:
+                    self.signal_extensions.pop(signal_id, None)
+                    active_extension = {}
+                extension_seconds = max(
+                    max(0.0, actual_duration - nominal) if nominal else 0.0,
+                    float(active_extension.get("extensionS") or 0),
+                )
                 signals.append(
                     {
                         "junctionId": str((static or {}).get("junctionId") or signal_id),
@@ -360,7 +463,7 @@ class SceneSumoRuntime:
                         "corridorAspect": aspect,
                         "remainingS": remaining,
                         "nextSwitchSimTimeS": round(next_switch, 3),
-                        "extensionS": round(max(0.0, actual_duration - nominal), 1) if nominal else 0.0,
+                        "extensionS": round(extension_seconds, 1),
                         "simTimeS": sim_time,
                     }
                 )
@@ -457,6 +560,34 @@ class SumoRuntimeManager:
             return {}
         with worker.lock:
             return dict(worker.latest_frame)
+
+    def extend_green(self, scene_id: int, signal_id: str, target_phase: int, requested_seconds: int) -> Dict[str, Any]:
+        with self.lock:
+            worker = self.workers.get(int(scene_id))
+        if not worker or not worker.thread.is_alive():
+            raise ValueError("当前场景没有运行中的 SUMO 感知流。")
+        return worker.extend_green(signal_id, target_phase, requested_seconds)
+
+    def signal_status(self, scene_id: int, signal_id: str) -> Dict[str, Any]:
+        frame = self.latest(scene_id)
+        signal = next(
+            (
+                item
+                for item in frame.get("signals") or []
+                if str(item.get("tlLogicId") or item.get("junctionId") or "") == str(signal_id or "")
+            ),
+            {},
+        )
+        if not signal:
+            return {}
+        return {
+            **signal,
+            "control_mode": "sumo-traci",
+            "current_phase": signal.get("phaseIndex"),
+            "phase_remaining": signal.get("remainingS"),
+            "lamp": signal.get("corridorAspect"),
+            "timestamp": frame.get("timestamp"),
+        }
 
     def subscribe(self, scene_id: int) -> RuntimeSubscription:
         with self.lock:
