@@ -28,6 +28,13 @@ def register_control_routes(
     store: PlatformStore,
     run: Callable[[Callable[[], Any], Optional[str]], Any],
 ) -> None:
+    def task_view(task: dict, feature_key: str, runtime: Optional[dict] = None):
+        resolved_runtime = runtime if runtime is not None else store.get_control_runtime_for_view(task)
+        view = control_task_view(task, resolved_runtime, feature_key)
+        scene_id = task.get("sceneId")
+        view["mapConfig"] = store.get_sumo_runtime_map_config(int(scene_id)) if scene_id not in (None, "") else {}
+        return view
+
     @bp.get("/api/control/signal/replay")
     def control_signal_replay():
         return ok(replay=live_signal_replay())
@@ -145,15 +152,16 @@ def register_control_routes(
         if not task:
             return error("控制任务不存在。", 404)
         feature_key = str(request.args.get("featureKey") or "chain")
-        return ok(view=control_task_view(task, store.get_control_runtime_for_view(task), feature_key))
+        return ok(view=task_view(task, feature_key))
 
     @bp.get("/api/controller/tasks/<int:task_id>/results")
     def control_task_results(task_id: int):
         task = store.get_control_task(task_id)
         if not task:
             return error("控制任务不存在。", 404)
+        feature_key = str(request.args.get("featureKey") or "chain")
         runtime = store.get_control_runtime_for_view(task)
-        return ok(result={"task": task, "runtime": runtime, "view": control_task_view(task, runtime, str(request.args.get("featureKey") or "chain"))})
+        return ok(result={"task": task, "runtime": runtime, "view": task_view(task, feature_key, runtime)})
 
     @bp.get("/api/controller/signals/<path:device_id>/status")
     def controller_signal_device_status(device_id: str):

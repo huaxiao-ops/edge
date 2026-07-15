@@ -415,6 +415,37 @@ def run_smoke() -> dict[str, Any]:
     assert_true(station_control.get("perceptionRunId"), "station control should expose perceptionRunId")
     assert_true(station_control.get("source") == "sqlite-perception", "station control should consume SQLite perception stream")
     assert_true(station_control.get("simTimeS") is not None, "station control should expose simTimeS")
+    map_config = station_view.get("mapConfig") or {}
+    assert_true((map_config.get("webMap") or {}).get("lanesUrl"), "control view should expose MapLibre roadnet assets")
+    signal_junctions = map_config.get("junctions") or []
+    assert_true(any(item.get("tlLogicId") == "J9" for item in signal_junctions), "runtime map should discover J9 signal")
+    first_live_frame = store.latest_sumo_runtime_frame(sumo_scene_id)
+    assert_true(first_live_frame.get("signals"), "TraCI runtime frame should include live signals")
+    first_sim_time = float(first_live_frame.get("simTimeS") or 0)
+    time.sleep(0.45)
+    second_live_frame = store.latest_sumo_runtime_frame(sumo_scene_id)
+    assert_true(float(second_live_frame.get("simTimeS") or 0) > first_sim_time, "TraCI runtime should advance without REST polling")
+    stream_response = client.get(
+        "/api/sensor/scenes/%s/runtime/stream?controlTaskId=%s" % (sumo_scene_id, stale_station_task["id"]),
+        buffered=False,
+    )
+    assert_true(stream_response.status_code == 200, "SUMO runtime SSE should connect")
+    stream_iter = iter(stream_response.response)
+    first_chunk = next(stream_iter).decode("utf-8")
+    second_chunk = next(stream_iter).decode("utf-8")
+    assert_true("retry:" in first_chunk and "event: frame" in second_chunk, "SUMO runtime SSE should emit a frame")
+    stream_response.close()
+    last_event_id = str(store.latest_sumo_runtime_frame(sumo_scene_id).get("eventId") or "")
+    resumed_response = client.get(
+        "/api/sensor/scenes/%s/runtime/stream?controlTaskId=%s" % (sumo_scene_id, stale_station_task["id"]),
+        headers={"Last-Event-ID": last_event_id},
+        buffered=False,
+    )
+    resumed_iter = iter(resumed_response.response)
+    next(resumed_iter)
+    resumed_chunk = next(resumed_iter).decode("utf-8")
+    assert_true(last_event_id and ("id: %s\n" % last_event_id) not in resumed_chunk, "SSE resume should not replay the acknowledged frame")
+    resumed_response.close()
     with store.connect() as conn:
         log_count = conn.execute(
             "SELECT COUNT(*) AS count FROM control_runtime_logs WHERE task_id = ?",

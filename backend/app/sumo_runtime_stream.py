@@ -1,0 +1,561 @@
+from __future__ import annotations
+
+import json
+import math
+import queue
+import shutil
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from xml.etree import ElementTree as ET
+
+from .sumo_web_assets import build_coordinate_mapper, build_projection, build_sumo_web_assets, parse_location
+
+
+SUMO_RUNTIME_STEP_S = 0.2
+SUMO_RUNTIME_PERSIST_INTERVAL_S = 1.0
+CORRIDOR_EDGES = ("102", "110", "241", "231", "213", "230", "258", "259", "255", "201", "117")
+CORRIDOR_SEGMENTS = (
+    ("J9-J10", ("102", "110", "241", "231")),
+    ("J10-J11", ("213", "230", "258", "259")),
+    ("J11-J12", ("255", "201", "117")),
+)
+
+
+def _strip_ns(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _iter_tag(root: ET.Element, name: str):
+    return (item for item in root.iter() if _strip_ns(item.tag) == name)
+
+
+def _shape(value: Any) -> List[Tuple[float, float]]:
+    points: List[Tuple[float, float]] = []
+    for token in str(value or "").split():
+        try:
+            x, y = token.split(",", 1)
+            points.append((float(x), float(y)))
+        except (TypeError, ValueError):
+            continue
+    return points
+
+
+def _center(points: List[Tuple[float, float]], fallback: Tuple[float, float]) -> Tuple[float, float]:
+    if not points:
+        return fallback
+    return (sum(item[0] for item in points) / len(points), sum(item[1] for item in points) / len(points))
+
+
+def _distance_to_segment(point: Tuple[float, float], start: Tuple[float, float], end: Tuple[float, float]) -> float:
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    if dx == 0 and dy == 0:
+        return math.hypot(point[0] - start[0], point[1] - start[1])
+    ratio = max(0.0, min(1.0, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / (dx * dx + dy * dy)))
+    nearest = (start[0] + ratio * dx, start[1] + ratio * dy)
+    return math.hypot(point[0] - nearest[0], point[1] - nearest[1])
+
+
+def _signal_anchor(
+    center: Tuple[float, float],
+    polygon: List[Tuple[float, float]],
+    lane_segments: List[Tuple[Tuple[float, float], Tuple[float, float]]],
+    occupied: Optional[List[Tuple[float, float]]] = None,
+) -> Tuple[float, float]:
+    radius = max(16.0, max((math.hypot(x - center[0], y - center[1]) for x, y in polygon), default=0.0) + 14.0)
+    occupied = occupied or []
+    candidates = []
+    for index, (dx, dy) in enumerate(((1, 0), (0.7, 0.7), (0, 1), (-0.7, 0.7), (-1, 0), (-0.7, -0.7), (0, -1), (0.7, -0.7))):
+        candidate = (center[0] + dx * radius, center[1] + dy * radius)
+        clearance = min((_distance_to_segment(candidate, start, end) for start, end in lane_segments), default=radius)
+        # Prefer the upper/right roadside when clear, while road clearance remains decisive.
+        preference = (0.7 if dx > 0 else 0.0) + (0.35 if dy > 0 else 0.0) - index * 0.001
+        separation = min((math.hypot(candidate[0] - point[0], candidate[1] - point[1]) for point in occupied), default=radius * 4)
+        collision_penalty = 100.0 if separation < radius * 1.8 else 0.0
+        candidates.append((clearance + preference + min(separation, radius * 4) * 0.25 - collision_penalty, candidate))
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def _sumo_path(value: Any, repo_root: Path) -> Optional[Path]:
+    text = str(value or "").strip().strip('"')
+    if not text:
+        return None
+    raw = Path(text).expanduser()
+    candidates = [raw] if raw.is_absolute() else [repo_root / raw, repo_root.parent / raw, Path.cwd() / raw]
+    return next((item.resolve() for item in candidates if item.exists()), None)
+
+
+def _sumocfg_net_path(sumocfg_path: Path) -> Path:
+    root = ET.parse(str(sumocfg_path)).getroot()
+    value = ""
+    for item in _iter_tag(root, "net-file"):
+        value = str(item.get("value") or "").split(",", 1)[0].strip()
+        if value:
+            break
+    path = (sumocfg_path.parent / value).resolve()
+    if not value or not path.is_file():
+        raise RuntimeError("SUMO 配置缺少可用的 net-file：%s" % sumocfg_path)
+    return path
+
+
+def _prepare_runtime_scene(source_sumocfg: Path, runtime_dir: Path) -> Path:
+    scene_dir = runtime_dir / "scene"
+    if scene_dir.exists():
+        shutil.rmtree(str(scene_dir), ignore_errors=True)
+    shutil.copytree(str(source_sumocfg.parent), str(scene_dir), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    copied = scene_dir / source_sumocfg.name
+    for xml_path in scene_dir.rglob("*.xml"):
+        try:
+            root = ET.parse(str(xml_path)).getroot()
+        except ET.ParseError:
+            continue
+        for item in root.iter():
+            for key in ("file", "value"):
+                value = str(item.get(key) or "").strip()
+                if ".xml" not in value.lower():
+                    continue
+                for token in value.split(","):
+                    target = (xml_path.parent / token.strip()).resolve()
+                    if target.suffix.lower() == ".xml":
+                        target.parent.mkdir(parents=True, exist_ok=True)
+    return copied
+
+
+def _scene_sumo_config(scene: Dict[str, Any]) -> Dict[str, Any]:
+    semantic = scene.get("semanticObjects") if isinstance(scene.get("semanticObjects"), dict) else {}
+    direct = semantic.get("perceptionSumo") if isinstance(semantic.get("perceptionSumo"), dict) else {}
+    if direct.get("enabled"):
+        return dict(direct)
+    sumo = semantic.get("sumo") if isinstance(semantic.get("sumo"), dict) else {}
+    contract = sumo.get("traciContract") if isinstance(sumo.get("traciContract"), dict) else {}
+    return {"enabled": bool(contract.get("sumocfgPath")), "sumocfgPath": contract.get("sumocfgPath") or ""}
+
+
+def _scene_web_map(scene: Dict[str, Any]) -> Dict[str, Any]:
+    semantic = scene.get("semanticObjects") if isinstance(scene.get("semanticObjects"), dict) else {}
+    sumo = semantic.get("sumo") if isinstance(semantic.get("sumo"), dict) else {}
+    return dict(sumo.get("webMap") or {}) if isinstance(sumo.get("webMap"), dict) else {}
+
+
+@dataclass
+class RuntimeSubscription:
+    worker: "SceneSumoRuntime"
+    queue: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1))
+    closed: bool = False
+
+    def get(self, timeout: float = 15.0) -> Optional[Dict[str, Any]]:
+        if self.closed:
+            return None
+        try:
+            return self.queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.worker.unsubscribe(self)
+
+
+class SceneSumoRuntime:
+    def __init__(
+        self,
+        scene: Dict[str, Any],
+        run_id: str,
+        repo_root: Path,
+        upload_root: Path,
+        on_persist: Callable[[Dict[str, Any]], None],
+        on_status: Callable[[int, str, str, str], None],
+    ) -> None:
+        self.scene = json.loads(json.dumps(scene, ensure_ascii=False))
+        self.scene_id = int(scene.get("id") or 0)
+        self.run_id = run_id
+        self.repo_root = repo_root
+        self.upload_root = upload_root
+        self.on_persist = on_persist
+        self.on_status = on_status
+        self.stop_event = threading.Event()
+        self.ready_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="sumo-scene-%s" % self.scene_id, daemon=True)
+        self.lock = threading.RLock()
+        self.subscribers: List[RuntimeSubscription] = []
+        self.latest_frame: Dict[str, Any] = {}
+        self.error = ""
+        self.map_config = build_runtime_map_config(scene, repo_root, upload_root)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def wait_ready(self, timeout: float = 15.0) -> None:
+        self.ready_event.wait(timeout)
+        if self.error:
+            raise RuntimeError(self.error)
+        if not self.latest_frame:
+            raise RuntimeError("SUMO 实时流启动超时，尚未收到 TraCI 帧。")
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        if self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout=4.0)
+
+    def subscribe(self) -> RuntimeSubscription:
+        subscription = RuntimeSubscription(self)
+        with self.lock:
+            self.subscribers.append(subscription)
+            latest = dict(self.latest_frame)
+        if latest:
+            subscription.queue.put_nowait(latest)
+        return subscription
+
+    def unsubscribe(self, subscription: RuntimeSubscription) -> None:
+        with self.lock:
+            if subscription in self.subscribers:
+                self.subscribers.remove(subscription)
+
+    def _publish(self, frame: Dict[str, Any]) -> None:
+        with self.lock:
+            self.latest_frame = frame
+            subscribers = list(self.subscribers)
+        for subscription in subscribers:
+            if subscription.closed:
+                continue
+            try:
+                subscription.queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                subscription.queue.put_nowait(frame)
+            except queue.Full:
+                pass
+
+    def _run(self) -> None:
+        connection = None
+        label = "clawtlc-scene-%s-%s" % (self.scene_id, int(time.time() * 1000))
+        try:
+            binary = shutil.which("sumo")
+            if not binary:
+                raise RuntimeError("SUMO 运行依赖缺失：未找到 sumo 命令。")
+            config = _scene_sumo_config(self.scene)
+            sumocfg_path = _sumo_path(config.get("sumocfgPath"), self.repo_root)
+            if not sumocfg_path:
+                raise RuntimeError("场景缺少可用的 SUMO 配置文件。")
+            try:
+                import traci  # type: ignore
+            except ImportError as exc:
+                raise RuntimeError("SUMO 运行依赖缺失：无法导入 traci。") from exc
+            runtime_dir = self.upload_root.parent / "sumo-runtime" / ("scene-%s" % self.scene_id) / self.run_id
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            runtime_sumocfg = _prepare_runtime_scene(sumocfg_path, runtime_dir)
+            command = [
+                binary,
+                "-c",
+                str(runtime_sumocfg),
+                "--step-length",
+                str(SUMO_RUNTIME_STEP_S),
+                "--no-step-log",
+                "true",
+                "--quit-on-end",
+                "true",
+                "--tripinfo-output",
+                str(runtime_dir / "tripinfo.xml"),
+                "--summary-output",
+                str(runtime_dir / "summary.xml"),
+                "--vehroute-output",
+                str(runtime_dir / "vehroutes.xml"),
+            ]
+            traci.start(command, label=label, verbose=False)
+            connection = traci.getConnection(label)
+            sequence = 0
+            next_tick = time.monotonic()
+            last_persist_sim = -SUMO_RUNTIME_PERSIST_INTERVAL_S
+            while not self.stop_event.is_set():
+                connection.simulationStep()
+                sequence += 1
+                frame = self._build_frame(connection, sequence)
+                self._publish(frame)
+                if not self.ready_event.is_set():
+                    self.ready_event.set()
+                sim_time = float(frame.get("simTimeS") or 0)
+                if sim_time - last_persist_sim >= SUMO_RUNTIME_PERSIST_INTERVAL_S - 0.001:
+                    last_persist_sim = sim_time
+                    self.on_persist(frame)
+                if connection.simulation.getMinExpectedNumber() <= 0:
+                    self.on_status(self.scene_id, self.run_id, "done", "SUMO 仿真已完成。")
+                    break
+                next_tick += SUMO_RUNTIME_STEP_S
+                delay = next_tick - time.monotonic()
+                if delay > 0:
+                    self.stop_event.wait(delay)
+                elif delay < -SUMO_RUNTIME_STEP_S * 3:
+                    next_tick = time.monotonic()
+        except Exception as exc:
+            self.error = "SUMO 实时流失败：%s" % exc
+            self.on_status(self.scene_id, self.run_id, "error", self.error)
+        finally:
+            if connection is not None:
+                try:
+                    connection.close(False)
+                except Exception:
+                    pass
+            self.ready_event.set()
+
+    def _build_frame(self, connection: Any, sequence: int) -> Dict[str, Any]:
+        sim_time = round(float(connection.simulation.getTime()), 3)
+        vehicles = []
+        for vehicle_id in connection.vehicle.getIDList():
+            try:
+                x, y = connection.vehicle.getPosition(vehicle_id)
+                lng, lat = self.map_config["coordinateMapper"]((float(x), float(y)))
+                route_id = str(connection.vehicle.getRouteID(vehicle_id) or "")
+                vehicles.append(
+                    {
+                        "id": str(vehicle_id),
+                        "vehicleId": str(vehicle_id),
+                        "routeId": route_id,
+                        "edgeId": str(connection.vehicle.getRoadID(vehicle_id) or ""),
+                        "laneId": str(connection.vehicle.getLaneID(vehicle_id) or ""),
+                        "lanePositionM": round(float(connection.vehicle.getLanePosition(vehicle_id)), 2),
+                        "speedMps": round(max(0.0, float(connection.vehicle.getSpeed(vehicle_id))), 3),
+                        "speedKph": round(max(0.0, float(connection.vehicle.getSpeed(vehicle_id))) * 3.6, 2),
+                        "angle": round(float(connection.vehicle.getAngle(vehicle_id)), 2),
+                        "position": {"lng": lng, "lat": lat},
+                        "targetBus": "target_bus" in str(vehicle_id).lower() or "target" in route_id.lower(),
+                        "simTimeS": sim_time,
+                    }
+                )
+            except Exception:
+                continue
+        signals = []
+        junctions = self.map_config.get("junctions") or []
+        known = {str(item.get("tlLogicId") or item.get("junctionId") or ""): item for item in junctions}
+        for signal_id in connection.trafficlight.getIDList():
+            signal_id = str(signal_id)
+            static = known.get(signal_id)
+            if junctions and not static:
+                continue
+            try:
+                raw_state = str(connection.trafficlight.getRedYellowGreenState(signal_id) or "")
+                phase_index = int(connection.trafficlight.getPhase(signal_id))
+                next_switch = float(connection.trafficlight.getNextSwitch(signal_id))
+                remaining = int(math.ceil(max(0.0, next_switch - sim_time)))
+                program_id = str(connection.trafficlight.getProgram(signal_id) or "")
+                indices = [int(item) for item in (static or {}).get("corridorLinkIndices") or []]
+                states = [raw_state[index] for index in indices if 0 <= index < len(raw_state)] or list(raw_state)
+                aspect = "green" if any(item in "Gg" for item in states) else "yellow" if any(item in "Yy" for item in states) else "red" if any(item in "Rr" for item in states) else "unknown"
+                nominal = 0.0
+                phases = (static or {}).get("phases") or []
+                if 0 <= phase_index < len(phases):
+                    nominal = float(phases[phase_index].get("durationS") or 0)
+                actual_duration = float(connection.trafficlight.getPhaseDuration(signal_id))
+                signals.append(
+                    {
+                        "junctionId": str((static or {}).get("junctionId") or signal_id),
+                        "tlLogicId": signal_id,
+                        "phaseIndex": phase_index,
+                        "programId": program_id,
+                        "rawState": raw_state,
+                        "corridorAspect": aspect,
+                        "remainingS": remaining,
+                        "nextSwitchSimTimeS": round(next_switch, 3),
+                        "extensionS": round(max(0.0, actual_duration - nominal), 1) if nominal else 0.0,
+                        "simTimeS": sim_time,
+                    }
+                )
+            except Exception:
+                continue
+        lane_stats = self._lane_stats(connection, sim_time)
+        return {
+            "runId": self.run_id,
+            "sceneId": self.scene_id,
+            "sequence": sequence,
+            "eventId": "%s:%s" % (self.run_id, sequence),
+            "simTimeS": sim_time,
+            "streamStatus": "running",
+            "timestamp": int(time.time() * 1000),
+            "vehicles": vehicles,
+            "signals": signals,
+            "laneStats": lane_stats,
+        }
+
+    def _lane_stats(self, connection: Any, sim_time: float) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for segment, edges in CORRIDOR_SEGMENTS:
+            speeds: List[float] = []
+            vehicle_count = 0
+            queue_count = 0
+            for edge_id in edges:
+                try:
+                    for lane_index in range(int(connection.edge.getLaneNumber(edge_id))):
+                        lane_id = "%s_%s" % (edge_id, lane_index)
+                        ids = list(connection.lane.getLastStepVehicleIDs(lane_id))
+                        lane_speeds = [max(0.0, float(connection.vehicle.getSpeed(item))) for item in ids]
+                        speeds.extend(lane_speeds)
+                        vehicle_count += len(ids)
+                        queue_count += sum(1 for speed in lane_speeds if speed < 3.33)
+                except Exception:
+                    continue
+            rows.append(
+                {
+                    "id": segment,
+                    "laneId": segment,
+                    "segment": segment,
+                    "edgeIds": list(edges),
+                    "vehicleCount": vehicle_count,
+                    "averageSpeedKph": round((sum(speeds) / len(speeds) * 3.6) if speeds else 0.0, 2),
+                    "queueCount": queue_count,
+                    "stoppedCount": sum(1 for speed in speeds if speed < 0.5),
+                    "simTimeS": sim_time,
+                }
+            )
+        return rows
+
+
+class SumoRuntimeManager:
+    def __init__(
+        self,
+        repo_root: Path,
+        upload_root: Path,
+        on_persist: Callable[[Dict[str, Any]], None],
+        on_status: Callable[[int, str, str, str], None],
+    ) -> None:
+        self.repo_root = repo_root
+        self.upload_root = upload_root
+        self.on_persist = on_persist
+        self.on_status = on_status
+        self.lock = threading.RLock()
+        self.workers: Dict[int, SceneSumoRuntime] = {}
+        self.map_configs: Dict[int, Dict[str, Any]] = {}
+
+    def ensure(self, scene: Dict[str, Any], run_id: str) -> SceneSumoRuntime:
+        scene_id = int(scene.get("id") or 0)
+        with self.lock:
+            worker = self.workers.get(scene_id)
+            if worker and worker.thread.is_alive() and worker.run_id == run_id:
+                return worker
+            if worker:
+                worker.stop()
+            worker = SceneSumoRuntime(scene, run_id, self.repo_root, self.upload_root, self.on_persist, self.on_status)
+            self.workers[scene_id] = worker
+            self.map_configs[scene_id] = worker.map_config
+            worker.start()
+        worker.wait_ready()
+        return worker
+
+    def stop(self, scene_id: int) -> None:
+        with self.lock:
+            worker = self.workers.pop(scene_id, None)
+        if worker:
+            worker.stop()
+
+    def latest(self, scene_id: int) -> Dict[str, Any]:
+        with self.lock:
+            worker = self.workers.get(scene_id)
+        if not worker:
+            return {}
+        with worker.lock:
+            return dict(worker.latest_frame)
+
+    def subscribe(self, scene_id: int) -> RuntimeSubscription:
+        with self.lock:
+            worker = self.workers.get(scene_id)
+        if not worker or not worker.thread.is_alive():
+            raise ValueError("当前场景没有运行中的 SUMO 感知流。")
+        return worker.subscribe()
+
+    def map_config(self, scene: Dict[str, Any]) -> Dict[str, Any]:
+        scene_id = int(scene.get("id") or 0)
+        with self.lock:
+            cached = self.map_configs.get(scene_id)
+        if cached:
+            return _public_map_config(cached)
+        config = build_runtime_map_config(scene, self.repo_root, self.upload_root)
+        with self.lock:
+            self.map_configs[scene_id] = config
+        return _public_map_config(config)
+
+
+def _public_map_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in config.items() if key != "coordinateMapper"}
+
+
+def build_runtime_map_config(scene: Dict[str, Any], repo_root: Path, upload_root: Path) -> Dict[str, Any]:
+    config = _scene_sumo_config(scene)
+    sumocfg_path = _sumo_path(config.get("sumocfgPath"), repo_root)
+    if not sumocfg_path:
+        return {"engine": "maplibre", "webMap": _scene_web_map(scene), "junctions": [], "corridor": {"edges": list(CORRIDOR_EDGES), "segments": []}}
+    net_path = _sumocfg_net_path(sumocfg_path)
+    root = ET.parse(str(net_path)).getroot()
+    web_map = _scene_web_map(scene)
+    source_crs = str((web_map.get("projection") or {}).get("sourceCrs") or "")
+    projection = build_projection(parse_location(root), source_crs)
+    coordinate = build_coordinate_mapper(projection)
+    if not web_map:
+        target = upload_root / "runtime-maps" / ("scene-%s" % int(scene.get("id") or 0))
+        web_map = build_sumo_web_assets(
+            net_path,
+            {"signals": [], "detectors": []},
+            target,
+            "/adapter-assets/runtime-maps/scene-%s" % int(scene.get("id") or 0),
+            source_crs,
+            [],
+        )
+    lane_segments: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    for lane in _iter_tag(root, "lane"):
+        points = _shape(lane.get("shape"))
+        lane_segments.extend((points[index - 1], points[index]) for index in range(1, len(points)))
+    phases_by_signal: Dict[str, List[Dict[str, Any]]] = {}
+    for logic in _iter_tag(root, "tlLogic"):
+        phases_by_signal[str(logic.get("id") or "")] = [
+            {"index": index, "durationS": float(phase.get("duration") or 0), "state": str(phase.get("state") or "")}
+            for index, phase in enumerate(item for item in logic if _strip_ns(item.tag) == "phase")
+        ]
+    links_by_signal: Dict[str, List[int]] = {}
+    for connection in _iter_tag(root, "connection"):
+        signal_id = str(connection.get("tl") or "")
+        if not signal_id or str(connection.get("from") or "") not in CORRIDOR_EDGES or str(connection.get("to") or "") not in CORRIDOR_EDGES:
+            continue
+        try:
+            links_by_signal.setdefault(signal_id, []).append(int(connection.get("linkIndex") or 0))
+        except ValueError:
+            continue
+    junctions = []
+    occupied_anchors: List[Tuple[float, float]] = []
+    preferred = {"J9", "J10", "J11", "J12"}
+    for junction in _iter_tag(root, "junction"):
+        junction_id = str(junction.get("id") or "")
+        signal_id = str(junction.get("tl") or junction_id)
+        if signal_id not in phases_by_signal or (preferred.intersection(phases_by_signal) and signal_id not in preferred):
+            continue
+        fallback = (float(junction.get("x") or 0), float(junction.get("y") or 0))
+        polygon = _shape(junction.get("shape"))
+        center = _center(polygon, fallback)
+        anchor = _signal_anchor(center, polygon, lane_segments, occupied_anchors)
+        occupied_anchors.append(anchor)
+        junctions.append(
+            {
+                "junctionId": junction_id,
+                "tlLogicId": signal_id,
+                "position": {"lng": coordinate(center)[0], "lat": coordinate(center)[1]},
+                "signalAnchor": {"lng": coordinate(anchor)[0], "lat": coordinate(anchor)[1]},
+                "polygon": [coordinate(item) for item in polygon],
+                "corridorLinkIndices": sorted(set(links_by_signal.get(signal_id) or [])),
+                "phases": phases_by_signal.get(signal_id) or [],
+            }
+        )
+    order = {"J9": 9, "J10": 10, "J11": 11, "J12": 12}
+    junctions.sort(key=lambda item: order.get(str(item.get("tlLogicId") or ""), 999))
+    return {
+        "engine": "maplibre",
+        "webMap": web_map,
+        "junctions": junctions,
+        "corridor": {
+            "startEdge": "102",
+            "endEdge": "117",
+            "edges": list(CORRIDOR_EDGES),
+            "segments": [{"id": name, "edgeIds": list(edges)} for name, edges in CORRIDOR_SEGMENTS],
+        },
+        "coordinateMapper": coordinate,
+    }

@@ -96,6 +96,77 @@ export interface ControlTaskView {
   effectRows: StationControlEffectRow[]
   stationControl?: StationControlSummary
   sectionControl?: SectionControlSummary
+  mapConfig?: ControlRuntimeMapConfig
+}
+
+export interface ControlRuntimeMapJunction {
+  junctionId: string
+  tlLogicId: string
+  position: { lng: number; lat: number }
+  signalAnchor: { lng: number; lat: number }
+  polygon: number[][]
+  corridorLinkIndices: number[]
+  phases: Array<{ index: number; durationS: number; state: string }>
+}
+
+export interface ControlRuntimeMapConfig {
+  engine: 'maplibre'
+  webMap?: {
+    engine: 'maplibre'
+    lanesUrl: string
+    nodesUrl: string
+    devicesUrl?: string
+    bounds: [number, number, number, number]
+  }
+  junctions: ControlRuntimeMapJunction[]
+  corridor: {
+    startEdge?: string
+    endEdge?: string
+    edges: string[]
+    segments: Array<{ id: string; edgeIds: string[] }>
+  }
+}
+
+export interface SumoRuntimeVehicle {
+  id: string
+  vehicleId: string
+  routeId?: string
+  edgeId?: string
+  laneId?: string
+  lanePositionM?: number
+  speedMps?: number
+  speedKph?: number
+  angle?: number
+  position: { lng: number; lat: number }
+  targetBus?: boolean
+  simTimeS?: number
+}
+
+export interface SumoRuntimeSignal {
+  junctionId: string
+  tlLogicId: string
+  phaseIndex: number
+  programId: string
+  rawState: string
+  corridorAspect: 'red' | 'yellow' | 'green' | 'unknown'
+  remainingS: number
+  nextSwitchSimTimeS: number
+  extensionS: number
+  simTimeS: number
+}
+
+export interface SumoRuntimeFrame {
+  runId: string
+  sceneId: number
+  sequence: number
+  eventId: string
+  simTimeS: number
+  streamStatus: string
+  timestamp: number
+  vehicles: SumoRuntimeVehicle[]
+  signals: SumoRuntimeSignal[]
+  laneStats: SectionControlLaneSpeed[]
+  control?: Record<string, unknown>
 }
 
 export interface ControlPageFooterStat {

@@ -55,6 +55,7 @@ from .sumo_perception import (
     sumo_algorithm_by_key,
     sumo_perception_config,
 )
+from .sumo_runtime_stream import SumoRuntimeManager
 
 
 WORKSPACE_VERSION = 1
@@ -114,6 +115,12 @@ class PlatformStore:
         self.upload_root = upload_root
         self._station_priority_reference_cache: Optional[Dict[str, Any]] = None
         self.perception_engine = PerceptionEngine(static_root)
+        self.sumo_runtime = SumoRuntimeManager(
+            repo_root=_repo_root(static_root),
+            upload_root=upload_root,
+            on_persist=self._persist_live_sumo_frame,
+            on_status=self._update_live_sumo_status,
+        )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
         self.init_schema()
@@ -2015,6 +2022,11 @@ class PlatformStore:
                 """,
                 (run_id, scene_id, json_dumps(sorted(task_ids)), started_at, now, run_id),
             )
+        try:
+            self.sumo_runtime.ensure(scene, run_id)
+        except Exception as exc:
+            self._update_live_sumo_status(scene_id, run_id, "error", str(exc))
+            raise ValueError(str(exc)) from exc
         return self._active_sumo_perception_stream(scene_id)
 
     def _running_sumo_sensor_tasks_for_scene(self, scene: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2039,6 +2051,9 @@ class PlatformStore:
         if not run_id:
             return stream
         scene_id = int(scene.get("id") or 0)
+        live_frame = self.sumo_runtime.latest(scene_id)
+        if live_frame and str(live_frame.get("runId") or "") == run_id:
+            return self._active_sumo_perception_stream(scene_id)
         now = now_ms()
         started_at = int(stream.get("startedAt") or now)
         playback_context = {
@@ -2264,6 +2279,167 @@ class PlatformStore:
                     """,
                     (now, now, stream.get("runId")),
                 )
+                self.sumo_runtime.stop(scene_id)
+
+    def _persist_live_sumo_frame(self, frame: Dict[str, Any]) -> None:
+        run_id = str(frame.get("runId") or "")
+        scene_id = int(frame.get("sceneId") or 0)
+        if not run_id or not scene_id:
+            return
+        stream = self._active_sumo_perception_stream(scene_id)
+        if str(stream.get("runId") or "") != run_id:
+            return
+        sim_time = float(frame.get("simTimeS") or 0)
+        timestamp = int(frame.get("timestamp") or now_ms())
+        vehicles = [dict(item) for item in frame.get("vehicles") or [] if isinstance(item, dict)]
+        signals = [dict(item) for item in frame.get("signals") or [] if isinstance(item, dict)]
+        lane_stats = [dict(item) for item in frame.get("laneStats") or [] if isinstance(item, dict)]
+        events = [
+            {
+                "id": "observe-%s-%s" % (item.get("vehicleId") or item.get("id") or index, int(sim_time)),
+                "eventKind": "observe",
+                "eventType": "vehicle_observed",
+                "busId": item.get("vehicleId") or item.get("id") or "",
+                "stationName": "SUMO持续感知流",
+                "simTimeS": sim_time,
+                "message": "SUMO TraCI 实时车辆观测",
+            }
+            for index, item in enumerate(vehicles[:8])
+        ]
+        running_tasks = self._running_sumo_sensor_tasks_for_scene(self.get_scene(scene_id) or {})
+        task_by_key = {str(item.get("algoKey") or ""): item for item in running_tasks}
+        with self.connect() as conn:
+            for item in vehicles:
+                object_id = str(item.get("vehicleId") or item.get("id") or "")
+                if not object_id:
+                    continue
+                task_id = int((task_by_key.get("sumo-object-perception") or {}).get("id") or 0) or None
+                self._upsert_perceived_row(conn, "perceived_object_state", "object_id", run_id, scene_id, task_id, sim_time, object_id, item, timestamp)
+                self._upsert_perceived_row(conn, "perceived_motion_state", "object_id", run_id, scene_id, task_id, sim_time, object_id, item, timestamp)
+            for item in lane_stats:
+                lane_id = str(item.get("laneId") or item.get("segment") or item.get("id") or "")
+                if lane_id:
+                    task_id = int((task_by_key.get("sumo-state-perception") or {}).get("id") or 0) or None
+                    self._upsert_perceived_row(conn, "perceived_lane_state", "lane_id", run_id, scene_id, task_id, sim_time, lane_id, item, timestamp)
+            for item in events:
+                event_id = str(item.get("id") or "")
+                task_id = int((task_by_key.get("sumo-event-perception") or {}).get("id") or 0) or None
+                self._upsert_perceived_row(conn, "perceived_event", "event_id", run_id, scene_id, task_id, sim_time, event_id, item, timestamp)
+            for item in signals:
+                signal_id = str(item.get("tlLogicId") or item.get("junctionId") or "")
+                if signal_id:
+                    self._upsert_perceived_row(conn, "perceived_signal_state", "signal_id", run_id, scene_id, None, sim_time, signal_id, item, timestamp)
+            conn.execute(
+                "UPDATE perception_stream_runs SET updated_at = ?, sim_time_s = ?, error = '' WHERE run_id = ?",
+                (timestamp, sim_time, run_id),
+            )
+        layers_by_key = {
+            "sumo-object-perception": [{"type": "objects", "items": vehicles}],
+            "sumo-event-perception": [{"type": "events", "items": events}],
+            "sumo-state-perception": [{"type": "states", "items": lane_stats}],
+        }
+        for task in running_tasks:
+            task_id = int(task.get("id") or 0)
+            runtime = self.get_runtime(task_id)
+            previous = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
+            latest = {
+                "taskId": task_id,
+                "sceneId": scene_id,
+                "index": int(frame.get("sequence") or 0),
+                "frameId": frame.get("eventId") or "",
+                "timestamp": timestamp,
+                "status": "running",
+                "media": previous.get("media") if isinstance(previous.get("media"), dict) else {},
+                "layers": layers_by_key.get(str(task.get("algoKey") or ""), []),
+                "summary": {
+                    "source": "sumo-traci-live",
+                    "simTimeS": sim_time,
+                    "streamStatus": "running",
+                    "vehicleCount": len(vehicles),
+                    "signalCount": len(signals),
+                    "message": "SUMO TraCI 实时帧：%s 辆车，%s 个信号路口。" % (len(vehicles), len(signals)),
+                },
+            }
+            runtime.update(
+                {
+                    "status": "running",
+                    "updatedAt": timestamp,
+                    "cursor": int(frame.get("sequence") or 0),
+                    "latestFrame": latest,
+                    "source": "sumo-traci-live",
+                    "error": "",
+                    "perceptionRunId": run_id,
+                    "streamStatus": "running",
+                    "simTimeS": sim_time,
+                }
+            )
+            self._save_runtime(runtime)
+        for task in self.list_control_tasks():
+            if int(task.get("sceneId") or 0) != scene_id or str(task.get("status") or "") != "running":
+                continue
+            try:
+                self.get_control_runtime_for_view(task)
+            except Exception as exc:
+                message = "控制任务消费 SUMO 实时帧失败：%s" % exc
+                self.update_control_task(int(task.get("id") or 0), {"status": "error"})
+                runtime = self.get_runtime(int(task.get("id") or 0))
+                runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
+                self._save_runtime(runtime)
+
+    def _update_live_sumo_status(self, scene_id: int, run_id: str, status: str, message: str) -> None:
+        now = now_ms()
+        stopped_at = now if status in {"done", "error", "stopped"} else None
+        failed_control_task_ids: List[int] = []
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE perception_stream_runs SET status = ?, updated_at = ?, stopped_at = ?, error = ? WHERE run_id = ?",
+                (status, now, stopped_at, message if status == "error" else "", run_id),
+            )
+            if status in {"done", "error"}:
+                conn.execute(
+                    "UPDATE sensor_tasks SET status = ?, updated_at = ? WHERE scene_id = ? AND status = 'running'",
+                    (status, now_iso(), scene_id),
+                )
+            if status == "error":
+                failed_control_task_ids = [
+                    int(row["id"])
+                    for row in conn.execute(
+                        "SELECT id FROM control_tasks WHERE scene_id = ? AND status = 'running'",
+                        (scene_id,),
+                    ).fetchall()
+                ]
+                conn.execute(
+                    "UPDATE control_tasks SET status = 'error', updated_at = ? WHERE scene_id = ? AND status = 'running'",
+                    (now_iso(), scene_id),
+                )
+        for task_id in failed_control_task_ids:
+            runtime = self.get_runtime(task_id)
+            runtime.update(
+                {
+                    "status": "error",
+                    "updatedAt": now,
+                    "stoppedAt": now,
+                    "error": message or "SUMO TraCI 实时流异常中止。",
+                    "runStatus": "error",
+                    "runMessage": message or "SUMO TraCI 实时流异常中止。",
+                }
+            )
+            self._save_runtime(runtime)
+
+    def get_sumo_runtime_map_config(self, scene_id: int) -> Dict[str, Any]:
+        scene = self.get_scene(scene_id)
+        if not scene or not has_sumo_perception(scene):
+            return {}
+        try:
+            return self.sumo_runtime.map_config(scene)
+        except Exception:
+            return {}
+
+    def subscribe_sumo_runtime(self, scene_id: int):
+        return self.sumo_runtime.subscribe(scene_id)
+
+    def latest_sumo_runtime_frame(self, scene_id: int) -> Dict[str, Any]:
+        return self.sumo_runtime.latest(scene_id)
 
     def _perceived_payloads_at_time(self, table: str, run_id: str, sim_time: float) -> List[Dict[str, Any]]:
         with self.connect() as conn:
@@ -2331,7 +2507,11 @@ class PlatformStore:
             raise ValueError("SUMO 感知任务未绑定场景。")
         started_at = now_ms()
         running_task = self.update_sensor_task(task_id, {"status": "running"})
-        stream = self._ensure_sumo_perception_stream(scene, task_id)
+        try:
+            stream = self._ensure_sumo_perception_stream(scene, task_id)
+        except Exception:
+            self.update_sensor_task(task_id, {"status": "ready"})
+            raise
         stream = self._refresh_sumo_perception_stream(scene, stream, running_task)
         runtime = self.get_runtime(task_id)
         latest_frame = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else None
@@ -2625,6 +2805,9 @@ class PlatformStore:
             "runStatus": "running",
             "runMessage": "区段保障 SUMO 仿真重跑中。",
         }
+        live_frame = self.latest_sumo_runtime_frame(int(scene.get("id") or 0))
+        if live_frame.get("simTimeS") is not None:
+            playback_context["simTimeS"] = live_frame.get("simTimeS")
         simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
         runtime = build_section_priority_runtime(task, scene, binding, playback_context, simulation_frame)
         self._save_runtime(runtime)
@@ -2804,9 +2987,9 @@ class PlatformStore:
             and str(runtime.get("status") or "") == "running"
         ):
             binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
-            playback_context = self._section_priority_playback_context(runtime)
-            simulation_frame = self._section_priority_simulation_frame(task, scene, binding, playback_context)
-            refreshed = refresh_section_priority_runtime(task, scene, runtime, simulation_frame)
+            live_frame = self.latest_sumo_runtime_frame(int(scene.get("id") or 0))
+            sim_time_s = self._optional_float(live_frame.get("simTimeS"))
+            refreshed = refresh_section_priority_runtime(task, scene, runtime, {}, sim_time_s=sim_time_s)
             self._save_runtime(refreshed)
             return refreshed
         return runtime
@@ -2820,11 +3003,9 @@ class PlatformStore:
         binding = resolve_control_task_runtime(task, scene)
         playback_context = self._station_priority_playback_context(runtime)
         stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
-        if stream:
-            stream = self._refresh_sumo_perception_stream(scene, stream)
         context = self._sumo_control_context_from_perception_stream(scene, stream) if stream else build_sumo_control_context(scene, self.static_root, playback_context)
         context["controlRunId"] = runtime.get("controlRunId") or ""
-        simulation_frame = self._station_priority_simulation_frame(task, scene, binding, playback_context)
+        simulation_frame = {}
         commands, effects, control_cases, classification_groups = self._station_priority_control_tables(task, binding, context)
         current_sim_time = float(context.get("simTimeS") or 0)
         visible_control_cases = self._station_priority_visible_classification_rows(

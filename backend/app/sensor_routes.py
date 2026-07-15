@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Optional
 
-from flask import Blueprint, request
+from flask import Blueprint, Response, request, stream_with_context
 
 from .responses import error, ok
 from .config import build_platform_config
@@ -22,6 +23,55 @@ def register_sensor_routes(
     store: PlatformStore,
     run: Callable[[Callable[[], Any], Optional[str]], Any],
 ) -> None:
+    @bp.get("/api/sensor/scenes/<int:scene_id>/runtime/stream")
+    def sumo_scene_runtime_stream(scene_id: int):
+        scene = store.get_scene(scene_id)
+        if not scene:
+            return error("场景不存在。", 404)
+        try:
+            subscription = store.subscribe_sumo_runtime(scene_id)
+        except ValueError as exc:
+            return error(str(exc), 409)
+        control_task_id = request.args.get("controlTaskId")
+        last_event_id = str(request.headers.get("Last-Event-ID") or "")
+
+        def events():
+            delivered_event_id = last_event_id
+            try:
+                yield "retry: 1500\n\n"
+                while True:
+                    frame = subscription.get(timeout=15.0)
+                    if frame is None:
+                        yield "event: heartbeat\ndata: {}\n\n"
+                        continue
+                    payload = dict(frame)
+                    if control_task_id not in (None, ""):
+                        try:
+                            runtime = store.get_runtime(int(control_task_id))
+                            latest = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
+                            summary = latest.get("summary") if isinstance(latest.get("summary"), dict) else {}
+                            payload["control"] = summary.get("sectionControl") or summary.get("stationControl") or {}
+                        except (TypeError, ValueError):
+                            payload["control"] = {}
+                    event_id = str(payload.get("eventId") or "%s:%s" % (payload.get("runId") or "sumo", payload.get("sequence") or 0))
+                    if event_id == delivered_event_id:
+                        continue
+                    delivered_event_id = event_id
+                    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                    yield "id: %s\nevent: frame\ndata: %s\n\n" % (event_id, data)
+            finally:
+                subscription.close()
+
+        return Response(
+            stream_with_context(events()),
+            content_type="text/event-stream; charset=utf-8",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     @bp.get("/api/sensor/tasks")
     def list_sensor_tasks():
         return ok(tasks=store.list_sensor_tasks())

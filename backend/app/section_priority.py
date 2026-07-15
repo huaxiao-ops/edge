@@ -100,7 +100,8 @@ def build_section_priority_runtime(
     started_at = int(playback.get("startedAt") or playback.get("playbackStartedAt") or now)
     run_status = str(playback.get("runStatus") or "succeeded")
     run_message = str(playback.get("runMessage") or "")
-    sim_time = _current_sim_time(started_at)
+    requested_sim_time = playback.get("simTimeS")
+    sim_time = round(float(requested_sim_time), 1) if requested_sim_time not in (None, "") else _current_sim_time(started_at)
     summary = _build_section_control_summary(task, scene, binding, started_at, sim_time, simulation_frame, run_status, run_message)
     return {
         "taskId": task.get("id"),
@@ -129,6 +130,7 @@ def refresh_section_priority_runtime(
     scene: Dict[str, Any],
     runtime: Dict[str, Any],
     simulation_frame: Optional[Dict[str, Any]] = None,
+    sim_time_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     started_at = int(runtime.get("startedAt") or int(time.time() * 1000))
     binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else {}
@@ -140,6 +142,7 @@ def refresh_section_priority_runtime(
             "startedAt": started_at,
             "runStatus": runtime.get("runStatus") or "succeeded",
             "runMessage": runtime.get("runMessage") or "",
+            "simTimeS": sim_time_s,
         },
         simulation_frame,
     )
@@ -222,7 +225,7 @@ def _build_section_control_summary(
         "playbackTimeCompensationS": SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
         "source": "section-priority-control",
         "sourceLabel": "SUMO output",
-        "scope": "J9_to_J12 / J12 approach",
+        "scope": "J9-J12 全路段（102 -> 117）",
         "strategy": metrics.get("selectedStrategy") or "ext15_queue_first",
         "runStatus": run_status,
         "runMessage": run_message,

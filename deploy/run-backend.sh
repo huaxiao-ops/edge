@@ -26,4 +26,9 @@ elif [ -d "$HOME/.local/sumo-native/share/sumo" ]; then
   export SUMO_HOME="${SUMO_HOME:-$HOME/.local/sumo-native/share/sumo}"
 fi
 
-exec waitress-serve --host=0.0.0.0 --port="${CLAWTLC_BACKEND_PORT:-5010}" wsgi:app
+exec waitress-serve \
+  --host=0.0.0.0 \
+  --port="${CLAWTLC_BACKEND_PORT:-5010}" \
+  --threads="${CLAWTLC_WAITRESS_THREADS:-16}" \
+  --channel-timeout="${CLAWTLC_CHANNEL_TIMEOUT_S:-180}" \
+  wsgi:app

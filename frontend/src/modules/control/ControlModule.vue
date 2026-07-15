@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import { resolvePerceptionAssetUrl } from '../../lib/perceptionApi'
+import type { SumoRuntimeFrame } from '../../lib/controlApi'
+import SumoRuntimeMap from '../../stage/SumoRuntimeMap.vue'
 import ControlSignalPanel from './ControlSignalPanel.vue'
 import ControlTaskWorkbench from './ControlTaskWorkbench.vue'
 
@@ -31,12 +33,50 @@ let liveTimer: number | null = null
 let controlRefreshBusy = false
 let lastControlRefreshAt = 0
 let lastControlPageRefreshAt = 0
-const CONTROL_REPLAY_REFRESH_MS = 750
+const CONTROL_REPLAY_REFRESH_MS = 2000
 const CONTROL_IDLE_REFRESH_MS = 2000
 const CONTROL_PAGE_REFRESH_MS = 3000
+const runtimeMapFrame = ref<SumoRuntimeFrame | null>(null)
 
-const stationControl = computed(() => activeControlTaskView.value?.stationControl ?? null)
-const sectionControl = computed(() => activeControlTaskView.value?.sectionControl ?? null)
+const stationControl = computed(() => {
+  const control = activeControlTaskView.value?.stationControl ?? null
+  const frame = runtimeMapFrame.value
+  if (!control || !frame) return control
+  return {
+    ...control,
+    ...frame.control,
+    simTimeS: frame.simTimeS,
+    currentSimTimeS: frame.simTimeS,
+    vehicles: frame.vehicles,
+    inputSignals: frame.signals,
+    inputStates: frame.laneStats,
+  }
+})
+const sectionControl = computed(() => {
+  const control = activeControlTaskView.value?.sectionControl ?? null
+  const frame = runtimeMapFrame.value
+  if (!control || !frame) return control
+  return {
+    ...control,
+    ...frame.control,
+    simTimeS: frame.simTimeS,
+    currentSimTimeS: frame.simTimeS,
+    currentVehicleSpeeds: frame.vehicles
+      .filter((vehicle) => vehicle.targetBus)
+      .map((vehicle) => ({
+        vehicleId: vehicle.vehicleId,
+        busId: vehicle.vehicleId,
+        routeId: vehicle.routeId,
+        edgeId: vehicle.edgeId,
+        laneId: vehicle.laneId,
+        lanePositionM: vehicle.lanePositionM,
+        speedMps: vehicle.speedMps,
+        speedKph: vehicle.speedKph,
+        simTimeS: frame.simTimeS,
+      })),
+    currentLaneSpeeds: frame.laneStats,
+  }
+})
 const priorityControl = computed(() => {
   if (stationControl.value && Object.keys(stationControl.value).length > 0) {
     return stationControl.value
@@ -59,7 +99,8 @@ const simulationTitle = computed(() => {
 })
 const simulationSubtitle = computed(() => {
   const source = priorityControl.value?.sourceLabel || priorityControl.value?.source || controlPageView.value.stage.syncLabel
-  const simTime = typeof priorityControl.value?.simTimeS === 'number' ? `仿真 ${priorityControl.value.simTimeS.toFixed(1)}s` : '等待回放'
+  const currentTime = runtimeMapFrame.value?.simTimeS ?? priorityControl.value?.simTimeS
+  const simTime = typeof currentTime === 'number' ? `仿真 ${currentTime.toFixed(1)}s` : '等待回放'
   return `${source} · ${simTime}`
 })
 const resultSummary = computed(() => {
@@ -97,6 +138,18 @@ function deleteTask(taskId: number, name: string) {
   if (!window.confirm(`删除控制任务「${name}」？`)) return
   void store.removeTask('control', taskId)
 }
+
+function handleRuntimeMapFrame(frame: SumoRuntimeFrame) {
+  if (frame.sceneId !== activeControlTask.value?.sceneId) return
+  runtimeMapFrame.value = frame
+}
+
+watch(
+  () => activeControlTask.value?.id,
+  () => {
+    runtimeMapFrame.value = null
+  },
+)
 
 async function refreshControlViewSafely(force = false) {
   if (document.hidden && !force) return
@@ -158,19 +211,16 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="sense-result-grid control-result-grid">
-              <article class="sense-visual-card camera control-simulation-card">
-                <div class="sense-visual-card-head">
-                  <strong>{{ simulationTitle }}</strong>
-                  <span>{{ simulationSubtitle }}</span>
-                </div>
-                <div class="sense-visual-media control-simulation-media">
-                  <img v-if="simulationUrl" :src="simulationUrl" :alt="simulationTitle" />
-                  <div v-else class="sense-result-empty">
-                    <strong>暂无仿真帧</strong>
-                    <span>启动保障控制任务后，左侧显示 SUMO output 回放地图与车辆。</span>
-                  </div>
-                </div>
-              </article>
+              <SumoRuntimeMap
+                :scene-id="activeControlTask?.sceneId"
+                :task-id="activeControlTask?.id"
+                :running="controlPlaybackRunning"
+                :map-config="activeControlTaskView?.mapConfig"
+                :fallback-url="simulationUrl"
+                :title="simulationTitle"
+                :subtitle="simulationSubtitle"
+                @frame="handleRuntimeMapFrame"
+              />
 
               <div class="control-result-panel">
                 <ControlSignalPanel

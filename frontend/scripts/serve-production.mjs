@@ -70,6 +70,7 @@ function serveStatic(request, response) {
 
 function proxyRequest(clientRequest, clientResponse) {
   const target = new URL(clientRequest.url || '/', apiTarget)
+  const isEventStream = target.pathname.endsWith('/runtime/stream')
   let proxyResponseStarted = false
   const proxy = httpRequest(
     {
@@ -81,8 +82,9 @@ function proxyRequest(clientRequest, clientResponse) {
       headers: {
         ...clientRequest.headers,
         host: apiTarget.host,
+        ...(isEventStream ? { accept: 'text/event-stream', connection: 'keep-alive' } : {}),
       },
-      timeout: Number(process.env.CLAWTLC_PROXY_TIMEOUT_MS || 120000),
+      timeout: isEventStream ? 0 : Number(process.env.CLAWTLC_PROXY_TIMEOUT_MS || 120000),
     },
     (proxyResponse) => {
       proxyResponseStarted = true
@@ -90,7 +92,11 @@ function proxyRequest(clientRequest, clientResponse) {
         proxyResponse.resume()
         return
       }
+      if (isEventStream) {
+        proxyResponse.socket?.setKeepAlive(true, 15000)
+      }
       clientResponse.writeHead(proxyResponse.statusCode || 502, proxyResponse.headers)
+      if (isEventStream) clientResponse.flushHeaders()
       proxyResponse.pipe(clientResponse)
     },
   )
@@ -103,6 +109,7 @@ function proxyRequest(clientRequest, clientResponse) {
     }
   })
   proxy.on('timeout', () => {
+    if (isEventStream) return
     proxy.destroy(new Error('API proxy timeout'))
   })
   proxy.on('error', (error) => {

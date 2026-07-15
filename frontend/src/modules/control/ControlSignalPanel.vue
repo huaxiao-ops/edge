@@ -39,11 +39,11 @@ const allCommandRows = computed(() => props.stationControl?.allCommands ?? [])
 const allEffectRows = computed(() => props.stationControl?.allEffects ?? [])
 const stationCommandRows = computed(() => {
   if (stationResultScope.value === 'all' && allCommandRows.value.length) return allCommandRows.value
-  return props.commandRows
+  return props.stationControl?.commands ?? props.commandRows
 })
 const stationEffectRows = computed(() => {
   if (stationResultScope.value === 'all' && allEffectRows.value.length) return allEffectRows.value
-  return props.effectRows
+  return props.stationControl?.effects ?? props.effectRows
 })
 const currentClassificationCount = computed(
   () => props.stationControl?.currentClassificationCount ?? props.stationControl?.classifications?.length ?? 0,

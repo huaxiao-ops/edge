@@ -6945,6 +6945,168 @@ button.task-card-main {
   gap: 10px;
 }
 
+/* SUMO control runtime: one native map surface shared by station and section control. */
+.runtime-map-card .sense-visual-card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.runtime-map-card .sense-visual-card-head > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runtime-stream-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: max-content;
+  color: #287c61;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.runtime-stream-state::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #35c986;
+  box-shadow: 0 0 0 3px rgba(53, 201, 134, 0.14);
+  content: '';
+}
+
+.runtime-stream-state.stale {
+  color: #a75b29;
+}
+
+.runtime-stream-state.stale::before {
+  background: #f29b4b;
+  box-shadow: 0 0 0 3px rgba(242, 155, 75, 0.16);
+}
+
+.runtime-map-media {
+  position: relative;
+  overflow: hidden;
+  min-height: 500px;
+  background: #061324;
+}
+
+.runtime-map-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.runtime-map-status,
+.runtime-map-clock {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  border: 1px solid rgba(126, 216, 255, 0.24);
+  border-radius: 4px;
+  background: rgba(6, 19, 36, 0.88);
+  color: #dff8ff;
+  font-size: 11px;
+  line-height: 1;
+  box-shadow: 0 8px 18px rgba(0, 8, 18, 0.24);
+}
+
+.runtime-map-status {
+  top: 14px;
+  left: 14px;
+  padding: 9px 11px;
+}
+
+.runtime-map-status.error {
+  border-color: rgba(242, 155, 75, 0.42);
+  color: #ffd5b2;
+}
+
+.runtime-map-clock {
+  right: 14px;
+  bottom: 14px;
+  padding: 8px 10px;
+  color: #8ee8ff;
+  font-family: Consolas, 'Microsoft YaHei UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.runtime-map-card .maplibregl-ctrl-top-right {
+  top: 12px;
+  right: 12px;
+}
+
+.runtime-map-card .maplibregl-ctrl-group {
+  overflow: hidden;
+  border: 1px solid rgba(126, 216, 255, 0.24);
+  border-radius: 4px;
+  background: rgba(6, 19, 36, 0.84);
+  box-shadow: 0 8px 20px rgba(0, 8, 18, 0.28);
+}
+
+.runtime-map-card .maplibregl-ctrl-group button + button {
+  border-top-color: rgba(126, 216, 255, 0.18);
+}
+
+.runtime-map-card .maplibregl-ctrl-icon {
+  filter: invert(1) brightness(1.35);
+}
+
+.runtime-signal-popup .maplibregl-popup-content {
+  display: grid;
+  gap: 5px;
+  min-width: 190px;
+  padding: 13px 14px;
+  border: 1px solid rgba(126, 216, 255, 0.35);
+  border-radius: 4px;
+  background: rgba(6, 19, 36, 0.96);
+  color: #dff8ff;
+  box-shadow: 0 14px 34px rgba(0, 8, 18, 0.38);
+}
+
+.runtime-signal-popup strong {
+  color: #7ee3ff;
+  font-size: 13px;
+}
+
+.runtime-signal-popup span {
+  color: #ffffff;
+  font-size: 12px;
+}
+
+.runtime-signal-popup small {
+  color: #93b8c8;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.runtime-signal-popup .maplibregl-popup-close-button {
+  color: #9fd6e8;
+  font-size: 16px;
+}
+
+.runtime-signal-popup .maplibregl-popup-tip {
+  border-top-color: rgba(6, 19, 36, 0.96);
+}
+
+@media (max-width: 980px) {
+  .runtime-map-card .sense-visual-card-head {
+    grid-template-columns: auto 1fr;
+  }
+
+  .runtime-stream-state {
+    grid-column: 1 / -1;
+  }
+
+  .runtime-map-media {
+    min-height: 380px;
+  }
+}
+
 .bus-priority-bar-row.request b {
   background: linear-gradient(90deg, rgba(88, 216, 255, 0.72), rgba(89, 163, 255, 0.92));
 }

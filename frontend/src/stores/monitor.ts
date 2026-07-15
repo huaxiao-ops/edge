@@ -3147,7 +3147,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   )
 
   watch(
-    () => [senseDraft.value.algoKey, senseDraft.value.typeName],
+    [() => senseDraft.value.algoKey, () => senseDraft.value.typeName],
     () => {
       if (senseDraft.value.sceneId && workspaceMode.value === 'remote') {
         scheduleSenseDraftViewRefresh(senseDraft.value.sceneId)
