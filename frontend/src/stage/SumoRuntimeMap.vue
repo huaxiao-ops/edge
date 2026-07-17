@@ -39,7 +39,7 @@ const lastFrameAt = ref(0)
 const staleClock = ref(Date.now())
 let staleTimer: number | null = null
 
-const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl && props.mapConfig?.webMap?.nodesUrl))
+const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl))
 const streamStale = computed(() => props.running && lastFrameAt.value > 0 && staleClock.value - lastFrameAt.value > 1500)
 const streamLabel = computed(() => {
   if (streamStale.value) return '数据中断'
@@ -87,13 +87,10 @@ async function renderMap() {
   loading.value = true
   error.value = ''
   try {
-    const [lanes, nodes] = await Promise.all([
-      fetchJson<RuntimeCollection>(webMap.lanesUrl),
-      fetchJson<RuntimeCollection>(webMap.nodesUrl),
-    ])
+    const lanes = await fetchJson<RuntimeCollection>(webMap.lanesUrl)
     clearLayers(map)
     addOrUpdateSource(map, 'runtime-lanes', lanes)
-    addOrUpdateSource(map, 'runtime-nodes', nodes)
+    addOrUpdateSource(map, 'runtime-junctions', junctionCollection())
     addOrUpdateSource(map, 'runtime-signal-leaders', signalLeaderCollection())
     addOrUpdateSource(map, 'runtime-signals', signalCollection(null))
     addOrUpdateSource(map, 'runtime-vehicles', vehicleCollection(null))
@@ -136,13 +133,34 @@ function addRoadnetLayers(map: MaplibreMap) {
     },
   })
   map.addLayer({
-    id: 'runtime-node-points',
-    type: 'circle',
-    source: 'runtime-nodes',
+    id: 'runtime-junction-areas',
+    type: 'fill',
+    source: 'runtime-junctions',
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 17, 4, 21, 7],
-      'circle-color': '#7ec8e8',
-      'circle-opacity': 0.42,
+      'fill-color': '#153e58',
+      'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.24, 17, 0.4, 21, 0.5],
+    },
+  })
+  map.addLayer({
+    id: 'runtime-junction-outlines',
+    type: 'line',
+    source: 'runtime-junctions',
+    paint: {
+      'line-color': '#78dfff',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 17, 1.8, 21, 3],
+      'line-opacity': 0.72,
+    },
+  })
+  map.addLayer({
+    id: 'runtime-junction-centers',
+    type: 'circle',
+    source: 'runtime-junctions',
+    filter: ['==', ['geometry-type'], 'Point'],
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 3, 17, 6, 21, 9],
+      'circle-color': '#153e58',
+      'circle-stroke-color': '#78dfff',
+      'circle-stroke-width': 1.5,
     },
   })
 }
@@ -156,23 +174,25 @@ function addRuntimeLayers(map: MaplibreMap) {
     filter: ['==', ['get', 'targetBus'], false],
     paint: {
       'heatmap-weight': 1,
-      'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 10, 0.7, 15, 1.1, 17.2, 0.8],
-      'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 15, 12, 17.2, 18],
-      'heatmap-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 14.5, 0.42, 17.2, 0],
+      'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 10, 0.85, 15, 1.05, 17.2, 0.8],
+      'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 10, 11, 15, 18, 17.2, 24],
+      'heatmap-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.34, 14.5, 0.3, 17.2, 0],
       'heatmap-color': [
         'interpolate',
         ['linear'],
         ['heatmap-density'],
         0,
         'rgba(44, 149, 205, 0)',
-        0.28,
-        'rgba(44, 149, 205, .28)',
-        0.58,
-        'rgba(38, 213, 255, .46)',
-        0.82,
-        'rgba(92, 232, 185, .58)',
+        0.24,
+        'rgba(44, 149, 205, 0)',
+        0.46,
+        'rgba(44, 149, 205, .22)',
+        0.7,
+        'rgba(38, 213, 255, .42)',
+        0.88,
+        'rgba(92, 232, 185, .52)',
         1,
-        'rgba(250, 204, 21, .7)',
+        'rgba(250, 204, 21, .62)',
       ],
     },
   })
@@ -404,6 +424,37 @@ function signalLeaderCollection(): RuntimeCollection {
   }
 }
 
+function junctionCollection(): RuntimeCollection {
+  return {
+    type: 'FeatureCollection',
+    features: (props.mapConfig?.junctions ?? []).map((junction) => {
+      const polygon = junction.polygon ?? []
+      const coordinates = polygon.length >= 3
+        ? closeCoordinateRing(polygon.map((point) => [Number(point[0]), Number(point[1])]))
+        : null
+      return {
+        type: 'Feature',
+        id: junction.junctionId,
+        geometry: coordinates
+          ? { type: 'Polygon', coordinates: [coordinates] }
+          : { type: 'Point', coordinates: [junction.position.lng, junction.position.lat] },
+        properties: {
+          junctionId: junction.junctionId,
+          tlLogicId: junction.tlLogicId,
+        },
+      }
+    }),
+  }
+}
+
+function closeCoordinateRing(points: number[][]) {
+  if (!points.length) return points
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (first[0] === last[0] && first[1] === last[1]) return points
+  return [...points, [...first]]
+}
+
 function signalCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
   const dynamic = new Map((frame?.signals ?? []).map((item) => [item.tlLogicId, item]))
   return {
@@ -482,7 +533,8 @@ function clearLayers(map: MaplibreMap) {
   for (const id of [
     'runtime-signal-details', 'runtime-signal-heads', 'runtime-signal-extension', 'runtime-signal-leaders',
     'runtime-bus-labels', 'runtime-target-vehicles', 'runtime-target-bus-halo', 'runtime-vehicles',
-    'runtime-vehicle-density', 'runtime-node-points', 'runtime-lane-core', 'runtime-lane-glow',
+    'runtime-vehicle-density', 'runtime-junction-centers', 'runtime-junction-outlines', 'runtime-junction-areas',
+    'runtime-lane-core', 'runtime-lane-glow',
   ]) {
     if (map.getLayer(id)) map.removeLayer(id)
   }
