@@ -16,6 +16,7 @@ from .sumo_web_assets import build_coordinate_mapper, build_projection, build_su
 
 SUMO_RUNTIME_STEP_S = 0.2
 SUMO_RUNTIME_PERSIST_INTERVAL_S = 1.0
+SUMO_RUNTIME_CYCLE_MAX_S = 5000.0
 CORRIDOR_EDGES = ("102", "110", "241", "231", "213", "230", "258", "259", "255", "201", "117")
 CORRIDOR_SEGMENTS = (
     ("J9-J10", ("102", "110", "241", "231")),
@@ -126,6 +127,42 @@ def _prepare_runtime_scene(source_sumocfg: Path, runtime_dir: Path) -> Path:
     return copied
 
 
+def _runtime_target_vehicle_ids(sumocfg_path: Path) -> set[str]:
+    root = ET.parse(str(sumocfg_path)).getroot()
+    route_files: List[Path] = []
+    for item in _iter_tag(root, "route-files"):
+        for token in str(item.get("value") or "").split(","):
+            path = (sumocfg_path.parent / token.strip()).resolve()
+            if token.strip() and path.is_file():
+                route_files.append(path)
+    target_ids: set[str] = set()
+    for route_file in route_files:
+        try:
+            route_root = ET.parse(str(route_file)).getroot()
+        except ET.ParseError:
+            continue
+        for vehicle in _iter_tag(route_root, "vehicle"):
+            vehicle_id = str(vehicle.get("id") or "").strip()
+            vehicle_type = str(vehicle.get("type") or "").lower()
+            if vehicle_id and ("target_bus" in vehicle_id.lower() or "target_bus" in vehicle_type):
+                target_ids.add(vehicle_id)
+    return target_ids
+
+
+def _sumo_cycle_completion_reason(
+    target_vehicle_ids: set[str],
+    completed_target_vehicle_ids: set[str],
+    sim_time_s: float,
+) -> str:
+    if not target_vehicle_ids:
+        return ""
+    if target_vehicle_ids.issubset(completed_target_vehicle_ids):
+        return "target-buses-completed"
+    if sim_time_s >= SUMO_RUNTIME_CYCLE_MAX_S:
+        return "max-sim-time"
+    return ""
+
+
 def _scene_sumo_config(scene: Dict[str, Any]) -> Dict[str, Any]:
     semantic = scene.get("semanticObjects") if isinstance(scene.get("semanticObjects"), dict) else {}
     direct = semantic.get("perceptionSumo") if isinstance(semantic.get("perceptionSumo"), dict) else {}
@@ -171,6 +208,7 @@ class SceneSumoRuntime:
         upload_root: Path,
         on_persist: Callable[[Dict[str, Any]], None],
         on_status: Callable[[int, str, str, str], None],
+        on_cycle: Callable[[int, str, str, str, float], bool],
     ) -> None:
         self.scene = json.loads(json.dumps(scene, ensure_ascii=False))
         self.scene_id = int(scene.get("id") or 0)
@@ -179,6 +217,7 @@ class SceneSumoRuntime:
         self.upload_root = upload_root
         self.on_persist = on_persist
         self.on_status = on_status
+        self.on_cycle = on_cycle
         self.stop_event = threading.Event()
         self.ready_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name="sumo-scene-%s" % self.scene_id, daemon=True)
@@ -350,6 +389,29 @@ class SceneSumoRuntime:
                 pass
 
     def _run(self) -> None:
+        try:
+            while not self.stop_event.is_set():
+                cycle = self._run_cycle()
+                if self.stop_event.is_set() or not cycle:
+                    break
+                reason, sim_time = cycle
+                previous_run_id = self.run_id
+                next_run_id = "sumo-scene-%s-%s" % (self.scene_id, time.time_ns())
+                self.run_id = next_run_id
+                if not self.on_cycle(self.scene_id, previous_run_id, next_run_id, reason, sim_time):
+                    self.run_id = previous_run_id
+                    break
+                self.signal_extensions.clear()
+                self.control_results.clear()
+        except Exception as exc:
+            self.error = "SUMO 实时流失败：%s" % exc
+            self.on_status(self.scene_id, self.run_id, "error", self.error)
+        finally:
+            self.connection = None
+            self._fail_pending_control_commands(self.error or "SUMO 实时流已停止。")
+            self.ready_event.set()
+
+    def _run_cycle(self) -> Optional[Tuple[str, float]]:
         connection = None
         label = "clawtlc-scene-%s-%s" % (self.scene_id, int(time.time() * 1000))
         try:
@@ -367,6 +429,8 @@ class SceneSumoRuntime:
             runtime_dir = self.upload_root.parent / "sumo-runtime" / ("scene-%s" % self.scene_id) / self.run_id
             runtime_dir.mkdir(parents=True, exist_ok=True)
             runtime_sumocfg = _prepare_runtime_scene(sumocfg_path, runtime_dir)
+            target_vehicle_ids = _runtime_target_vehicle_ids(runtime_sumocfg)
+            completed_target_vehicle_ids: set[str] = set()
             command = [
                 binary,
                 "-c",
@@ -399,30 +463,39 @@ class SceneSumoRuntime:
                 if not self.ready_event.is_set():
                     self.ready_event.set()
                 sim_time = float(frame.get("simTimeS") or 0)
+                arrived = {str(item) for item in connection.simulation.getArrivedIDList()}
+                try:
+                    arrived.update(str(item) for item in connection.simulation.getEndingTeleportIDList())
+                except Exception:
+                    pass
+                completed_target_vehicle_ids.update(arrived.intersection(target_vehicle_ids))
                 if sim_time - last_persist_sim >= SUMO_RUNTIME_PERSIST_INTERVAL_S - 0.001:
                     last_persist_sim = sim_time
                     self.on_persist(frame)
+                cycle_reason = _sumo_cycle_completion_reason(
+                    target_vehicle_ids,
+                    completed_target_vehicle_ids,
+                    sim_time,
+                )
+                if cycle_reason:
+                    return cycle_reason, sim_time
                 if connection.simulation.getMinExpectedNumber() <= 0:
                     self.on_status(self.scene_id, self.run_id, "done", "SUMO 仿真已完成。")
-                    break
+                    return None
                 next_tick += SUMO_RUNTIME_STEP_S
                 delay = next_tick - time.monotonic()
                 if delay > 0:
                     self.stop_event.wait(delay)
                 elif delay < -SUMO_RUNTIME_STEP_S * 3:
                     next_tick = time.monotonic()
-        except Exception as exc:
-            self.error = "SUMO 实时流失败：%s" % exc
-            self.on_status(self.scene_id, self.run_id, "error", self.error)
+            return None
         finally:
             self.connection = None
-            self._fail_pending_control_commands(self.error or "SUMO 实时流已停止。")
             if connection is not None:
                 try:
                     connection.close(False)
                 except Exception:
                     pass
-            self.ready_event.set()
 
     def _drain_control_commands(self, connection: Any) -> None:
         while True:
@@ -808,11 +881,13 @@ class SumoRuntimeManager:
         upload_root: Path,
         on_persist: Callable[[Dict[str, Any]], None],
         on_status: Callable[[int, str, str, str], None],
+        on_cycle: Callable[[int, str, str, str, float], bool],
     ) -> None:
         self.repo_root = repo_root
         self.upload_root = upload_root
         self.on_persist = on_persist
         self.on_status = on_status
+        self.on_cycle = on_cycle
         self.lock = threading.RLock()
         self.workers: Dict[int, SceneSumoRuntime] = {}
         self.map_configs: Dict[int, Dict[str, Any]] = {}
@@ -825,7 +900,15 @@ class SumoRuntimeManager:
                 return worker
             if worker:
                 worker.stop()
-            worker = SceneSumoRuntime(scene, run_id, self.repo_root, self.upload_root, self.on_persist, self.on_status)
+            worker = SceneSumoRuntime(
+                scene,
+                run_id,
+                self.repo_root,
+                self.upload_root,
+                self.on_persist,
+                self.on_status,
+                self.on_cycle,
+            )
             self.workers[scene_id] = worker
             self.map_configs[scene_id] = worker.map_config
             worker.start()

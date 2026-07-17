@@ -6,6 +6,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -108,12 +109,14 @@ class PlatformStore:
         self.static_root = static_root
         self.upload_root = upload_root
         self._station_priority_reference_cache: Optional[Dict[str, Any]] = None
+        self._sumo_cycle_lock = threading.RLock()
         self.perception_engine = PerceptionEngine(static_root)
         self.sumo_runtime = SumoRuntimeManager(
             repo_root=_repo_root(static_root),
             upload_root=upload_root,
             on_persist=self._persist_live_sumo_frame,
             on_status=self._update_live_sumo_status,
+            on_cycle=self._rollover_live_sumo_cycle,
         )
         self.station_priority_runtime = StationPriorityRuntimeManager(self.sumo_runtime)
         self.section_priority_runtime = SectionPriorityRuntimeManager(self.sumo_runtime)
@@ -2381,14 +2384,10 @@ class PlatformStore:
             try:
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 if self._is_station_priority_control_task(task, self.get_scene(scene_id)):
-                    control_run_id = str(runtime.get("controlRunId") or "")
-                    if control_run_id and self.station_priority_runtime.has(control_run_id):
-                        self._tick_station_priority_control_task(task, self.get_scene(scene_id) or {}, runtime)
+                    self._tick_station_priority_control_task(task, self.get_scene(scene_id) or {}, runtime)
                 elif self._is_section_priority_control_task(task, self.get_scene(scene_id)):
                     scene = self.get_scene(scene_id) or {}
-                    control_run_id = str(runtime.get("controlRunId") or "")
-                    if control_run_id and self.section_priority_runtime.has(control_run_id):
-                        self._tick_section_priority_control_task(task, scene, runtime)
+                    self._tick_section_priority_control_task(task, scene, runtime)
             except Exception as exc:
                 message = "控制任务消费 SUMO 实时帧失败：%s" % exc
                 self.update_control_task(int(task.get("id") or 0), {"status": "error"})
@@ -2397,6 +2396,114 @@ class PlatformStore:
                 self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
                 runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
                 self._save_runtime(runtime)
+
+    def _rollover_live_sumo_cycle(
+        self,
+        scene_id: int,
+        run_id: str,
+        next_run_id: str,
+        reason: str,
+        sim_time_s: float,
+    ) -> bool:
+        with self._sumo_cycle_lock:
+            stream = self._active_sumo_perception_stream(scene_id)
+            if str(stream.get("runId") or "") != str(run_id) or str(stream.get("status") or "") != "running":
+                return False
+            scene = self.get_scene(scene_id)
+            if not scene:
+                return False
+            running_tasks = self._running_sumo_sensor_tasks_for_scene(scene)
+            if not running_tasks:
+                return False
+            now = now_ms()
+            task_ids = sorted(int(task.get("id") or 0) for task in running_tasks if task.get("id"))
+            message = (
+                "目标公交已全部完成，自动开始下一轮 SUMO。"
+                if reason == "target-buses-completed"
+                else "SUMO 达到 %.0fs 周期上限，自动开始下一轮。" % sim_time_s
+            )
+            with self.connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE perception_stream_runs
+                    SET status = 'cycled', updated_at = ?, stopped_at = ?, sim_time_s = ?, error = ''
+                    WHERE run_id = ? AND status = 'running'
+                    """,
+                    (now, now, float(sim_time_s), run_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO perception_stream_runs(
+                        run_id, scene_id, status, task_ids_json, started_at, updated_at,
+                        stopped_at, sim_time_s, source, error
+                    ) VALUES (?, ?, 'running', ?, ?, ?, NULL, 0, 'sumo-perception-cycle', '')
+                    """,
+                    (next_run_id, scene_id, json_dumps(task_ids), now, now),
+                )
+            for task in running_tasks:
+                runtime = self.get_runtime(int(task.get("id") or 0))
+                runtime.update(
+                    {
+                        "status": "running",
+                        "updatedAt": now,
+                        "stoppedAt": None,
+                        "cursor": 0,
+                        "latestFrame": {
+                            "taskId": task.get("id"),
+                            "sceneId": scene_id,
+                            "timestamp": now,
+                            "status": "running",
+                            "layers": [],
+                            "summary": {
+                                "source": "sumo-traci-live",
+                                "simTimeS": 0,
+                                "streamStatus": "running",
+                                "message": message,
+                            },
+                        },
+                        "source": "sumo-traci-live",
+                        "error": "",
+                        "perceptionRunId": next_run_id,
+                        "streamStatus": "running",
+                        "simTimeS": 0,
+                    }
+                )
+                self._save_runtime(runtime)
+            for task in self.list_control_tasks():
+                if int(task.get("sceneId") or 0) != scene_id or str(task.get("status") or "") != "running":
+                    continue
+                runtime = self.get_runtime(int(task.get("id") or 0))
+                old_control_run_id = str(runtime.get("controlRunId") or "")
+                self.station_priority_runtime.stop(old_control_run_id)
+                self.section_priority_runtime.stop(old_control_run_id)
+                control_key = "sectionControl" if self._is_section_priority_control_task(task, scene) else "stationControl"
+                runtime.update(
+                    {
+                        "status": "running",
+                        "updatedAt": now,
+                        "stoppedAt": None,
+                        "cursor": 0,
+                        "latestFrame": {
+                            "timestamp": now,
+                            "simTimeS": 0,
+                            "summary": {
+                                control_key: {
+                                    "runStatus": "running",
+                                    "perceptionRunId": next_run_id,
+                                    "message": message,
+                                }
+                            },
+                        },
+                        "error": "",
+                        "controlRunId": "",
+                        "perceptionRunId": next_run_id,
+                        "currentSimTimeS": 0,
+                        "runStatus": "running",
+                        "runMessage": message,
+                    }
+                )
+                self._save_runtime(runtime)
+            return True
 
     def _live_sumo_control_events(self, vehicles: List[Dict[str, Any]], sim_time: float) -> List[Dict[str, Any]]:
         events: List[Dict[str, Any]] = []
@@ -2907,9 +3014,28 @@ class PlatformStore:
         if not stream:
             raise RuntimeError("区段保障实时算法缺少运行中的感知流。")
         self._ensure_control_perception_prerequisites(task, scene)
-        if str(runtime.get("perceptionRunId") or "") != str(stream.get("runId") or ""):
-            raise RuntimeError("感知流已重启，请重新启动区段保障任务。")
         control_run_id = str(runtime.get("controlRunId") or "")
+        if (
+            str(runtime.get("perceptionRunId") or "") != str(stream.get("runId") or "")
+            or not control_run_id
+            or not self.section_priority_runtime.has(control_run_id)
+        ):
+            self.section_priority_runtime.stop(control_run_id)
+            control_run_id = "section-control-%s-%s" % (task.get("id"), now_ms())
+            binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
+            self.section_priority_runtime.start(
+                int(scene.get("id") or 0),
+                int(task.get("id") or 0),
+                control_run_id,
+                self._station_priority_parameter_values(task, binding),
+            )
+            runtime.update(
+                {
+                    "controlRunId": control_run_id,
+                    "perceptionRunId": stream.get("runId"),
+                    "playbackStartedAt": stream.get("startedAt") or now_ms(),
+                }
+            )
         snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id)
         result = self.section_priority_runtime.tick(control_run_id, snapshot)
         self.control_runtime_logs.write(
@@ -3318,9 +3444,27 @@ class PlatformStore:
             raise RuntimeError("进出站保障实时算法缺少运行中的感知流。")
         self._ensure_control_perception_prerequisites(task, scene)
         expected_perception_run_id = str(runtime.get("perceptionRunId") or "")
-        if expected_perception_run_id and expected_perception_run_id != str(stream.get("runId") or ""):
-            raise RuntimeError("感知流已重启，请重新启动控制任务以绑定新的 perceptionRunId。")
         control_run_id = str(runtime.get("controlRunId") or "")
+        if (
+            expected_perception_run_id != str(stream.get("runId") or "")
+            or not control_run_id
+            or not self.station_priority_runtime.has(control_run_id)
+        ):
+            self.station_priority_runtime.stop(control_run_id)
+            control_run_id = "station-control-%s-%s" % (task.get("id"), now_ms())
+            self.station_priority_runtime.start(
+                int(scene.get("id") or 0),
+                int(task.get("id") or 0),
+                control_run_id,
+                str(stream.get("runId") or ""),
+            )
+            runtime.update(
+                {
+                    "controlRunId": control_run_id,
+                    "perceptionRunId": stream.get("runId"),
+                    "playbackStartedAt": stream.get("startedAt") or now_ms(),
+                }
+            )
         snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id)
         result = self.station_priority_runtime.tick(control_run_id, snapshot)
         self._record_station_algorithm_logs(control_run_id, task, result.get("logRows") or {})
