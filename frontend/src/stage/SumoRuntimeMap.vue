@@ -14,7 +14,7 @@ type FeatureClickEvent = MapMouseEvent & { features?: Array<{ geometry: Geometry
 
 const props = defineProps<{
   sceneId?: number | null
-  taskId?: number | null
+  controlTaskId?: number | null
   running: boolean
   mapConfig?: ControlRuntimeMapConfig | null
   fallbackUrl?: string
@@ -72,6 +72,7 @@ function initMap() {
   map.on('load', () => {
     mapReady.value = true
     registerSignalImages(map)
+    registerVehicleImages(map)
     void renderMap()
   })
   mapRef.value = map
@@ -148,14 +149,49 @@ function addRoadnetLayers(map: MaplibreMap) {
 
 function addRuntimeLayers(map: MaplibreMap) {
   map.addLayer({
-    id: 'runtime-signal-leaders',
-    type: 'line',
-    source: 'runtime-signal-leaders',
+    id: 'runtime-vehicle-density',
+    type: 'heatmap',
+    source: 'runtime-vehicles',
+    maxzoom: 17.2,
+    filter: ['==', ['get', 'targetBus'], false],
     paint: {
-      'line-color': '#78a8bc',
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 18, 1.6],
-      'line-opacity': 0.72,
-      'line-dasharray': [2, 1.5],
+      'heatmap-weight': 1,
+      'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 10, 0.7, 15, 1.1, 17.2, 0.8],
+      'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 15, 12, 17.2, 18],
+      'heatmap-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 14.5, 0.42, 17.2, 0],
+      'heatmap-color': [
+        'interpolate',
+        ['linear'],
+        ['heatmap-density'],
+        0,
+        'rgba(44, 149, 205, 0)',
+        0.28,
+        'rgba(44, 149, 205, .28)',
+        0.58,
+        'rgba(38, 213, 255, .46)',
+        0.82,
+        'rgba(92, 232, 185, .58)',
+        1,
+        'rgba(250, 204, 21, .7)',
+      ],
+    },
+  })
+  map.addLayer({
+    id: 'runtime-vehicles',
+    type: 'symbol',
+    source: 'runtime-vehicles',
+    minzoom: 14.5,
+    filter: ['==', ['get', 'targetBus'], false],
+    layout: {
+      'icon-image': 'runtime-vehicle-normal',
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 14.5, 0.48, 17, 0.64, 21, 0.86],
+      'icon-rotate': ['get', 'angle'],
+      'icon-rotation-alignment': 'map',
+      'icon-pitch-alignment': 'map',
+      'icon-allow-overlap': false,
+      'icon-ignore-placement': false,
+      'icon-padding': 2,
+      'symbol-sort-key': ['get', 'displayPriority'],
     },
   })
   map.addLayer({
@@ -171,21 +207,25 @@ function addRuntimeLayers(map: MaplibreMap) {
     },
   })
   map.addLayer({
-    id: 'runtime-vehicles',
-    type: 'circle',
+    id: 'runtime-target-vehicles',
+    type: 'symbol',
     source: 'runtime-vehicles',
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 2, 18, 5.5, 21, 8],
-      'circle-color': ['case', ['get', 'targetBus'], '#facc15', '#4fd6ff'],
-      'circle-stroke-color': '#071625',
-      'circle-stroke-width': 1.2,
-      'circle-opacity': 0.96,
+    filter: ['==', ['get', 'targetBus'], true],
+    layout: {
+      'icon-image': 'runtime-vehicle-target',
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 16, 0.72, 21, 0.96],
+      'icon-rotate': ['get', 'angle'],
+      'icon-rotation-alignment': 'map',
+      'icon-pitch-alignment': 'map',
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
     },
   })
   map.addLayer({
     id: 'runtime-bus-labels',
     type: 'symbol',
     source: 'runtime-vehicles',
+    minzoom: 15,
     filter: ['==', ['get', 'targetBus'], true],
     layout: {
       'text-field': ['concat', ['get', 'vehicleId'], '  ', ['get', 'speedLabel']],
@@ -193,8 +233,20 @@ function addRuntimeLayers(map: MaplibreMap) {
       'text-offset': [0, 1.3],
       'text-anchor': 'top',
       'text-allow-overlap': false,
+      'text-ignore-placement': false,
     },
     paint: { 'text-color': '#fff5a6', 'text-halo-color': '#061324', 'text-halo-width': 1.5 },
+  })
+  map.addLayer({
+    id: 'runtime-signal-leaders',
+    type: 'line',
+    source: 'runtime-signal-leaders',
+    paint: {
+      'line-color': '#78a8bc',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 18, 1.6],
+      'line-opacity': 0.72,
+      'line-dasharray': [2, 1.5],
+    },
   })
   map.addLayer({
     id: 'runtime-signal-extension',
@@ -217,6 +269,7 @@ function addRuntimeLayers(map: MaplibreMap) {
       'icon-image': ['concat', 'runtime-signal-', ['get', 'aspect']],
       'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.58, 15, 0.8, 19, 1.08],
       'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
       'text-field': ['get', 'label'],
       'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 16, 12, 20, 14],
       'text-variable-anchor': ['top', 'right', 'bottom', 'left'],
@@ -250,6 +303,7 @@ function addRuntimeLayers(map: MaplibreMap) {
     },
   })
   bindSignalPopup(map)
+  bindVehiclePopup(map)
 }
 
 function registerSignalImages(map: MaplibreMap) {
@@ -283,6 +337,52 @@ function registerSignalImages(map: MaplibreMap) {
       context.stroke()
     })
     map.addImage(name, context.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
+  }
+}
+
+function registerVehicleImages(map: MaplibreMap) {
+  for (const variant of [
+    { name: 'runtime-vehicle-normal', body: '#4fd6ff', window: '#c9f7ff' },
+    { name: 'runtime-vehicle-target', body: '#facc15', window: '#fff5a6' },
+  ]) {
+    if (map.hasImage(variant.name)) continue
+    const canvas = document.createElement('canvas')
+    canvas.width = 32
+    canvas.height = 56
+    const context = canvas.getContext('2d')
+    if (!context) continue
+
+    context.beginPath()
+    context.moveTo(16, 2)
+    context.lineTo(27, 16)
+    context.lineTo(27, 47)
+    context.quadraticCurveTo(27, 53, 21, 53)
+    context.lineTo(11, 53)
+    context.quadraticCurveTo(5, 53, 5, 47)
+    context.lineTo(5, 16)
+    context.closePath()
+    context.fillStyle = variant.body
+    context.fill()
+    context.strokeStyle = '#061324'
+    context.lineWidth = 3
+    context.stroke()
+
+    context.beginPath()
+    context.moveTo(10, 18)
+    context.lineTo(16, 9)
+    context.lineTo(22, 18)
+    context.closePath()
+    context.fillStyle = variant.window
+    context.fill()
+    context.beginPath()
+    context.roundRect(9, 27, 14, 13, 3)
+    context.fillStyle = '#17415a'
+    context.fill()
+    context.strokeStyle = 'rgba(255,255,255,.55)'
+    context.lineWidth = 1.5
+    context.stroke()
+
+    map.addImage(variant.name, context.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
   }
 }
 
@@ -349,9 +449,19 @@ function vehicleCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
         position: undefined,
         targetBus: Boolean(vehicle.targetBus),
         speedLabel: `${Number(vehicle.speedKph ?? 0).toFixed(1)} km/h`,
+        simTimeS: frame?.simTimeS ?? -1,
+        displayPriority: stableVehiclePriority(vehicle.vehicleId || vehicle.id),
       },
     })),
   }
+}
+
+function stableVehiclePriority(vehicleId: string) {
+  let hash = 0
+  for (let index = 0; index < vehicleId.length; index += 1) {
+    hash = (hash * 31 + vehicleId.charCodeAt(index)) >>> 0
+  }
+  return hash
 }
 
 function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
@@ -370,8 +480,9 @@ function addOrUpdateSource(map: MaplibreMap, id: string, data: RuntimeCollection
 
 function clearLayers(map: MaplibreMap) {
   for (const id of [
-    'runtime-signal-details', 'runtime-signal-heads', 'runtime-signal-extension', 'runtime-bus-labels', 'runtime-vehicles',
-    'runtime-target-bus-halo', 'runtime-signal-leaders', 'runtime-node-points', 'runtime-lane-core', 'runtime-lane-glow',
+    'runtime-signal-details', 'runtime-signal-heads', 'runtime-signal-extension', 'runtime-signal-leaders',
+    'runtime-bus-labels', 'runtime-target-vehicles', 'runtime-target-bus-halo', 'runtime-vehicles',
+    'runtime-vehicle-density', 'runtime-node-points', 'runtime-lane-core', 'runtime-lane-glow',
   ]) {
     if (map.getLayer(id)) map.removeLayer(id)
   }
@@ -420,9 +531,32 @@ function collectNestedCoordinates(value: unknown, points: number[][]) {
 
 function bindSignalPopup(map: MaplibreMap) {
   map.off('click', 'runtime-signal-heads', handleSignalClick)
+  map.off('mouseenter', 'runtime-signal-heads', handleInteractiveEnter)
+  map.off('mouseleave', 'runtime-signal-heads', handleInteractiveLeave)
   map.on('click', 'runtime-signal-heads', handleSignalClick)
-  map.on('mouseenter', 'runtime-signal-heads', () => { map.getCanvas().style.cursor = 'pointer' })
-  map.on('mouseleave', 'runtime-signal-heads', () => { map.getCanvas().style.cursor = '' })
+  map.on('mouseenter', 'runtime-signal-heads', handleInteractiveEnter)
+  map.on('mouseleave', 'runtime-signal-heads', handleInteractiveLeave)
+}
+
+function bindVehiclePopup(map: MaplibreMap) {
+  for (const layerId of ['runtime-vehicles', 'runtime-target-vehicles']) {
+    map.off('click', layerId, handleVehicleClick)
+    map.off('mouseenter', layerId, handleInteractiveEnter)
+    map.off('mouseleave', layerId, handleInteractiveLeave)
+    map.on('click', layerId, handleVehicleClick)
+    map.on('mouseenter', layerId, handleInteractiveEnter)
+    map.on('mouseleave', layerId, handleInteractiveLeave)
+  }
+}
+
+function handleInteractiveEnter() {
+  const map = mapRef.value
+  if (map) map.getCanvas().style.cursor = 'pointer'
+}
+
+function handleInteractiveLeave() {
+  const map = mapRef.value
+  if (map) map.getCanvas().style.cursor = ''
 }
 
 function handleSignalClick(event: FeatureClickEvent) {
@@ -446,6 +580,28 @@ function handleSignalClick(event: FeatureClickEvent) {
     .addTo(map)
 }
 
+function handleVehicleClick(event: FeatureClickEvent) {
+  const map = mapRef.value
+  const feature = event.features?.[0]
+  if (!map || !feature || feature.geometry.type !== 'Point') return
+  const properties = feature.properties ?? {}
+  const coordinates = (feature.geometry as Point).coordinates as [number, number]
+  const vehicleId = String(properties.vehicleId ?? properties.id ?? '车辆')
+  const speed = Number(properties.speedKph ?? 0)
+  const targetLabel = properties.targetBus === true || properties.targetBus === 'true' ? '目标公交' : '仿真车辆'
+  popupRef.value?.remove()
+  popupRef.value = new maplibregl.Popup({ closeButton: true, className: 'runtime-signal-popup', offset: 14 })
+    .setLngLat(coordinates)
+    .setHTML(
+      `<strong>${escapeHtml(vehicleId)}</strong>` +
+      `<span>${targetLabel} · ${Number.isFinite(speed) ? speed.toFixed(1) : '-'} km/h</span>` +
+      `<small>线路 ${escapeHtml(String(properties.routeId ?? '-'))}</small>` +
+      `<small>边 ${escapeHtml(String(properties.edgeId ?? '-'))} · 车道 ${escapeHtml(String(properties.laneId ?? '-'))}</small>` +
+      `<small>仿真 ${escapeHtml(String(properties.simTimeS ?? '-'))}s</small>`,
+    )
+    .addTo(map)
+}
+
 function formatTimestamp(value: number) {
   if (!Number.isFinite(value) || value <= 0) return '-'
   return new Date(value).toLocaleTimeString('zh-CN', { hour12: false })
@@ -455,7 +611,7 @@ function openStream() {
   closeStream()
   if (!props.running || !props.sceneId || document.hidden) return
   const params = new URLSearchParams()
-  if (props.taskId) params.set('controlTaskId', String(props.taskId))
+  if (props.controlTaskId) params.set('controlTaskId', String(props.controlTaskId))
   const base = getMonitorApiBaseUrl()
   const url = `${base}/api/sensor/scenes/${props.sceneId}/runtime/stream?${params}`
   const source = new EventSource(url)
@@ -509,7 +665,7 @@ watch(
   },
 )
 
-watch([() => props.running, () => props.taskId], () => openStream())
+watch([() => props.running, () => props.controlTaskId], () => openStream())
 
 onMounted(async () => {
   await nextTick()

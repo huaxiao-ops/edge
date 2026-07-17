@@ -4,6 +4,8 @@ import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import { resolvePerceptionAssetUrl } from '../../lib/perceptionApi'
+import type { ControlRuntimeMapConfig, SumoRuntimeFrame } from '../../lib/controlApi'
+import SumoRuntimeMap from '../../stage/SumoRuntimeMap.vue'
 
 const senseTaskTabs = ['对象感知', '状态感知', '事件感知'] as const
 
@@ -87,6 +89,7 @@ const senseTaskEmptyText = computed(() =>
 )
 
 const resultView = computed(() => activeSensorResultView.value)
+const runtimeMapFrame = ref<SumoRuntimeFrame | null>(null)
 const activeResultMode = computed(() => resultView.value?.mode ?? 'roadnet')
 const resultSceneName = computed(() => resultView.value?.sceneName ?? activeSenseTask.value?.sceneName ?? activeScene.value?.name ?? '当前场景')
 const resultObjects = computed(() => resultView.value?.objects ?? [])
@@ -106,6 +109,19 @@ const resultBevUrl = computed(() => resolvePerceptionAssetUrl(resultView.value?.
 const resultCameraIsVideo = computed(() => resultView.value?.media.cameraType === 'video' || isVideoAsset(resultCameraUrl.value))
 const resultBevIsVideo = computed(() => resultView.value?.media.bevType === 'video' || isVideoAsset(resultBevUrl.value))
 const resultCameraTitle = computed(() => resultView.value?.cameraTitle ?? '图像')
+const cachedRuntimeMapConfig = ref<{ sceneId: number; config: ControlRuntimeMapConfig } | null>(null)
+const resultMapConfig = computed(() => {
+  const direct = resultView.value?.mapConfig
+  if (direct) return direct
+  const sceneId = activeSenseTask.value?.sceneId
+  const cached = cachedRuntimeMapConfig.value
+  if (cached && cached.sceneId === sceneId) return cached.config
+  return null
+})
+const resultMapSubtitle = computed(() => {
+  const simTime = runtimeMapFrame.value?.simTimeS
+  return `${resultSceneName.value} · ${typeof simTime === 'number' ? `仿真 ${simTime.toFixed(1)}s` : '等待实时帧'}`
+})
 const resultPanelTitle = computed(() => resultView.value?.panelTitle ?? 'BEV')
 const resultSummary = computed(() => activePerceptionError.value || resultView.value?.summary || '选择任务后查看结果')
 const resultBadges = computed(() => resultView.value?.badges ?? [])
@@ -344,45 +360,19 @@ function deleteTask(taskId: number, name: string) {
   void store.removeTask('sense', taskId)
 }
 
-let sumoResultRefreshTimer: number | null = null
-let sumoResultRefreshBusy = false
-const SUMO_RESULT_REFRESH_MS = 750
-
-function stopSumoResultRefresh() {
-  if (sumoResultRefreshTimer === null) return
-  window.clearInterval(sumoResultRefreshTimer)
-  sumoResultRefreshTimer = null
+function handleRuntimeMapFrame(frame: SumoRuntimeFrame) {
+  if (frame.sceneId !== activeSenseTask.value?.sceneId) return
+  runtimeMapFrame.value = frame
 }
 
-async function refreshActiveSumoResultFrame(force = false) {
+async function refreshActiveSumoResultFrame() {
   const taskId = activeSenseTask.value?.id
-  if (!taskId || (!force && !shouldRefreshSumoResult.value) || sumoResultRefreshBusy) return
-  if (!force && document.hidden) return
-  sumoResultRefreshBusy = true
-  try {
-    await store.ensureSenseTaskResult(taskId, true)
-  } finally {
-    sumoResultRefreshBusy = false
-  }
-}
-
-function startSumoResultRefresh(forceInitial = false) {
-  if (sumoResultRefreshTimer !== null) {
-    if (forceInitial) void refreshActiveSumoResultFrame(true)
-    return
-  }
-  void refreshActiveSumoResultFrame(forceInitial)
-  sumoResultRefreshTimer = window.setInterval(() => {
-    void refreshActiveSumoResultFrame()
-  }, SUMO_RESULT_REFRESH_MS)
+  if (!taskId || !shouldRefreshSumoResult.value || document.hidden) return
+  await store.ensureSenseTaskResult(taskId, true)
 }
 
 function handleSumoResultVisibilityChange() {
-  if (document.hidden) {
-    stopSumoResultRefresh()
-    return
-  }
-  if (shouldRefreshSumoResult.value) startSumoResultRefresh(true)
+  if (!document.hidden) void refreshActiveSumoResultFrame()
 }
 
 watch(
@@ -414,23 +404,20 @@ watch(
 )
 
 watch(
-  shouldRefreshSumoResult,
-  (enabled) => {
-    if (enabled) {
-      startSumoResultRefresh()
-    } else {
-      stopSumoResultRefresh()
-    }
+  () => activeSenseTask.value?.sceneId,
+  (sceneId) => {
+    runtimeMapFrame.value = null
+    if (cachedRuntimeMapConfig.value?.sceneId !== sceneId) cachedRuntimeMapConfig.value = null
   },
-  { immediate: true },
 )
 
 watch(
-  () => activeSenseTask.value?.id,
-  () => {
-    stopSumoResultRefresh()
-    if (shouldRefreshSumoResult.value) startSumoResultRefresh(true)
+  () => resultView.value?.mapConfig,
+  (config) => {
+    const sceneId = activeSenseTask.value?.sceneId
+    if (config && typeof sceneId === 'number') cachedRuntimeMapConfig.value = { sceneId, config }
   },
+  { immediate: true },
 )
 
 onMounted(() => {
@@ -439,7 +426,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', handleSumoResultVisibilityChange)
-  stopSumoResultRefresh()
 })
 
 watch(
@@ -485,7 +471,17 @@ watch(
               </div>
 
               <div class="sense-result-grid control-result-grid" :class="`mode-${activeResultMode}`">
-                <article class="sense-visual-card camera control-simulation-card">
+                <SumoRuntimeMap
+                  v-if="resultMapConfig"
+                  :scene-id="activeSenseTask?.sceneId"
+                  :running="shouldRefreshSumoResult"
+                  :map-config="resultMapConfig"
+                  :fallback-url="resultCameraUrl"
+                  :title="resultCameraTitle"
+                  :subtitle="resultMapSubtitle"
+                  @frame="handleRuntimeMapFrame"
+                />
+                <article v-else class="sense-visual-card camera control-simulation-card">
                   <div class="sense-visual-card-head">
                     <strong>{{ resultCameraTitle }}</strong>
                     <span>{{ resultSceneName }}</span>

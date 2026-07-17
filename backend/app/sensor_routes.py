@@ -7,6 +7,7 @@ from flask import Blueprint, Response, request, stream_with_context
 
 from .responses import error, ok
 from .config import build_platform_config
+from .sumo_perception import is_sumo_data_source_name, is_sumo_perception_algorithm
 from .sensor import (
     build_sensor_page_view,
     build_sensor_scene_runtime,
@@ -190,6 +191,16 @@ def register_sensor_routes(
             result = store.sensor_results(task_id, since, limit)
         except ValueError as exc:
             return error(str(exc), 404)
+        task = store.get_sensor_task(task_id)
+        if task and (
+            is_sumo_perception_algorithm(task.get("algoKey"))
+            or is_sumo_data_source_name(task.get("dataSource"))
+        ):
+            scene_id = task.get("sceneId")
+            map_config = store.get_sumo_runtime_map_config(int(scene_id)) if scene_id not in (None, "") else {}
+            view = result.get("view") if isinstance(result.get("view"), dict) else {}
+            if map_config:
+                result["view"] = {**view, "mapConfig": map_config}
         return ok(**result)
 
     @bp.get("/api/perception/tasks/<int:task_id>/snapshot")

@@ -9,6 +9,7 @@ import type {
 } from '../data/monitorData'
 import { apiFetch, resolveMonitorAssetUrl } from './workspaceApi'
 import type { ApiFetchOptions } from './workspaceApi'
+import type { ControlRuntimeMapConfig } from './controlApi'
 
 interface PerceptionEnvelope {
   ok: boolean
@@ -156,6 +157,7 @@ export interface SensorResultView {
   objectStats: string[]
   stateStats: string[]
   badges: string[]
+  mapConfig?: ControlRuntimeMapConfig
 }
 
 export interface SensorPageTaskView {

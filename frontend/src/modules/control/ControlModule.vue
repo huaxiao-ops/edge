@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
             <div class="sense-result-grid control-result-grid">
               <SumoRuntimeMap
                 :scene-id="activeControlTask?.sceneId"
-                :task-id="activeControlTask?.id"
+                :control-task-id="activeControlTask?.id"
                 :running="controlPlaybackRunning"
                 :map-config="activeControlTaskView?.mapConfig"
                 :fallback-url="simulationUrl"

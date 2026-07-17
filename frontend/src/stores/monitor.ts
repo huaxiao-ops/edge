@@ -298,6 +298,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   const controlTaskViewBusy: Record<string, boolean> = {}
   const perceptionTaskResultBusy: Record<number, boolean> = {}
   const perceptionPollers: Record<number, number> = {}
+  const perceptionPollingGeneration: Record<number, number> = {}
   const controlTaskBusy = ref<Record<number, boolean>>({})
 
   const normalizedQuery = computed(() => query.value.trim().toLowerCase())
@@ -581,6 +582,11 @@ export const useMonitorStore = defineStore('monitor', () => {
 
   function setActiveTab(tab: TabKey) {
     activeTab.value = tab
+    if (tab === 'sense') {
+      resumeRunningSenseTasks()
+    } else {
+      stopInactiveSensePolling(null)
+    }
     const scene = activeScene.value
     if (scene) {
       scheduleTimer('activeScene', () => refreshActiveTabSceneState(scene), 0)
@@ -2728,6 +2734,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function stopSensePolling(taskId: number) {
+    perceptionPollingGeneration[taskId] = (perceptionPollingGeneration[taskId] ?? 0) + 1
     const poller = perceptionPollers[taskId]
     if (!poller) return
     window.clearInterval(poller)
@@ -2796,8 +2803,15 @@ export const useMonitorStore = defineStore('monitor', () => {
     if (activeSenseTaskId.value !== taskId) return
     stopInactiveSensePolling(taskId)
     stopSensePolling(taskId)
+    const generation = perceptionPollingGeneration[taskId]
     void pollSenseTaskResult(taskId).then((shouldContinue) => {
-      if (!shouldContinue || perceptionPollers[taskId]) return
+      if (
+        !shouldContinue ||
+        perceptionPollers[taskId] ||
+        perceptionPollingGeneration[taskId] !== generation ||
+        activeSenseTaskId.value !== taskId ||
+        activeTab.value !== 'sense'
+      ) return
       perceptionPollers[taskId] = window.setInterval(() => {
         void pollSenseTaskResult(taskId)
       }, 1000)

@@ -365,6 +365,10 @@ def run_smoke() -> dict[str, Any]:
         payload = get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % task["id"])
         assert_true(payload.get("frames"), "SUMO perception should return frames")
         assert_true(payload.get("task", {}).get("perceptionRunId"), "SUMO perception should expose perceptionRunId")
+        map_config = (payload.get("view") or {}).get("mapConfig") or {}
+        assert_true(map_config.get("engine") == "maplibre", "SUMO perception should expose the shared runtime map config")
+        assert_true((map_config.get("webMap") or {}).get("lanesUrl"), "SUMO perception map config should expose lanes")
+        assert_true((map_config.get("webMap") or {}).get("nodesUrl"), "SUMO perception map config should expose nodes")
         result_payloads.append(payload)
     run_ids = {payload.get("task", {}).get("perceptionRunId") for payload in result_payloads}
     assert_true(len(run_ids) == 1, "three SUMO perception tasks should share one stream run")
@@ -585,6 +589,8 @@ def run_smoke() -> dict[str, Any]:
     assert_true(sense_task, "workspace has no sensor task for active scene")
     started = post_json(client, "/api/perception/tasks/%s/start" % sense_task["id"], {})
     assert_true(started.get("task", {}).get("status") == "running", "sensor task should start through perception engine")
+    non_sumo_payload = get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % sense_task["id"])
+    assert_true("mapConfig" not in (non_sumo_payload.get("view") or {}), "non-SUMO perception should not expose runtime map config")
     jobs = get_json(client, "/api/computer/jobs?limit=5").get("jobs") or []
     perception_job = next((job for job in jobs if (job.get("params") or {}).get("taskId") == sense_task["id"]), None)
     assert_true(perception_job, "sensor start should create a Computer job")
