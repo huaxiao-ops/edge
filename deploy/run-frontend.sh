@@ -7,6 +7,13 @@ cd "$ROOT_DIR/frontend"
 export TMPDIR="${TMPDIR:-/data/tmp}"
 export PATH="$HOME/.local/bin:$PATH"
 export CLAWTLC_PROXY_TIMEOUT_MS="${CLAWTLC_PROXY_TIMEOUT_MS:-120000}"
+
+for node_bin in "$HOME"/.local/share/nodejs/node-*/bin "$HOME"/.nvm/versions/node/*/bin; do
+  if [ -x "$node_bin/node" ] && [ -x "$node_bin/npm" ]; then
+    export PATH="$node_bin:$PATH"
+  fi
+done
+
 mkdir -p "$TMPDIR"
 
 if [ ! -d dist ]; then

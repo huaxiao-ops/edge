@@ -13,6 +13,12 @@ export CLAWTLC_BACKEND_PORT="$BACKEND_PORT"
 export CLAWTLC_FRONTEND_PORT="$FRONTEND_PORT"
 export CLAWTLC_API_TARGET="${CLAWTLC_API_TARGET:-http://127.0.0.1:$BACKEND_PORT}"
 
+for node_bin in "$HOME"/.local/share/nodejs/node-*/bin "$HOME"/.nvm/versions/node/*/bin; do
+  if [ -x "$node_bin/node" ] && [ -x "$node_bin/npm" ]; then
+    export PATH="$node_bin:$PATH"
+  fi
+done
+
 mkdir -p "$LOG_DIR" "$TMPDIR"
 cd "$ROOT_DIR"
 
