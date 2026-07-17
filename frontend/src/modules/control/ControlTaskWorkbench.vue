@@ -2,14 +2,13 @@
 import { computed, ref, watch } from 'vue'
 import type { ControlFeatureKey, ControlPageView } from '../../lib/controlApi'
 
-const controlTaskTabs = ['进出站保障', '区段保障', '站点保障', '综合保障'] as const
-
 const props = defineProps<{
   taskRows: ControlPageView['tasks']
   activeTaskId: number | null
   activeFeatureKey: ControlFeatureKey
   emptyText: string
   taskBusy: Record<number, boolean>
+  taskTypes: ControlPageView['taskTypes']
 }>()
 
 defineEmits<{
@@ -25,10 +24,16 @@ function actionButtonClass(actionKey: string) {
   return actionKey === 'stop' ? 'task-delete-btn' : 'panel-action-btn'
 }
 
-const activeControlCategory = ref<(typeof controlTaskTabs)[number]>('进出站保障')
+const activeControlCategory = ref('进出站保障')
+
+const controlTaskTabs = computed(() => {
+  const labels = props.taskTypes.map((item) => normalizeControlTaskCategory(item.label))
+  for (const task of props.taskRows) labels.push(getControlTaskCategory(task.typeName))
+  return [...new Set(labels.filter(Boolean))]
+})
 
 const controlCategoryCounts = computed(() =>
-  controlTaskTabs.map((label) => {
+  controlTaskTabs.value.map((label) => {
     const rows = props.taskRows.filter((task) => getControlTaskCategory(task.typeName) === label)
     const running = rows.filter(isRunningControlTask).length
     return {
@@ -48,10 +53,23 @@ const controlTaskEmptyText = computed(() =>
 
 function getControlTaskCategory(typeName: string) {
   if (typeName.includes('区段')) return '区段保障'
-  if (typeName.includes('站点')) return '站点保障'
+  if (typeName.includes('节点') || typeName.includes('站点')) return '节点保障'
   if (typeName.includes('综合')) return '综合保障'
   return '进出站保障'
 }
+
+function normalizeControlTaskCategory(label: string) {
+  return ['站点保障', 'site-priority'].includes(label) ? '节点保障' : label
+}
+
+watch(
+  controlTaskTabs,
+  (tabs) => {
+    if (!tabs.length) return
+    if (!tabs.includes(activeControlCategory.value)) activeControlCategory.value = tabs[0]
+  },
+  { immediate: true },
+)
 
 function isRunningControlTask(task: { status?: string; statusLabel?: string }) {
   return task.status === 'running' || task.statusLabel === '运行中'

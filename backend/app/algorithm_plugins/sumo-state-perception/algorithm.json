@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "order": 20,
+  "key": "sumo-state-perception",
+  "version": "1.0.0",
+  "name": "SUMO 状态感知算法",
+  "domain": "sense",
+  "taskTypes": [{"value": "state", "label": "状态感知"}],
+  "runner": {
+    "mode": "sensor-stream",
+    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin"
+  },
+  "parameters": {"presets": [], "fields": []},
+  "summary": {
+    "input": "SUMO 车道与车辆运行状态",
+    "output": "排队车辆数、进口道排队、车道运行状态",
+    "metric": "排队长度 / 车道状态"
+  },
+  "resultContracts": ["sumo-runtime-map", "lane-state-table"]
+}

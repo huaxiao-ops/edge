@@ -483,39 +483,9 @@ export const senseTaskDataSourceOptions: OptionItem[] = [
 export const controlTaskTypeOptions: OptionItem[] = [
   { value: 'station-priority', label: '进出站保障' },
   { value: 'section-priority', label: '区段保障' },
-  { value: 'site-priority', label: '站点保障' },
-  { value: 'integrated-priority', label: '综合保障' },
 ]
 
 export const algoEntries: AlgoEntry[] = [
-  { domain: 'sense', key: 'yolov8', name: 'YOLOv8', input: 'RGB 图像', output: '目标框 + 类别', metric: 'mAP / FPS' },
-  { domain: 'sense', key: 'qwen4b', name: 'Qwen-4B VLM', input: 'RGB 图像 + 文本', output: '语义描述', metric: '准确率 / 延迟' },
-  { domain: 'sense', key: 'bev-lss', name: 'BEV-LSS', input: '多视角图像', output: 'BEV 特征图', metric: 'IoU / FPS' },
-  { domain: 'sense', key: 'scene-graph', name: '场景图模型', input: '检测结果', output: '场景图 JSON', metric: '关系召回率' },
-  {
-    domain: 'sense',
-    key: 'radar-fusion-detect',
-    name: '雷视融合检测',
-    input: '视频流 + 雷达目标流',
-    output: '对象框 + 轨迹摘要',
-    metric: '检测率 / 延迟',
-  },
-  {
-    domain: 'sense',
-    key: 'gaosubei-traffic-detect',
-    name: '高速北交通感知',
-    input: '航拍视频 + 轨迹检测结果',
-    output: '交通参与者 + 运行状态',
-    metric: '目标数 / 速度',
-  },
-  {
-    domain: 'sense',
-    key: 'roadside-video-detect',
-    name: '路侧视频感知',
-    input: '路侧视频流 + 相机标定',
-    output: '交通参与者 + 目标轨迹',
-    metric: '检测率 / 帧率',
-  },
   {
     domain: 'sense',
     key: 'sumo-object-perception',
@@ -540,9 +510,6 @@ export const algoEntries: AlgoEntry[] = [
     output: '排队车辆数、进口道排队、车道运行状态',
     metric: '排队长度 / 车道状态',
   },
-  { domain: 'control', key: 'llm-conflict', name: 'LLM 冲突检测', input: '场景图 + 信号状态', output: '冲突判定 + 修复方案', metric: '检出率 / 误报率' },
-  { domain: 'control', key: 'rule-engine', name: '规则引擎', input: '相位冲突表', output: '安全校验结果', metric: '覆盖率' },
-  { domain: 'control', key: 'signal-opt', name: '信号优化模型', input: '流量数据', output: '相位时长方案', metric: '延误降低率' },
   {
     domain: 'control',
     key: 'station-priority-control',
@@ -559,7 +526,6 @@ export const algoEntries: AlgoEntry[] = [
     output: '车道诱导 + 绿延控制指令 + 区段通行效果',
     metric: '区段均速提升 / 指令命中率',
   },
-  { domain: 'control', key: 'cmts-gen', name: 'CMTS 方案生成', input: '相位配置 JSON', output: '.cmts 文件', metric: '方案合规率' },
 ]
 
 export const regionRoads: number[][][] = [

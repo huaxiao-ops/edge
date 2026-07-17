@@ -13,6 +13,11 @@ interface AlgorithmsEnvelope extends ComputerEnvelope {
 export interface ComputerAlgorithm extends AlgoEntry {
   status: string
   implementation: string
+  version: string
+  runnerMode: 'sensor-stream' | 'control-stream' | 'batch'
+  taskTypes: Array<{ value: string; label: string }>
+  resultContracts: string[]
+  health: { ok?: boolean; message?: string }
 }
 
 export interface ComputerResource {
@@ -36,6 +41,15 @@ export interface ComputerRunner {
   algorithmKey: string
   status: string
   implementation: string
+  runnerMode: 'sensor-stream' | 'control-stream' | 'batch'
+  version: string
+  taskTypes: Array<{ value: string; label: string }>
+  resultContracts: string[]
+  health: { ok?: boolean; message?: string }
+  action: {
+    kind: 'create-sensor-task' | 'create-control-task' | 'run-batch'
+    enabled: boolean
+  }
   paramsHint: {
     input: string
     output: string

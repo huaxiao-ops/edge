@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "order": 30,
+  "key": "sumo-event-perception",
+  "version": "1.0.0",
+  "name": "虚拟站台进出算法",
+  "domain": "sense",
+  "taskTypes": [{"value": "event", "label": "事件感知"}],
+  "runner": {
+    "mode": "sensor-stream",
+    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin"
+  },
+  "parameters": {"presets": [], "fields": []},
+  "summary": {
+    "input": "SUMO 虚拟站与车辆轨迹",
+    "output": "进入虚拟站时刻、离开虚拟站时刻",
+    "metric": "事件时刻 / 时间一致性"
+  },
+  "resultContracts": ["sumo-runtime-map", "event-table"]
+}

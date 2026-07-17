@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from . import seed
+from .algorithm_catalog import get_algorithm_catalog
 
 
 NAV_TABS: List[Dict[str, str]] = [
@@ -60,6 +61,9 @@ def option(value: str, label: str) -> Dict[str, str]:
 
 
 def build_platform_config() -> Dict[str, Any]:
+    catalog = get_algorithm_catalog()
+    sense_task_types = catalog.task_type_options("sense")
+    control_task_types = catalog.task_type_options("control")
     return {
         "version": 1,
         "navTabs": NAV_TABS,
@@ -107,11 +111,7 @@ def build_platform_config() -> Dict[str, Any]:
             option("mavlink", "MAVLink"),
             option("traci", "TraCI"),
         ],
-        "senseTaskTypeOptions": [
-            option("object", "对象感知"),
-            option("state", "状态感知"),
-            option("event", "事件感知"),
-        ],
+        "senseTaskTypeOptions": sense_task_types,
         "senseDeviceCategories": [
             {"key": "roadside-camera", "label": "路侧摄像头", "capabilities": ["camera_stream"]},
             {"key": "radar", "label": "雷达", "capabilities": ["radar_fusion"]},
@@ -135,13 +135,8 @@ def build_platform_config() -> Dict[str, Any]:
             option("replay", "回放数据"),
             option("scene-file", "场景文件数据"),
         ],
-        "controlTaskTypeOptions": [
-            option("station-priority", "进出站保障"),
-            option("section-priority", "区段保障"),
-            option("site-priority", "站点保障"),
-            option("integrated-priority", "综合保障"),
-        ],
-        "algoEntries": seed.ALGORITHMS,
+        "controlTaskTypeOptions": control_task_types,
+        "algoEntries": catalog.algorithm_entries(include_degraded=False),
         "signalHeads": SIGNAL_HEADS,
         "phaseDurations": PHASE_DURATIONS,
     }

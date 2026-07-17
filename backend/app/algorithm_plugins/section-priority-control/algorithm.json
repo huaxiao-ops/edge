@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "order": 20,
+  "key": "section-priority-control",
+  "version": "1.0.0",
+  "name": "区段保障控制",
+  "domain": "control",
+  "taskTypes": [{"value": "section-priority", "label": "区段保障"}],
+  "runner": {
+    "mode": "control-stream",
+    "entrypoint": "app.algorithm_plugins.runtime:SectionPriorityPlugin"
+  },
+  "parameters": {
+    "presets": [
+      {
+        "key": "section-priority-standard",
+        "label": "区段保障默认",
+        "description": "J9-J12 区段保障：J12 进口道车道诱导，绿灯固定延长 15s。",
+        "defaults": {
+          "fixedExtensionS": 15,
+          "distanceTriggerM": 180,
+          "laneChangeDurationS": 12,
+          "laneChangeCooldownS": 7,
+          "queueWeight": 14,
+          "speedWeight": 1.5,
+          "occupancyWeight": 0.2,
+          "leaderGapThresholdM": 75,
+          "leaderSpeedThresholdMps": 5,
+          "minScoreGain": 4
+        }
+      }
+    ],
+    "fields": [
+      {"key": "fixedExtensionS", "label": "固定绿延", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 15},
+      {"key": "distanceTriggerM", "label": "触发距离", "unit": "m", "min": 0, "max": 500, "step": 1, "defaultValue": 180},
+      {"key": "laneChangeDurationS", "label": "换道持续", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 12},
+      {"key": "laneChangeCooldownS", "label": "换道冷却", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 7},
+      {"key": "queueWeight", "label": "排队权重", "unit": "", "min": 0, "max": 50, "step": 0.1, "defaultValue": 14},
+      {"key": "speedWeight", "label": "速度权重", "unit": "", "min": 0, "max": 20, "step": 0.1, "defaultValue": 1.5},
+      {"key": "occupancyWeight", "label": "占有率权重", "unit": "", "min": 0, "max": 5, "step": 0.01, "defaultValue": 0.2},
+      {"key": "minScoreGain", "label": "最小收益", "unit": "", "min": 0, "max": 50, "step": 0.1, "defaultValue": 4}
+    ]
+  },
+  "summary": {
+    "input": "持续感知 SQLite 快照",
+    "output": "车道诱导、绿延指令、区段通行效果",
+    "metric": "区段均速提升 / 指令命中率"
+  },
+  "features": [
+    {
+      "key": "commands",
+      "label": "控制结果",
+      "stageMode": "table",
+      "resultPanel": "section-command-table",
+      "metrics": [
+        {"label": "控制指令", "value": "车道诱导/绿延", "note": "按仿真时刻加载"},
+        {"label": "优化效果", "value": "均速/等待", "note": "基线对比"},
+        {"label": "保障对象", "value": "公交车", "note": "按车辆统计"},
+        {"label": "数据来源", "value": "SUMO", "note": "持续仿真"}
+      ]
+    }
+  ],
+  "stagePoints": {
+    "commands": [
+      {"label": "1", "title": "区段识别", "detail": "J9-J12 目标公交"},
+      {"label": "2", "title": "车道评分", "detail": "排队/速度/占有率"},
+      {"label": "3", "title": "控制生成", "detail": "车道诱导 + 绿延"},
+      {"label": "4", "title": "效果评估", "detail": "均速/等待对比"}
+    ]
+  },
+  "resultContracts": ["sumo-runtime-map", "control-command-stream", "metric-table"]
+}

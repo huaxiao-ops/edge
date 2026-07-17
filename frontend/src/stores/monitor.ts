@@ -201,7 +201,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   const controlTasks = ref<TaskRecord[]>([])
   const activeSceneId = ref<number | null>(scenes.value[0]?.id ?? null)
   const activeSenseHotspotId = ref<string | null>(null)
-  const activeAlgo = ref<{ domain: AlgoDomain; key: string }>({ domain: 'sense', key: 'bev-lss' })
+  const activeAlgo = ref<{ domain: AlgoDomain; key: string }>({ domain: 'sense', key: 'sumo-object-perception' })
   const currentPhase = ref(1)
   const phaseElapsed = ref(0)
   const phaseDuration = ref(defaultPhaseDurations[0] ?? 30)
@@ -382,7 +382,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   const activeControlCommandRows = computed(() => activeControlTaskView.value?.commandRows ?? [])
   const activeControlEffectRows = computed(() => activeControlTaskView.value?.effectRows ?? [])
   const connectedComputerAlgorithms = computed(() =>
-    computerAlgorithms.value.filter((item) => item.status === 'registered'),
+    computerAlgorithms.value.filter((item) => item.status === 'available'),
   )
   const senseComputerAlgorithms = computed(() => computerAlgorithms.value.filter((item) => item.domain === 'sense'))
   const controlComputerAlgorithms = computed(() => computerAlgorithms.value.filter((item) => item.domain === 'control'))
@@ -2506,6 +2506,35 @@ export const useMonitorStore = defineStore('monitor', () => {
     runningComputerRunnerKey.value = runner.key
     computerError.value = ''
     try {
+      const taskType = runner.taskTypes[0]
+      if (runner.runnerMode === 'sensor-stream') {
+        activeModal.value = 'sense'
+        resetTaskDraft('sense')
+        await applyRemoteSenseTaskDraft()
+        senseDraft.value = {
+          ...senseDraft.value,
+          typeName: taskType?.label ?? senseDraft.value.typeName,
+          algoKey: runner.algorithmKey,
+        }
+        if (typeof senseDraft.value.sceneId === 'number') {
+          scheduleSenseDraftViewRefresh(senseDraft.value.sceneId, 0)
+        }
+        return true
+      }
+      if (runner.runnerMode === 'control-stream') {
+        activeModal.value = 'control'
+        resetTaskDraft('control')
+        await applyRemoteControlTaskDraft()
+        controlDraft.value = {
+          ...controlDraft.value,
+          typeName: taskType?.label ?? controlDraft.value.typeName,
+          algoKey: runner.algorithmKey,
+        }
+        if (typeof controlDraft.value.sceneId === 'number') {
+          scheduleControlDraftViewRefresh(controlDraft.value.sceneId, 0)
+        }
+        return true
+      }
       await createComputerJob(runner.algorithmKey, { source: 'algo-module' })
       const [nextJobs, nextWorker, nextPageView] = await Promise.all([
         fetchComputerJobs(),
@@ -3513,6 +3542,7 @@ function createEmptyControlPageView(): ControlPageView {
     },
     taskFeatures: {},
     tasks: [],
+    taskTypes: [],
     candidates: [],
     footerStats: [],
     stage: {

@@ -84,6 +84,12 @@ export interface ControlTaskRuntimeSnapshot {
   latestFrame: SignalStatus | null
   source: string
   error: string
+  perceptionHealth?: 'healthy' | 'waiting' | 'degraded' | 'failed'
+  perceptionAgeMs?: number | null
+  lastPerceptionFrameAt?: number | null
+  waitingSince?: number | null
+  runStatus?: string
+  runMessage?: string
 }
 
 export interface ControlTaskView {
@@ -192,6 +198,7 @@ export interface ControlPageView {
     issue: string
     actions: ControlTaskRuntimeBinding['actions']
   }>
+  taskTypes: OptionItem[]
   candidates: ControlEffectCandidate[]
   footerStats: ControlPageFooterStat[]
   stage: {

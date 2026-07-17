@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
 import { useMonitorStore } from '../../stores/monitor'
+import type { ComputerRunner } from '../../lib/computerApi'
 
 const store = useMonitorStore()
 const {
@@ -62,7 +63,7 @@ onMounted(() => {
   void store.refreshComputerView()
   refreshTimer = window.setInterval(() => {
     void store.refreshComputerView()
-  }, 1800)
+  }, 5000)
 })
 
 onBeforeUnmount(() => {
@@ -73,6 +74,13 @@ onBeforeUnmount(() => {
 })
 
 const runRunner = store.createComputerJobForRunner
+
+function runnerActionLabel(runner: ComputerRunner) {
+  if (runningRunnerKey.value === runner.key) return '准备中'
+  if (runner.runnerMode === 'sensor-stream') return '创建感知任务'
+  if (runner.runnerMode === 'control-stream') return '创建控制任务'
+  return '运行批处理'
+}
 </script>
 
 <template>
@@ -105,9 +113,15 @@ const runRunner = store.createComputerJobForRunner
         <div class="section-title">算法注册</div>
         <div class="info-list">
           <div v-for="algorithm in algorithmRows" :key="algorithm.key" class="info-item">
-            <strong>{{ algorithm.name }}</strong>
+            <div class="algo-title-row">
+              <strong>{{ algorithm.name }}</strong>
+              <span>{{ algorithm.status }} · v{{ algorithm.version || '-' }}</span>
+            </div>
             <span>{{ algorithm.summary }}</span>
-            <small>{{ algorithm.detail }}</small>
+            <small>
+              {{ algorithm.taskTypes?.map((item) => item.label).join(' / ') || '批处理' }}
+              · {{ algorithm.resultContracts?.join(' / ') || algorithm.detail }}
+            </small>
           </div>
           <div v-if="!algorithmRows.length && !loading" class="info-item">
             <strong>{{ pageView.emptyAlgorithmText }}</strong>
@@ -146,11 +160,11 @@ const runRunner = store.createComputerJobForRunner
                 :disabled="runner.status !== 'available' || runningRunnerKey === runner.key"
                 @click="runRunner(runner)"
               >
-                {{ runningRunnerKey === runner.key ? '运行中' : '运行' }}
+                {{ runnerActionLabel(runner) }}
               </button>
             </div>
             <span>{{ runner.summary }}</span>
-            <small>{{ runner.detail }}</small>
+            <small>{{ runner.health?.message || runner.detail }}</small>
           </div>
           <div v-for="job in jobRows" :key="job.jobId" class="info-item">
             <strong>{{ job.title }}</strong>
@@ -175,13 +189,26 @@ const runRunner = store.createComputerJobForRunner
   gap: 10px;
 }
 
+.algo-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.algo-title-row span {
+  flex: 0 0 auto;
+  color: rgba(160, 210, 235, 0.72);
+  font-size: 0.68rem;
+}
+
 .algo-runner-row strong {
   min-width: 0;
 }
 
 .algo-runner-btn {
   flex: 0 0 auto;
-  min-width: 54px;
+  min-width: 92px;
   height: 28px;
   border: 1px solid rgba(62, 207, 142, 0.36);
   border-radius: 6px;

@@ -81,6 +81,31 @@ def run_smoke() -> dict[str, Any]:
     computer_page = get_json(client, "/api/computer/page/view?limit=20")["view"]
     assert_true(computer_page.get("stage", {}).get("title"), "computer page stage title missing")
     assert_true("algorithms" in computer_page, "computer page algorithms missing")
+    algorithm_keys = {item.get("key") for item in computer_page.get("algorithms") or []}
+    assert_true(
+        algorithm_keys
+        == {
+            "sumo-object-perception",
+            "sumo-event-perception",
+            "sumo-state-perception",
+            "station-priority-control",
+            "section-priority-control",
+        },
+        "computer page should expose only real manifest-backed algorithms",
+    )
+    assert_true(not {"bev-lss", "yolov8", "signal-opt"} & algorithm_keys, "placeholder algorithms must stay hidden")
+    manifest = get_json(client, "/api/computer/algorithms/station-priority-control/manifest")["manifest"]
+    assert_true(manifest.get("runner", {}).get("mode") == "control-stream", "station manifest runner mode missing")
+    validated = post_json(client, "/api/computer/algorithms/station-priority-control/validate", {})["algorithm"]
+    assert_true(validated.get("status") == "available", "station plugin healthcheck should pass")
+    rescan = post_json(client, "/api/computer/algorithms/rescan", {})["report"]
+    assert_true(rescan.get("active") == 5 and not rescan.get("errors"), "algorithm rescan should find five healthy plugins")
+    stream_job_error = post_json_error(
+        client,
+        "/api/computer/jobs",
+        {"algorithmKey": "station-priority-control", "params": {}},
+    )
+    assert_true("持续算法" in stream_job_error.get("error", ""), "stream algorithms must reject generic Computer jobs")
 
     object_hub = get_json(client, "/api/object-hub?sceneId=%s" % scene_id)["hub"]
     entities = object_hub.get("entities") or {}
@@ -268,8 +293,18 @@ def run_smoke() -> dict[str, Any]:
     )["task"]
     assert_true(station_control_task.get("sceneId") == scene_id, "station control task should bind the smoke scene")
     assert_true(section_control_task.get("sceneId") == scene_id, "section control task should bind the smoke scene")
+    store = app.config["PLATFORM_STORE"]
+    with store.connect() as conn:
+        conn.execute(
+            "UPDATE control_tasks SET type_name = 'site-priority' WHERE id = ?",
+            (station_control_task["id"],),
+        )
+    assert_true(
+        store.get_control_task(int(station_control_task["id"])).get("typeName") == "节点保障",
+        "legacy site-priority tasks should read as node priority",
+    )
 
-    first_signal_control_task = post_json(
+    legacy_algorithm_error = post_json_error(
         client,
         "/api/controller/tasks",
         {
@@ -277,38 +312,10 @@ def run_smoke() -> dict[str, Any]:
                 "typeName": "感知触发控制联动",
                 "algoKey": "signal-opt",
                 "sceneId": scene_id,
-                "paramPreset": "检测摘要 · 绿延约束",
-                "parameterValues": {"ackTimeoutSeconds": 30, "retryLimit": 0},
-                "controlTargetId": "",
-                "controlTargetType": "",
             }
         },
-    )["task"]
-    second_signal_control_task = post_json(
-        client,
-        "/api/controller/tasks",
-        {
-            "task": {
-                "typeName": "感知触发控制联动",
-                "algoKey": "signal-opt",
-                "sceneId": scene_id,
-                "paramPreset": "检测摘要 · 绿延约束",
-                "parameterValues": {"ackTimeoutSeconds": 45, "retryLimit": 1},
-                "controlTargetId": "",
-                "controlTargetType": "",
-            }
-        },
-    )["task"]
-    assert_true(first_signal_control_task.get("id") != second_signal_control_task.get("id"), "same-scene duplicate algorithm tasks should be distinct")
-
-    first_started = post_json(client, "/api/controller/tasks/%s/start" % first_signal_control_task["id"], {})["task"]
-    assert_true(first_started.get("status") == "running", "first same-scene control task should start")
-    second_start_error = post_json_error(client, "/api/controller/tasks/%s/start" % second_signal_control_task["id"], {})
-    assert_true("运行中的控制任务" in second_start_error.get("error", ""), "second same-scene control task should be blocked while another is running")
-    post_json(client, "/api/controller/tasks/%s/stop" % first_signal_control_task["id"], {})
-    second_started = post_json(client, "/api/controller/tasks/%s/start" % second_signal_control_task["id"], {})["task"]
-    assert_true(second_started.get("status") == "running", "second same-scene control task should start after the first stops")
-    post_json(client, "/api/controller/tasks/%s/stop" % second_signal_control_task["id"], {})
+    )
+    assert_true("Catalog" in legacy_algorithm_error.get("error", ""), "unregistered placeholder task should be rejected")
 
     sumo_scene = post_json(
         client,
@@ -373,7 +380,6 @@ def run_smoke() -> dict[str, Any]:
     run_ids = {payload.get("task", {}).get("perceptionRunId") for payload in result_payloads}
     assert_true(len(run_ids) == 1, "three SUMO perception tasks should share one stream run")
 
-    store = app.config["PLATFORM_STORE"]
     upstream_events = store._live_sumo_control_events(
         [{"vehicleId": "v3_target_bus_02", "edgeId": "102", "laneId": "102_0", "targetBus": True}],
         248.0,
@@ -537,7 +543,6 @@ def run_smoke() -> dict[str, Any]:
         ).fetchone()["count"]
         assert_true(log_count > 0, "live station algorithm should persist runtime observations without REST-driven execution")
         assert_true(physical_command_count == 0, "station control should not write a physical command before algorithm eligibility")
-    post_json(client, "/api/controller/tasks/%s/stop" % stale_station_task["id"], {})
     live_section_task = post_json(
         client,
         "/api/controller/tasks",
@@ -553,6 +558,12 @@ def run_smoke() -> dict[str, Any]:
             }
         },
     )["task"]
+    running_conflict = post_json_error(client, "/api/controller/tasks/%s/start" % live_section_task["id"], {})
+    assert_true(
+        "同一场景同一时间只能运行一个控制任务" in running_conflict.get("error", ""),
+        "same-scene controls should be configurable but mutually exclusive while running",
+    )
+    post_json(client, "/api/controller/tasks/%s/stop" % stale_station_task["id"], {})
     section_started = post_json(client, "/api/controller/tasks/%s/start" % live_section_task["id"], {})["task"]
     assert_true(section_started.get("status") == "running", "section priority should run on the shared SUMO stream")
     section_view = get_json(client, "/api/controller/tasks/%s/view" % live_section_task["id"])["view"]
@@ -585,43 +596,6 @@ def run_smoke() -> dict[str, Any]:
     for task in refreshed_tasks:
         post_json(client, "/api/perception/tasks/%s/stop" % task["id"], {})
 
-    sense_task = next((task for task in workspace.get("senseTasks") or [] if task.get("sceneId") == scene_id), None)
-    assert_true(sense_task, "workspace has no sensor task for active scene")
-    started = post_json(client, "/api/perception/tasks/%s/start" % sense_task["id"], {})
-    assert_true(started.get("task", {}).get("status") == "running", "sensor task should start through perception engine")
-    non_sumo_payload = get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % sense_task["id"])
-    assert_true("mapConfig" not in (non_sumo_payload.get("view") or {}), "non-SUMO perception should not expose runtime map config")
-    jobs = get_json(client, "/api/computer/jobs?limit=5").get("jobs") or []
-    perception_job = next((job for job in jobs if (job.get("params") or {}).get("taskId") == sense_task["id"]), None)
-    assert_true(perception_job, "sensor start should create a Computer job")
-    assert_true(
-        ((perception_job.get("result") or {}).get("runner") or {}).get("implementation") == "perception_engine",
-        "Computer job should be handled by perception runner",
-    )
-    assert_true(perception_job.get("status") == "succeeded", "Computer perception job should use succeeded terminal state")
-    assert_true((perception_job.get("result") or {}).get("resultStore"), "Computer job result should expose ResultStore metadata")
-    result_payload = None
-    for _ in range(20):
-        result_payload = get_json(client, "/api/perception/tasks/%s/results?since=-1&limit=1" % sense_task["id"])
-        if result_payload.get("frames"):
-            break
-        time.sleep(0.05)
-    assert_true(result_payload and result_payload.get("frames"), "perception engine should return result frames")
-    assert_true(result_payload.get("view", {}).get("summary"), "perception result view summary missing")
-    perception_records = get_json(client, "/api/result-store/records?kind=perception&taskId=%s" % sense_task["id"]).get("records") or []
-    assert_true(perception_records, "ResultStore should index perception records")
-
-    control_task = next((task for task in workspace.get("controlTasks") or []), None)
-    assert_true(control_task, "workspace has no control task for active scene")
-    control_started = post_json(client, "/api/controller/tasks/%s/start" % control_task["id"], {})
-    assert_true(control_started.get("task", {}).get("computerJob", {}).get("status") == "succeeded", "control task should run through Computer")
-    command_id = control_started.get("task", {}).get("controlCommand", {}).get("commandId")
-    assert_true(command_id, "control task should create a command")
-    command = get_json(client, "/api/controller/commands/%s" % command_id)["command"]
-    assert_true(command.get("ack", {}).get("taskId") == control_task["id"], "control command ack should bind task id")
-    control_records = get_json(client, "/api/result-store/records?kind=control&taskId=%s" % control_task["id"]).get("records") or []
-    assert_true(control_records, "ResultStore should index control records")
-
     return {
         "ok": True,
         "sceneId": scene_id,
@@ -632,9 +606,9 @@ def run_smoke() -> dict[str, Any]:
         "adapterDraft": adapter_draft["summary"]["check"],
         "sensorDraft": sensor_draft["summary"]["check"],
         "controlDraft": control_draft["summary"]["check"],
-        "perceptionResult": result_payload["view"]["summary"],
-        "resultRecords": len(perception_records) + len(control_records),
-        "controlCommand": command_id,
+        "catalogAlgorithms": len(algorithm_keys),
+        "stationControlRun": station_started.get("controlRunId"),
+        "sectionControlRun": section_started.get("controlRunId"),
     }
 
 

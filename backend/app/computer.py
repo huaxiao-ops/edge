@@ -7,21 +7,35 @@ from typing import Any, Dict, List
 
 
 def runner_manifest_for_algorithm(algorithm: Dict[str, Any]) -> Dict[str, Any]:
-    implementation = str(algorithm.get("implementation") or "not_connected")
+    implementation = str(algorithm.get("implementation") or "")
     domain = str(algorithm.get("domain") or "sense")
-    is_local_perception = domain == "sense" and implementation == "result_provider"
+    runner_mode = str(algorithm.get("runnerMode") or "")
+    status = str(algorithm.get("status") or "degraded")
     return {
         "key": algorithm["key"],
         "name": algorithm["name"],
         "kind": "control" if domain == "control" else "perception",
         "algorithmKey": algorithm["key"],
-        "status": "available" if implementation != "not_connected" else "defined",
-        "implementation": "perception_engine" if is_local_perception else implementation,
+        "status": status,
+        "implementation": implementation,
+        "runnerMode": runner_mode,
+        "version": algorithm.get("version") or "",
+        "health": algorithm.get("health") or {},
+        "taskTypes": algorithm.get("taskTypes") or [],
+        "resultContracts": algorithm.get("resultContracts") or [],
+        "action": {
+            "kind": "create-sensor-task"
+            if runner_mode == "sensor-stream"
+            else "create-control-task"
+            if runner_mode == "control-stream"
+            else "run-batch",
+            "enabled": status == "available",
+        },
         "paramsHint": {
             "input": algorithm.get("input") or "",
             "output": algorithm.get("output") or "",
             "metric": algorithm.get("metric") or "",
-            "runtime": "local-result-engine" if is_local_perception else implementation,
+            "runtime": runner_mode,
         },
     }
 
@@ -47,7 +61,7 @@ def build_computer_page_view(
     normalized_query = str(query or "").strip().lower()
     sense_algorithms = [item for item in algorithms if item.get("domain") == "sense"]
     control_algorithms = [item for item in algorithms if item.get("domain") == "control"]
-    connected_algorithms = [item for item in algorithms if item.get("status") == "registered"]
+    connected_algorithms = [item for item in algorithms if item.get("status") == "available"]
     online_resources = [item for item in resources if item.get("status") == "online"]
     available_runners = [item for item in runners if item.get("status") == "available"]
     active_jobs = [item for item in jobs if item.get("status") in {"queued", "running"}]
@@ -62,7 +76,8 @@ def build_computer_page_view(
                 algorithm.get("input") or "",
                 algorithm.get("output") or "",
             ),
-            "detail": "%s · %s" % (algorithm.get("metric") or "-", algorithm.get("status") or "-"),
+            "detail": "%s · %s · v%s"
+            % (algorithm.get("metric") or "-", algorithm.get("status") or "-", algorithm.get("version") or "-"),
         }
         for algorithm in algorithms
     ]
@@ -198,27 +213,15 @@ def execute_runner(job: Dict[str, Any], algorithm: Dict[str, Any]) -> Dict[str, 
     if endpoint:
         return _execute_http_runner(job, algorithm, endpoint, params)
     return {
-        "ok": True,
-        "summary": "%s 已由 %s runner 完成最小执行。" % (algorithm.get("name") or job.get("runnerKey"), implementation),
-        "artifacts": [
-            {
-                "type": "result-envelope",
-                "name": "index.json",
-                "description": "后端 Computer runtime 生成的结果 envelope。",
-            }
-        ],
-        "progress": {"current": 1, "total": 1},
+        "ok": False,
+        "summary": "%s 没有可执行的批处理适配器。" % (algorithm.get("name") or job.get("runnerKey")),
+        "artifacts": [],
+        "progress": {"current": 0, "total": 1},
         "runner": {
             "key": job.get("runnerKey"),
             "name": algorithm.get("name"),
             "implementation": implementation,
         },
-        "metrics": {
-            "input": algorithm.get("input") or "",
-            "output": algorithm.get("output") or "",
-            "metric": algorithm.get("metric") or "",
-        },
-        "params": params,
     }
 
 

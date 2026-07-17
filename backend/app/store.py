@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, urlparse
 
 from . import seed
+from .algorithm_catalog import AlgorithmManifestError, get_algorithm_catalog
 from .computer import build_runner_registry, execute_runner, initial_job_result, started_job_result
 from .config import SCENE_ROADNET_OPTIONS
 from .control_runtime_log_writer import ControlRuntimeLogWriter
@@ -55,6 +56,8 @@ from .station_priority_runtime_adapter import StationPriorityRuntimeManager
 WORKSPACE_VERSION = 1
 SUMO_BUS_ID_PATTERN = re.compile(r"\b(?:v\d+_target_bus_\d+|target_bus_\d+|sumo_bus_\d+|bus[_-]\d+)\b", re.IGNORECASE)
 SUMO_PERCEPTION_FRESHNESS_MS = 5000
+SUMO_PERCEPTION_WAITING_MS = 15000
+SUMO_PERCEPTION_FAILED_MS = 30000
 SUMO_PERCEPTION_SNAPSHOT_RETENTION_S = 5.0
 SUMO_PERCEPTION_EVENT_RETENTION_S = 300.0
 SUMO_CONTROL_UPSTREAM_EDGES = {"102", "110", "241", "231"}
@@ -122,13 +125,14 @@ class PlatformStore:
         )
         self.station_priority_runtime = StationPriorityRuntimeManager(self.sumo_runtime)
         self.section_priority_runtime = SectionPriorityRuntimeManager(self.sumo_runtime)
+        self.algorithm_catalog = get_algorithm_catalog()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
         self.init_schema()
         self.control_runtime_logs = ControlRuntimeLogWriter(self.connect, json_dumps)
         self.recover_interrupted_runtime()
         self.seed_if_empty()
-        self.ensure_sumo_algorithms()
+        self.sync_algorithm_catalog()
 
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
@@ -250,7 +254,14 @@ class PlatformStore:
                     status TEXT NOT NULL,
                     implementation TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    version TEXT NOT NULL DEFAULT '',
+                    runner_mode TEXT NOT NULL DEFAULT '',
+                    manifest_json TEXT NOT NULL DEFAULT '{}',
+                    health_json TEXT NOT NULL DEFAULT '{}',
+                    source TEXT NOT NULL DEFAULT 'legacy',
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    last_seen_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS task_runtime (
                     task_id INTEGER PRIMARY KEY,
@@ -396,6 +407,16 @@ class PlatformStore:
             self._ensure_column(conn, "scenes", "status", "TEXT NOT NULL DEFAULT 'ready'")
             self._ensure_column(conn, "scenes", "tags_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "scenes", "semantic_objects_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(conn, "algorithms", "version", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "algorithms", "runner_mode", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "algorithms", "manifest_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(conn, "algorithms", "health_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(conn, "algorithms", "source", "TEXT NOT NULL DEFAULT 'legacy'")
+            self._ensure_column(conn, "algorithms", "enabled", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "algorithms", "last_seen_at", "TEXT")
+            conn.execute(
+                "UPDATE control_tasks SET type_name = '节点保障' WHERE type_name IN ('站点保障', 'site-priority')"
+            )
             self._ensure_indexes(conn)
 
     def _ensure_indexes(self, conn: sqlite3.Connection) -> None:
@@ -434,14 +455,28 @@ class PlatformStore:
                 ("seeded_at", now_iso()),
             )
 
-    def ensure_sumo_algorithms(self) -> None:
+    def sync_algorithm_catalog(self) -> Dict[str, Any]:
+        report = self.algorithm_catalog.rescan()
+        manifests = self.algorithm_catalog.list()
+        active_keys = {str(item.get("key") or "") for item in manifests}
+        now = now_iso()
         with self.connect() as conn:
-            for algorithm in SUMO_SENSOR_ALGORITHMS:
-                self._insert_algorithm(conn, algorithm)
-            station_control = getattr(seed, "STATION_PRIORITY_CONTROL_ALGORITHM", None)
-            if isinstance(station_control, dict):
-                self._insert_algorithm(conn, station_control)
-            self._insert_algorithm(conn, section_priority_algorithm_entry())
+            conn.execute(
+                """
+                UPDATE algorithms
+                SET enabled = 0, status = 'retired'
+                WHERE source != 'manifest' OR key NOT IN (%s)
+                """
+                % (",".join("?" for _key in active_keys) if active_keys else "''"),
+                tuple(sorted(active_keys)),
+            )
+            for manifest in manifests:
+                self._insert_algorithm(conn, manifest)
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                ("algorithm_catalog_last_scan", json_dumps({**report, "scannedAt": now})),
+            )
+        return report
 
     def recover_interrupted_runtime(self) -> None:
         now = now_ms()
@@ -1218,6 +1253,7 @@ class PlatformStore:
         return self._get_task("control_tasks", task_id)
 
     def create_sensor_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        self._ensure_algorithm_task_registration("sense", task)
         task = self._normalize_sensor_task_for_write(task)
         with self.connect() as conn:
             if not task.get("id"):
@@ -1244,6 +1280,7 @@ class PlatformStore:
                 raise ValueError("感知任务不存在。")
 
     def create_control_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        self._ensure_algorithm_task_registration("control", task)
         task = self._normalize_control_task_for_write(task)
         with self.connect() as conn:
             if not task.get("id"):
@@ -1269,6 +1306,9 @@ class PlatformStore:
         return normalized
 
     def _normalize_control_task_for_write(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        task = dict(task or {})
+        if str(task.get("typeName") or task.get("type_name") or "").strip() in {"站点保障", "site-priority"}:
+            task["typeName"] = "节点保障"
         normalized, scene = self._normalize_task_for_write("control", task)
         normalized["dataSummary"] = self._task_data_summary("control", normalized, scene)
         return normalized
@@ -1357,6 +1397,25 @@ class PlatformStore:
         if domain == "sense" and is_sumo_perception_algorithm(key):
             return sumo_algorithm_by_key(key)
         return None
+
+    def _ensure_algorithm_task_registration(self, domain: str, task: Dict[str, Any]) -> None:
+        key = str((task or {}).get("algoKey") or (task or {}).get("algo_key") or "").strip()
+        manifest = self.algorithm_catalog.get(key)
+        if not manifest or manifest.get("domain") != domain:
+            raise ValueError("算法未在后端 Catalog 注册或领域不匹配。")
+        if manifest.get("status") != "available":
+            raise ValueError("算法后端健康检查未通过：%s" % ((manifest.get("health") or {}).get("message") or key))
+        type_name = str((task or {}).get("typeName") or (task or {}).get("type_name") or "").strip()
+        if type_name in {"站点保障", "site-priority"}:
+            type_name = "节点保障"
+        supported_types = {
+            str(value)
+            for item in manifest.get("taskTypes") or []
+            for value in (item.get("value"), item.get("label"))
+            if value
+        }
+        if supported_types and type_name not in supported_types:
+            raise ValueError("当前算法不支持任务类型「%s」。" % type_name)
 
     def _normalize_parameter_values(self, values: Dict[str, Any]) -> Dict[str, float]:
         normalized: Dict[str, float] = {}
@@ -1475,33 +1534,61 @@ class PlatformStore:
             if conn.total_changes == before:
                 raise ValueError("控制任务不存在。")
 
-    def list_algorithms(self) -> List[Dict[str, Any]]:
+    def list_algorithms(self, include_retired: bool = False) -> List[Dict[str, Any]]:
         with self.connect() as conn:
-            return [dict(row) for row in conn.execute("SELECT key, name, domain, input, output, metric, status, implementation FROM algorithms ORDER BY domain, key")]
+            where = "" if include_retired else " WHERE enabled = 1"
+            rows = conn.execute(
+                """
+                SELECT key, name, domain, input, output, metric, status, implementation,
+                       version, runner_mode, manifest_json, health_json, source, enabled, last_seen_at
+                FROM algorithms%s ORDER BY domain, key
+                """ % where
+            ).fetchall()
+            return [self._algorithm_from_row(row) for row in rows]
 
     def register_algorithm(self, algorithm: Dict[str, Any]) -> Dict[str, Any]:
-        item = self._normalize_algorithm_for_write(algorithm)
-        with self.connect() as conn:
-            self._insert_algorithm(conn, item)
-        return self.get_algorithm(str(item["key"])) or item
+        key = str((algorithm or {}).get("key") or "").strip()
+        if not key or not self.algorithm_catalog.get(key):
+            raise ValueError("运行时不允许注册任意实现；请部署可信算法包后执行 rescan。")
+        item = self.algorithm_catalog.validate(key)
+        self.sync_algorithm_catalog()
+        return self.get_algorithm(key) or item
 
     def update_algorithm(self, key: str, patch: Dict[str, Any]) -> Dict[str, Any]:
-        current = self.get_algorithm(key)
-        if not current:
+        if not self.algorithm_catalog.get(key):
             raise ValueError("算法不存在。")
-        merged = {**current, **patch, "key": key}
-        item = self._normalize_algorithm_for_write(merged)
-        with self.connect() as conn:
-            self._insert_algorithm(conn, item)
-        return self.get_algorithm(key) or item
+        if patch and any(item not in {"enabled"} for item in patch):
+            raise ValueError("算法描述由 manifest 管理，不能通过 API 修改。")
+        return self.get_algorithm(key) or self.algorithm_catalog.get(key) or {}
 
     def get_algorithm(self, key: str) -> Optional[Dict[str, Any]]:
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT key, name, domain, input, output, metric, status, implementation FROM algorithms WHERE key = ?",
+                """
+                SELECT key, name, domain, input, output, metric, status, implementation,
+                       version, runner_mode, manifest_json, health_json, source, enabled, last_seen_at
+                FROM algorithms WHERE key = ?
+                """,
                 (key,),
             ).fetchone()
-            return dict(row) if row else None
+            return self._algorithm_from_row(row) if row else None
+
+    def algorithm_manifest(self, key: str) -> Dict[str, Any]:
+        manifest = self.algorithm_catalog.get(key)
+        if not manifest:
+            raise ValueError("算法不存在。")
+        return manifest
+
+    def validate_algorithm(self, key: str) -> Dict[str, Any]:
+        try:
+            manifest = self.algorithm_catalog.validate(key)
+        except AlgorithmManifestError as exc:
+            raise ValueError(str(exc)) from exc
+        self.sync_algorithm_catalog()
+        return manifest
+
+    def rescan_algorithms(self) -> Dict[str, Any]:
+        return self.sync_algorithm_catalog()
 
     def _normalize_algorithm_for_write(self, algorithm: Dict[str, Any]) -> Dict[str, Any]:
         item = dict(algorithm or {})
@@ -1524,7 +1611,7 @@ class PlatformStore:
 
     def computer_resources(self) -> List[Dict[str, Any]]:
         algorithms = self.list_algorithms()
-        connected = [item for item in algorithms if item.get("implementation") != "not_connected"]
+        connected = [item for item in algorithms if item.get("status") == "available"]
         return [
             {
                 "id": "algorithm-registry",
@@ -1544,15 +1631,6 @@ class PlatformStore:
                 "used": len(connected),
                 "detail": "%s 个算法已接入结果提供器" % len(connected),
             },
-            {
-                "id": "external-http",
-                "name": "外部 HTTP 算法适配器",
-                "type": "adapter",
-                "status": "not_configured",
-                "capacity": 0,
-                "used": 0,
-                "detail": "待配置推理服务 endpoint",
-            },
         ]
 
     def list_runners(self) -> List[Dict[str, Any]]:
@@ -1563,8 +1641,13 @@ class PlatformStore:
         algorithm = self.get_algorithm(algorithm_key) if algorithm_key else None
         if not algorithm:
             raise ValueError("算法不存在。")
-        implementation = str(algorithm.get("implementation") or "not_connected")
-        status = "queued" if implementation != "not_connected" else "failed"
+        runner_mode = str(algorithm.get("runnerMode") or "")
+        if str(algorithm.get("status") or "") != "available":
+            raise ValueError("算法后端当前不可用。")
+        if runner_mode != "batch":
+            raise ValueError("持续算法必须通过感知或控制任务启动，不能创建通用 Computer Job。")
+        implementation = str(algorithm.get("implementation") or "")
+        status = "queued"
         now = now_ms()
         job_id = "job-%s" % now
         params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
@@ -1751,8 +1834,15 @@ class PlatformStore:
         )
 
     def _execute_computer_runner(self, job: Dict[str, Any], algorithm: Dict[str, Any]) -> Dict[str, Any]:
-        if self._is_perception_runner_job(job, algorithm):
-            return self._execute_perception_runner(job, algorithm)
+        plugin = self.algorithm_catalog.plugin(str(algorithm.get("key") or ""))
+        if str(algorithm.get("runnerMode") or "") == "batch" and plugin is not None:
+            try:
+                result = plugin.start({"store": self, "job": job, "algorithm": algorithm})
+            except Exception as exc:
+                return {"ok": False, "summary": "批处理插件执行失败：%s" % exc, "artifacts": []}
+            if isinstance(result, dict):
+                return result
+            return {"ok": False, "summary": "批处理插件返回了无效结果。", "artifacts": []}
         return execute_runner(job, algorithm)
 
     def _is_perception_runner_job(self, job: Dict[str, Any], algorithm: Dict[str, Any]) -> bool:
@@ -1915,14 +2005,15 @@ class PlatformStore:
         algorithm = next((item for item in self.list_algorithms() if item["key"] == key), None)
         if not algorithm:
             return False, {"error": "算法不存在。"}
-        if algorithm.get("implementation") == "not_connected":
-            return False, {"error": "算法服务未接入。", "algorithm": algorithm}
-        return True, {"algorithm": algorithm, "frame": None}
+        if algorithm.get("runnerMode") != "batch":
+            return False, {"error": "持续算法不支持 infer，请创建对应感知或控制任务。", "algorithm": algorithm}
+        return False, {"error": "该批处理插件未提供 infer 接口。", "algorithm": algorithm}
 
     def start_sensor_task(self, task_id: int, focus_point_id: Optional[str] = None) -> Dict[str, Any]:
         task = self.get_sensor_task(task_id)
         if not task:
             raise ValueError("感知任务不存在。")
+        self._ensure_algorithm_task_registration("sense", task)
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
         binding = resolve_sensor_task_runtime(task, scene, focus_point_id)
         if not binding["runnable"]:
@@ -1937,8 +2028,10 @@ class PlatformStore:
             )
             self._save_runtime(runtime)
             raise ValueError(runtime["error"])
-        if self._is_sumo_sensor_task(task, scene):
-            return self._start_sumo_sensor_task(task_id, task, scene, binding)
+        manifest = self.algorithm_catalog.get(str(task.get("algoKey") or ""))
+        plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
+        if manifest and manifest.get("runnerMode") == "sensor-stream" and plugin is not None:
+            return plugin.start({"store": self, "task": task, "scene": scene, "binding": binding})
         task = self.update_sensor_task(task_id, {"status": "running"})
         computer_job = self._run_computer_job_for_sensor_task(task, binding)
         if computer_job.get("status") not in {"succeeded", "done", "queued", "running"}:
@@ -2262,6 +2355,130 @@ class PlatformStore:
             return {}
         return stream
 
+    def _sumo_stream_has_snapshot(self, run_id: str) -> bool:
+        if not run_id:
+            return False
+        with self.connect() as conn:
+            for table in (
+                "perceived_object_state",
+                "perceived_motion_state",
+                "perceived_lane_state",
+                "perceived_signal_state",
+            ):
+                if conn.execute(
+                    "SELECT 1 FROM %s WHERE run_id = ? LIMIT 1" % table,
+                    (run_id,),
+                ).fetchone():
+                    return True
+        return False
+
+    def _control_perception_health(self, scene_id: int) -> Dict[str, Any]:
+        now = now_ms()
+        tasks = [task for task in self.list_sensor_tasks() if str(task.get("sceneId") or "") == str(scene_id)]
+        missing = []
+        for label, algo_key in CONTROL_REQUIRED_PERCEPTIONS:
+            candidates = [
+                task
+                for task in tasks
+                if str(task.get("algoKey") or "") == algo_key or label in str(task.get("typeName") or "")
+            ]
+            if not candidates or not any(self._sensor_task_is_running(task) for task in candidates):
+                missing.append(label)
+        stream = self._active_sumo_perception_stream(scene_id)
+        if missing:
+            return {
+                "status": "failed",
+                "ageMs": None,
+                "lastFrameAt": int(stream.get("updatedAt") or 0) if stream else None,
+                "message": "必要感知任务已停止：%s" % "、".join(missing),
+            }
+        if not stream:
+            return {
+                "status": "failed",
+                "ageMs": None,
+                "lastFrameAt": None,
+                "message": "SUMO 感知流已停止。",
+            }
+        updated_at = int(stream.get("updatedAt") or 0)
+        age_ms = max(0, now - updated_at) if updated_at else SUMO_PERCEPTION_FAILED_MS + 1
+        if not self._sumo_stream_has_snapshot(str(stream.get("runId") or "")):
+            status = "waiting" if age_ms <= SUMO_PERCEPTION_FAILED_MS else "failed"
+            message = "SUMO 新周期正在等待首帧。" if status == "waiting" else "SUMO 新周期在 30 秒内未产生首帧。"
+        elif age_ms <= SUMO_PERCEPTION_FRESHNESS_MS:
+            status = "healthy"
+            message = "持续感知正常。"
+        elif age_ms <= SUMO_PERCEPTION_WAITING_MS:
+            status = "waiting"
+            message = "感知短暂延迟，控制已保持。"
+        elif age_ms <= SUMO_PERCEPTION_FAILED_MS:
+            status = "degraded"
+            message = "感知延迟超过 15 秒，控制暂停等待恢复。"
+        else:
+            status = "failed"
+            message = "感知超过 30 秒未更新，控制任务已停止。"
+        return {
+            "status": status,
+            "ageMs": age_ms,
+            "lastFrameAt": updated_at or None,
+            "message": message,
+        }
+
+    def _apply_control_perception_health(
+        self,
+        task: Dict[str, Any],
+        runtime: Dict[str, Any],
+        *,
+        persist: bool = False,
+        fail_task: bool = False,
+    ) -> Dict[str, Any]:
+        health = self._control_perception_health(int(task.get("sceneId") or 0))
+        health_status = str(health.get("status") or "failed")
+        previous_health = str(runtime.get("perceptionHealth") or "")
+        next_runtime = dict(runtime)
+        next_runtime.update(
+            {
+                "perceptionHealth": health_status,
+                "perceptionAgeMs": health.get("ageMs"),
+                "lastPerceptionFrameAt": health.get("lastFrameAt"),
+            }
+        )
+        if health_status == "healthy":
+            next_runtime.update(
+                {
+                    "waitingSince": None,
+                    "runStatus": "running",
+                    "runMessage": "",
+                    "error": "",
+                }
+            )
+        else:
+            waiting_since = runtime.get("waitingSince")
+            if not waiting_since or previous_health == "healthy":
+                waiting_since = now_ms()
+            next_runtime.update(
+                {
+                    "waitingSince": waiting_since,
+                    "runStatus": health_status,
+                    "runMessage": health.get("message") or "",
+                }
+            )
+        if health_status == "failed" and fail_task:
+            self.update_control_task(int(task.get("id") or 0), {"status": "error"})
+            self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
+            self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
+            next_runtime.update(
+                {
+                    "status": "error",
+                    "updatedAt": now_ms(),
+                    "stoppedAt": now_ms(),
+                    "error": health.get("message") or "持续感知已中断。",
+                }
+            )
+            persist = True
+        if persist:
+            self._save_runtime(next_runtime)
+        return next_runtime
+
     def _detach_sumo_perception_stream_task(self, scene: Dict[str, Any], task_id: int) -> None:
         scene_id = int(scene.get("id") or 0)
         stream = self._active_sumo_perception_stream(scene_id)
@@ -2386,19 +2603,67 @@ class PlatformStore:
                 continue
             try:
                 runtime = self.get_runtime(int(task.get("id") or 0))
-                if self._is_station_priority_control_task(task, self.get_scene(scene_id)):
-                    self._tick_station_priority_control_task(task, self.get_scene(scene_id) or {}, runtime)
-                elif self._is_section_priority_control_task(task, self.get_scene(scene_id)):
-                    scene = self.get_scene(scene_id) or {}
-                    self._tick_section_priority_control_task(task, scene, runtime)
+                self._tick_control_plugin(task, self.get_scene(scene_id) or {}, runtime, frame)
             except Exception as exc:
                 message = "控制任务消费 SUMO 实时帧失败：%s" % exc
                 self.update_control_task(int(task.get("id") or 0), {"status": "error"})
                 runtime = self.get_runtime(int(task.get("id") or 0))
-                self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
-                self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
+                self._stop_control_plugin(task, runtime)
                 runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
                 self._save_runtime(runtime)
+
+    def _tick_control_plugin(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        runtime: Dict[str, Any],
+        frame: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        key = str(task.get("algoKey") or "")
+        plugin = self.algorithm_catalog.plugin(key)
+        if plugin is None:
+            raise RuntimeError("控制算法插件未加载：%s" % key)
+        callback = None
+        if self._is_station_priority_control_task(task, scene):
+            callback = lambda: self._tick_station_priority_control_task(task, scene, runtime)
+        elif self._is_section_priority_control_task(task, scene):
+            callback = lambda: self._tick_section_priority_control_task(task, scene, runtime)
+        result = plugin.tick(
+            {
+                "store": self,
+                "task": task,
+                "scene": scene,
+                "runtime": runtime,
+                "frame": frame or {},
+                "tick": callback,
+            }
+        )
+        if isinstance(result, dict) and result.get("taskId") == task.get("id"):
+            self._save_runtime(result)
+            return result
+        return runtime
+
+    def _stop_control_plugin(self, task: Dict[str, Any], runtime: Dict[str, Any]) -> Dict[str, Any]:
+        key = str(task.get("algoKey") or "")
+        plugin = self.algorithm_catalog.plugin(key)
+
+        def stop_builtin_runtime() -> Dict[str, Any]:
+            control_run_id = str(runtime.get("controlRunId") or "")
+            self.station_priority_runtime.stop(control_run_id)
+            self.section_priority_runtime.stop(control_run_id)
+            return {}
+
+        if plugin is None:
+            return stop_builtin_runtime()
+        result = plugin.stop(
+            {
+                "store": self,
+                "task": task,
+                "runtime": runtime,
+                "stop": stop_builtin_runtime,
+            }
+        )
+        return result if isinstance(result, dict) else {}
 
     def _rollover_live_sumo_cycle(
         self,
@@ -2488,28 +2753,34 @@ class PlatformStore:
                 self.station_priority_runtime.stop(old_control_run_id)
                 self.section_priority_runtime.stop(old_control_run_id)
                 control_key = "sectionControl" if self._is_section_priority_control_task(task, scene) else "stationControl"
+                latest_frame = dict(runtime.get("latestFrame") or {})
+                summary = dict(latest_frame.get("summary") or {})
+                control_summary = dict(summary.get(control_key) or {})
+                control_summary.update(
+                    {
+                        "runStatus": "waiting",
+                        "perceptionRunId": next_run_id,
+                        "message": message,
+                    }
+                )
+                summary[control_key] = control_summary
+                latest_frame["summary"] = summary
                 runtime.update(
                     {
                         "status": "running",
                         "updatedAt": now,
                         "stoppedAt": None,
                         "cursor": 0,
-                        "latestFrame": {
-                            "timestamp": now,
-                            "simTimeS": 0,
-                            "summary": {
-                                control_key: {
-                                    "runStatus": "running",
-                                    "perceptionRunId": next_run_id,
-                                    "message": message,
-                                }
-                            },
-                        },
+                        "latestFrame": latest_frame,
                         "error": "",
                         "controlRunId": "",
                         "perceptionRunId": next_run_id,
                         "currentSimTimeS": 0,
-                        "runStatus": "running",
+                        "perceptionHealth": "waiting",
+                        "perceptionAgeMs": 0,
+                        "lastPerceptionFrameAt": now,
+                        "waitingSince": now,
+                        "runStatus": "waiting",
                         "runMessage": message,
                     }
                 )
@@ -2812,9 +3083,18 @@ class PlatformStore:
         if not task:
             raise ValueError("感知任务不存在。")
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
-        if scene and self._is_sumo_sensor_task(task, scene):
-            self._detach_sumo_perception_stream_task(scene, task_id)
-        self.perception_engine.stop_task(task_id)
+        plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
+
+        def stop_runtime() -> Dict[str, Any]:
+            if scene and self._is_sumo_sensor_task(task, scene):
+                self._detach_sumo_perception_stream_task(scene, task_id)
+            self.perception_engine.stop_task(task_id)
+            return {}
+
+        if plugin is not None:
+            plugin.stop({"store": self, "task": task, "scene": scene, "stop": stop_runtime})
+        else:
+            stop_runtime()
         self.update_sensor_task(task_id, {"status": "ready"})
         runtime = self.get_runtime(task_id)
         runtime.update(
@@ -2832,6 +3112,7 @@ class PlatformStore:
         task = self.get_control_task(task_id)
         if not task:
             raise ValueError("控制任务不存在。")
+        self._ensure_algorithm_task_registration("control", task)
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
         binding = resolve_control_task_runtime(task, scene)
         if not binding["runnable"]:
@@ -2844,10 +3125,10 @@ class PlatformStore:
             runtime = self._save_control_task_start_error(task_id, str(exc))
             raise ValueError(runtime["error"])
         task = self.update_control_task(task_id, {"status": "running"})
-        if self._is_station_priority_control_task(task, scene):
-            return self._start_station_priority_control_task(task, scene, binding)
-        if self._is_section_priority_control_task(task, scene):
-            return self._start_section_priority_control_task(task, scene, binding)
+        manifest = self.algorithm_catalog.get(str(task.get("algoKey") or ""))
+        plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
+        if manifest and manifest.get("runnerMode") == "control-stream" and plugin is not None:
+            return plugin.start({"store": self, "task": task, "scene": scene, "binding": binding})
         computer_job = self._run_computer_job_for_control_task(task, binding)
         control_command = self._create_control_command_for_control_task(task, binding, computer_job)
         signal_frame = self._attach_computer_job_to_frame(binding.get("signal"), computer_job)
@@ -2871,6 +3152,10 @@ class PlatformStore:
         return runtime
 
     def control_task_start_issue(self, task: Dict[str, Any]) -> str:
+        try:
+            self._ensure_algorithm_task_registration("control", task)
+        except ValueError as exc:
+            return str(exc)
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
         binding = resolve_control_task_runtime(task, scene)
         if not binding["runnable"]:
@@ -2909,7 +3194,7 @@ class PlatformStore:
             runtime = self.get_runtime(int(item.get("id")))
             if self._control_task_is_running(item, runtime) or str(item.get("status") or "") == "running" or str(runtime.get("status") or "") == "running":
                 raise ValueError(
-                    "当前场景已有运行中的控制任务「%s」，请先停止后再启动新的控制任务。"
+                    "同一场景同一时间只能运行一个控制任务；当前正在运行「%s」，请先停止后再启动新的控制任务。"
                     % (item.get("typeName") or item.get("algoName") or item.get("id"))
                 )
 
@@ -2942,6 +3227,8 @@ class PlatformStore:
         stream = self._fresh_sumo_perception_stream(scene_id)
         if not stream:
             issues.append("SUMO感知流无新鲜数据")
+        elif not self._sumo_stream_has_snapshot(str(stream.get("runId") or "")):
+            issues.append("SUMO感知流尚无有效帧")
         return issues
 
     def _sensor_task_has_started(self, task: Dict[str, Any]) -> bool:
@@ -3047,7 +3334,9 @@ class PlatformStore:
         stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
         if not stream:
             raise RuntimeError("区段保障实时算法缺少运行中的感知流。")
-        self._ensure_control_perception_prerequisites(task, scene)
+        runtime = self._apply_control_perception_health(task, runtime, persist=True, fail_task=True)
+        if runtime.get("perceptionHealth") != "healthy":
+            return runtime
         control_run_id = str(runtime.get("controlRunId") or "")
         if (
             str(runtime.get("perceptionRunId") or "") != str(stream.get("runId") or "")
@@ -3243,7 +3532,30 @@ class PlatformStore:
             raise
 
     def get_control_runtime_for_view(self, task: Dict[str, Any]) -> Dict[str, Any]:
-        return self.get_runtime(int(task.get("id") or 0))
+        runtime = self.get_runtime(int(task.get("id") or 0))
+        scene = self.get_scene(int(task.get("sceneId") or 0)) if task.get("sceneId") else None
+        if (
+            str(task.get("status") or "") == "running"
+            and (
+                self._is_station_priority_control_task(task, scene)
+                or self._is_section_priority_control_task(task, scene)
+            )
+        ):
+            runtime = self._apply_control_perception_health(task, runtime, fail_task=True)
+        plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
+        if plugin is not None:
+            snapshot = plugin.snapshot(
+                {
+                    "store": self,
+                    "task": task,
+                    "scene": scene,
+                    "runtime": runtime,
+                    "snapshot": lambda: runtime,
+                }
+            )
+            if isinstance(snapshot, dict):
+                runtime = snapshot
+        return runtime
 
     def _station_priority_sqlite_snapshot(
         self,
@@ -3476,7 +3788,9 @@ class PlatformStore:
         stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
         if not stream:
             raise RuntimeError("进出站保障实时算法缺少运行中的感知流。")
-        self._ensure_control_perception_prerequisites(task, scene)
+        runtime = self._apply_control_perception_health(task, runtime, persist=True, fail_task=True)
+        if runtime.get("perceptionHealth") != "healthy":
+            return runtime
         expected_perception_run_id = str(runtime.get("perceptionRunId") or "")
         control_run_id = str(runtime.get("controlRunId") or "")
         if (
@@ -5049,16 +5363,7 @@ class PlatformStore:
             )
             self._save_runtime(runtime)
             raise ValueError(runtime["error"])
-        if self._is_station_priority_control_task(
-            task,
-            self.get_scene(int(task.get("sceneId") or 0)) if task.get("sceneId") else None,
-        ):
-            self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
-        if self._is_section_priority_control_task(
-            task,
-            self.get_scene(int(task.get("sceneId") or 0)) if task.get("sceneId") else None,
-        ):
-            self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
+        self._stop_control_plugin(task, runtime)
         command = self._ack_control_command_for_stopped_task(task, runtime)
         latest_frame = runtime.get("latestFrame") or signal_status()
         if command:
@@ -5723,10 +6028,24 @@ class PlatformStore:
 
     def _insert_algorithm(self, conn: sqlite3.Connection, algorithm: Dict[str, Any]) -> None:
         ts = now_iso()
+        runner = algorithm.get("runner") if isinstance(algorithm.get("runner"), dict) else {}
+        health = algorithm.get("health") if isinstance(algorithm.get("health"), dict) else {}
+        implementation = str(algorithm.get("implementation") or runner.get("entrypoint") or "")
+        runner_mode = str(algorithm.get("runnerMode") or runner.get("mode") or "")
+        source = str(algorithm.get("source") or "legacy")
+        enabled = 1 if source == "manifest" and str(algorithm.get("status") or "") in {"available", "degraded"} else int(bool(algorithm.get("enabled")))
         conn.execute(
             """
-            INSERT OR REPLACE INTO algorithms(key, name, domain, input, output, metric, status, implementation, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM algorithms WHERE key = ?), ?), ?)
+            INSERT OR REPLACE INTO algorithms(
+                key, name, domain, input, output, metric, status, implementation,
+                created_at, updated_at, version, runner_mode, manifest_json,
+                health_json, source, enabled, last_seen_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?,
+                COALESCE((SELECT created_at FROM algorithms WHERE key = ?), ?), ?,
+                ?, ?, ?, ?, ?, ?, ?
+            )
             """,
             (
                 algorithm["key"],
@@ -5735,13 +6054,41 @@ class PlatformStore:
                 algorithm.get("input", ""),
                 algorithm.get("output", ""),
                 algorithm.get("metric", ""),
-                algorithm.get("status", "registered"),
-                algorithm.get("implementation", "not_connected"),
+                algorithm.get("status", "retired"),
+                implementation,
                 algorithm["key"],
                 ts,
                 ts,
+                str(algorithm.get("version") or ""),
+                runner_mode,
+                json_dumps(algorithm if source == "manifest" else {}),
+                json_dumps(health),
+                source,
+                enabled,
+                ts if source == "manifest" else algorithm.get("lastSeenAt"),
             ),
         )
+
+    def _algorithm_from_row(self, row: sqlite3.Row) -> Dict[str, Any]:
+        manifest = json_loads(row["manifest_json"], {})
+        health = json_loads(row["health_json"], {})
+        return {
+            **(manifest if isinstance(manifest, dict) else {}),
+            "key": row["key"],
+            "name": row["name"],
+            "domain": row["domain"],
+            "input": row["input"],
+            "output": row["output"],
+            "metric": row["metric"],
+            "status": row["status"],
+            "implementation": row["implementation"],
+            "version": row["version"] or "",
+            "runnerMode": row["runner_mode"] or "",
+            "health": health if isinstance(health, dict) else {},
+            "source": row["source"] or "legacy",
+            "enabled": bool(row["enabled"]),
+            "lastSeenAt": row["last_seen_at"],
+        }
 
     def _typed_base(
         self,
@@ -6293,9 +6640,10 @@ class PlatformStore:
             return self._task_from_row(row) if row else None
 
     def _task_from_row(self, row: sqlite3.Row) -> Dict[str, Any]:
+        type_name = "节点保障" if row["type_name"] in {"站点保障", "site-priority"} else row["type_name"]
         return {
             "id": int(row["id"]),
-            "typeName": row["type_name"],
+            "typeName": type_name,
             "algoName": row["algo_name"],
             "algoKey": row["algo_key"],
             "status": row["status"],

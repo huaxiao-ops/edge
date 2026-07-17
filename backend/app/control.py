@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from .algorithm_catalog import get_algorithm_catalog
 from .config import PHASE_DURATIONS, SIGNAL_HEADS
 from .devices import SignalController, get_signal_controller
 from .section_priority import (
@@ -321,6 +322,11 @@ CONTROL_CANDIDATE_TONE_LABELS = {
 }
 
 STATION_PRIORITY_CONTROL_ALGO_KEY = "station-priority-control"
+CONTROL_TASK_TYPE_ALIASES = {
+    "site-priority": {"value": "node-priority", "label": "节点保障"},
+    "站点保障": {"value": "node-priority", "label": "节点保障"},
+    "节点保障": {"value": "node-priority", "label": "节点保障"},
+}
 
 STATION_PRIORITY_PARAMETER_FIELDS: List[Dict[str, Any]] = [
     {"key": "onTimeMinS", "label": "准点时距下限", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 150},
@@ -867,10 +873,7 @@ def _default_control_task_type(task_type_options: List[Dict[str, Any]], scene: O
 
 
 def _control_algorithm_options(config: Dict[str, Any], task_type: str = "") -> List[Dict[str, Any]]:
-    options = [
-        _control_algorithm_entry(config, algo_key)
-        for algo_key in CONTROL_ALGORITHM_REGISTRY.keys()
-    ]
+    options = get_algorithm_catalog().algorithm_entries("control", include_degraded=False)
     filtered = [item for item in options if _control_algorithm_matches_task_type(str(item.get("key") or ""), task_type)]
     return filtered or options
 
@@ -961,6 +964,9 @@ CONTROL_ALGORITHM_REGISTRY: Dict[str, Dict[str, Any]] = {
 
 
 def _control_algorithm_meta(algo_key: str) -> Dict[str, Any]:
+    manifest = get_algorithm_catalog().get(str(algo_key or ""))
+    if manifest and manifest.get("domain") == "control":
+        return manifest
     return CONTROL_ALGORITHM_REGISTRY.get(str(algo_key or ""), {})
 
 
@@ -1016,6 +1022,10 @@ def _control_parameter_fields_for_algorithm(algo_key: str) -> List[Dict[str, Any
 
 
 def _control_parameter_summary_for_algorithm(algo_key: str, preset: str, values: Dict[str, Any]) -> str:
+    if algo_key == SECTION_PRIORITY_CONTROL_ALGO_KEY:
+        return section_priority_parameter_summary(preset, values)
+    if algo_key == STATION_PRIORITY_CONTROL_ALGO_KEY:
+        return _control_parameter_summary(preset, values)
     summary = _control_algorithm_meta(algo_key).get("summary")
     if callable(summary):
         return str(summary(preset, values))
@@ -1390,13 +1400,15 @@ def _control_task_page_row(
     features = control_effects(str(task.get("algoKey") or "")).get("features", [])
     runtime = resolve_control_task_runtime(task, scene) if scene else None
     status = str(task.get("status") or "ready")
-    issue = str((runtime or {}).get("issue") or "")
-    if not issue and start_issue_resolver:
+    issue = "" if status == "running" else str((runtime or {}).get("issue") or "")
+    if status != "running" and not issue and start_issue_resolver:
         issue = str(start_issue_resolver(task) or "")
     runnable = bool((runtime or {}).get("runnable")) and not issue
+    raw_type_name = str(task.get("typeName") or "控制任务")
+    type_alias = CONTROL_TASK_TYPE_ALIASES.get(raw_type_name)
     return {
         "id": task.get("id"),
-        "typeName": str(task.get("typeName") or "控制任务"),
+        "typeName": str((type_alias or {}).get("label") or raw_type_name),
         "algoName": str(task.get("algoName") or "未选择算法"),
         "sceneName": str(task.get("sceneName") or ""),
         "status": status,
@@ -1428,6 +1440,16 @@ def control_page_view(
         )
         for task in tasks
     ]
+    task_types = get_algorithm_catalog().task_type_options("control")
+    known_type_labels = {str(item.get("label") or "") for item in task_types}
+    for task in tasks:
+        raw_label = str(task.get("typeName") or "").strip()
+        alias = CONTROL_TASK_TYPE_ALIASES.get(raw_label)
+        label = str((alias or {}).get("label") or raw_label)
+        value = str((alias or {}).get("value") or "")
+        if label and label not in known_type_labels:
+            known_type_labels.add(label)
+            task_types.append({"value": value or label, "label": label})
     normalized_query = str(query or "").strip().lower()
     if normalized_query:
         task_rows = [
@@ -1449,6 +1471,7 @@ def control_page_view(
             if task.get("id") is not None
         },
         "tasks": task_rows,
+        "taskTypes": task_types,
         "candidates": control_effects("").get("candidates", []),
         "footerStats": footer_stats,
         "stage": {

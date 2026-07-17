@@ -40,6 +40,24 @@ def register_computer_routes(bp: Blueprint, store: PlatformStore) -> None:
         except ValueError as exc:
             return error(str(exc), 404 if str(exc) == "算法不存在。" else 400)
 
+    @bp.post("/api/computer/algorithms/rescan")
+    def rescan_algorithms():
+        return ok(report=store.rescan_algorithms(), algorithms=store.list_algorithms())
+
+    @bp.get("/api/computer/algorithms/<key>/manifest")
+    def algorithm_manifest(key: str):
+        try:
+            return ok(manifest=store.algorithm_manifest(key))
+        except ValueError as exc:
+            return error(str(exc), 404)
+
+    @bp.post("/api/computer/algorithms/<key>/validate")
+    def validate_algorithm(key: str):
+        try:
+            return ok(algorithm=store.validate_algorithm(key))
+        except ValueError as exc:
+            return error(str(exc), 404)
+
     @bp.get("/api/computer/resources")
     def computer_resources():
         return ok(resources=store.computer_resources())

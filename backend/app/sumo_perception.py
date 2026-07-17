@@ -78,14 +78,24 @@ def sumo_task_mode(task_type: Any = "") -> str:
 
 
 def sumo_algorithm_options(task_type: Any = "") -> List[Dict[str, str]]:
+    try:
+        from .algorithm_catalog import get_algorithm_catalog
+
+        catalog_algorithms = get_algorithm_catalog().algorithm_entries("sense", include_degraded=False)
+        if catalog_algorithms:
+            algorithms = catalog_algorithms
+        else:
+            algorithms = SUMO_SENSOR_ALGORITHMS
+    except Exception:
+        algorithms = SUMO_SENSOR_ALGORITHMS
     mode = sumo_task_mode(task_type)
     key = {
         "object": "sumo-object-perception",
         "event": "sumo-event-perception",
         "state": "sumo-state-perception",
     }.get(mode, "sumo-object-perception")
-    primary = [item for item in SUMO_SENSOR_ALGORITHMS if item.get("key") == key]
-    rest = [item for item in SUMO_SENSOR_ALGORITHMS if item.get("key") != key]
+    primary = [item for item in algorithms if item.get("key") == key]
+    rest = [item for item in algorithms if item.get("key") != key]
     return [dict(item) for item in primary + rest]
 
 

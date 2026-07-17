@@ -118,6 +118,11 @@ const resultSummary = computed(() => {
   return activeControlTask.value ? '启动控制任务后显示指令与效果' : '选择控制任务后查看结果'
 })
 const stageFooterStats = computed(() => controlPageView.value.stage.footerStats)
+const perceptionHealthNotice = computed(() => {
+  const runtime = activeControlTaskView.value?.runtime
+  if (!runtime || !['waiting', 'degraded'].includes(runtime.perceptionHealth || '')) return ''
+  return runtime.runMessage || '感知短暂延迟，控制已保持'
+})
 
 function freezeSvgAnimation(url: string) {
   if (!url.startsWith('data:image/svg+xml')) return url
@@ -208,6 +213,7 @@ onBeforeUnmount(() => {
               <div>
                 <strong>{{ activeControlTask?.typeName ?? '控制结果' }}</strong>
                 <span>{{ resultSummary }}</span>
+                <span v-if="perceptionHealthNotice" class="control-health-notice">{{ perceptionHealthNotice }}</span>
               </div>
             </div>
 
@@ -260,6 +266,7 @@ onBeforeUnmount(() => {
         :active-feature-key="activeControlFeatureKey"
         :empty-text="controlPageView.emptyText"
         :task-busy="controlTaskBusy"
+        :task-types="controlPageView.taskTypes"
         @select-task-feature="store.selectControlTaskFeature"
         @start-task="store.startControlTask"
         @complete-task="store.completeControlTask"
@@ -270,3 +277,9 @@ onBeforeUnmount(() => {
     </template>
   </MonitorShell>
 </template>
+
+<style scoped>
+.control-health-notice {
+  color: #ffd27a;
+}
+</style>

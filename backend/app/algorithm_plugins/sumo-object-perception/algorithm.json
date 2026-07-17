@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "order": 10,
+  "key": "sumo-object-perception",
+  "version": "1.0.0",
+  "name": "SUMO 对象感知算法",
+  "domain": "sense",
+  "taskTypes": [{"value": "object", "label": "对象感知"}],
+  "runner": {
+    "mode": "sensor-stream",
+    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin"
+  },
+  "parameters": {"presets": [], "fields": []},
+  "summary": {
+    "input": "SUMO TraCI 车辆状态",
+    "output": "车辆位置、速度、航向角、时间戳",
+    "metric": "车辆数 / 刷新延迟"
+  },
+  "resultContracts": ["sumo-runtime-map", "object-table"]
+}
