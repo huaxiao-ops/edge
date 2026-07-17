@@ -55,6 +55,8 @@ from .station_priority_runtime_adapter import StationPriorityRuntimeManager
 WORKSPACE_VERSION = 1
 SUMO_BUS_ID_PATTERN = re.compile(r"\b(?:v\d+_target_bus_\d+|target_bus_\d+|sumo_bus_\d+|bus[_-]\d+)\b", re.IGNORECASE)
 SUMO_PERCEPTION_FRESHNESS_MS = 5000
+SUMO_PERCEPTION_SNAPSHOT_RETENTION_S = 5.0
+SUMO_PERCEPTION_EVENT_RETENTION_S = 300.0
 SUMO_CONTROL_UPSTREAM_EDGES = {"102", "110", "241", "231"}
 STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S = 2.0
 STATION_PRIORITY_PLAYBACK_STEP_S = 1.0
@@ -2337,6 +2339,7 @@ class PlatformStore:
                 "UPDATE perception_stream_runs SET updated_at = ?, sim_time_s = ?, error = '' WHERE run_id = ?",
                 (timestamp, sim_time, run_id),
             )
+            self._prune_live_sumo_perception_rows(conn, run_id, sim_time)
         layers_by_key = {
             "sumo-object-perception": [{"type": "objects", "items": vehicles}],
             "sumo-event-perception": [{"type": "events", "items": events}],
@@ -2440,6 +2443,14 @@ class PlatformStore:
                     """,
                     (next_run_id, scene_id, json_dumps(task_ids), now, now),
                 )
+                for table in (
+                    "perceived_object_state",
+                    "perceived_motion_state",
+                    "perceived_lane_state",
+                    "perceived_event",
+                    "perceived_signal_state",
+                ):
+                    conn.execute("DELETE FROM %s WHERE run_id = ?" % table, (run_id,))
             for task in running_tasks:
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 runtime.update(
@@ -2504,6 +2515,29 @@ class PlatformStore:
                 )
                 self._save_runtime(runtime)
             return True
+
+    def _prune_live_sumo_perception_rows(
+        self,
+        conn: sqlite3.Connection,
+        run_id: str,
+        sim_time_s: float,
+    ) -> None:
+        snapshot_cutoff = max(0.0, float(sim_time_s) - SUMO_PERCEPTION_SNAPSHOT_RETENTION_S)
+        event_cutoff = max(0.0, float(sim_time_s) - SUMO_PERCEPTION_EVENT_RETENTION_S)
+        for table in (
+            "perceived_object_state",
+            "perceived_motion_state",
+            "perceived_lane_state",
+            "perceived_signal_state",
+        ):
+            conn.execute(
+                "DELETE FROM %s WHERE run_id = ? AND sim_time_s < ?" % table,
+                (run_id, snapshot_cutoff),
+            )
+        conn.execute(
+            "DELETE FROM perceived_event WHERE run_id = ? AND sim_time_s < ?",
+            (run_id, event_cutoff),
+        )
 
     def _live_sumo_control_events(self, vehicles: List[Dict[str, Any]], sim_time: float) -> List[Dict[str, Any]]:
         events: List[Dict[str, Any]] = []

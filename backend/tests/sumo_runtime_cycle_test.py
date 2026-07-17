@@ -224,7 +224,21 @@ def test_platform_rollover_keeps_perception_and_control_running() -> None:
                 "SELECT status FROM perception_stream_runs WHERE run_id = ?",
                 (first_run_id,),
             ).fetchone()["status"]
+            old_row_count = sum(
+                conn.execute(
+                    "SELECT COUNT(*) FROM %s WHERE run_id = ?" % table,
+                    (first_run_id,),
+                ).fetchone()[0]
+                for table in (
+                    "perceived_object_state",
+                    "perceived_motion_state",
+                    "perceived_lane_state",
+                    "perceived_event",
+                    "perceived_signal_state",
+                )
+            )
         assert old_status == "cycled"
+        assert old_row_count == 0
     finally:
         sumo_runtime_stream.SUMO_RUNTIME_CYCLE_MAX_S = original_limit
         if subscription is not None:
