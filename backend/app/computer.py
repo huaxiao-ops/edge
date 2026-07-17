@@ -64,7 +64,9 @@ def build_computer_page_view(
     connected_algorithms = [item for item in algorithms if item.get("status") == "available"]
     online_resources = [item for item in resources if item.get("status") == "online"]
     available_runners = [item for item in runners if item.get("status") == "available"]
-    active_jobs = [item for item in jobs if item.get("status") in {"queued", "running"}]
+    catalog_keys = {str(item.get("key") or "") for item in algorithms}
+    visible_jobs = [item for item in jobs if str(item.get("algorithmKey") or "") in catalog_keys]
+    active_jobs = [item for item in visible_jobs if item.get("status") in {"queued", "running"}]
     label = worker_label(worker)
     algorithm_rows = [
         {
@@ -110,7 +112,7 @@ def build_computer_page_view(
             "summary": job.get("message") or ((job.get("result") or {}).get("summary")) or "等待 Computer runtime 调度",
             "detail": "%s · %s" % (job.get("status") or "-", job.get("jobId") or "-"),
         }
-        for job in jobs
+        for job in visible_jobs
     ]
     if normalized_query:
         algorithm_rows = [row for row in algorithm_rows if _row_matches(row, normalized_query, ["name", "domainLabel", "summary", "detail", "implementation"])]
@@ -123,7 +125,7 @@ def build_computer_page_view(
             "algorithms": len(algorithms),
             "resources": len(resources),
             "runners": len(runners),
-            "jobs": len(jobs),
+            "jobs": len(visible_jobs),
         },
         "filtered": {
             "algorithms": len(algorithm_rows),
@@ -138,7 +140,7 @@ def build_computer_page_view(
             "badges": [
                 "算法 %s" % len(algorithms),
                 "在线资源 %s" % len(online_resources),
-                "任务 %s" % len(jobs),
+                "任务 %s" % len(visible_jobs),
                 "Worker %s" % label,
             ],
             "statusTitle": "算法注册表",

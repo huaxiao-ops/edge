@@ -94,6 +94,10 @@ def run_smoke() -> dict[str, Any]:
         "computer page should expose only real manifest-backed algorithms",
     )
     assert_true(not {"bev-lss", "yolov8", "signal-opt"} & algorithm_keys, "placeholder algorithms must stay hidden")
+    assert_true(
+        all((item.get("algorithmKey") or "") in algorithm_keys for item in computer_page.get("jobs") or []),
+        "retired placeholder jobs must stay out of the algorithm page",
+    )
     manifest = get_json(client, "/api/computer/algorithms/station-priority-control/manifest")["manifest"]
     assert_true(manifest.get("runner", {}).get("mode") == "control-stream", "station manifest runner mode missing")
     validated = post_json(client, "/api/computer/algorithms/station-priority-control/validate", {})["algorithm"]
