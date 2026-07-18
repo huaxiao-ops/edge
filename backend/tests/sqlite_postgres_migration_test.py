@@ -24,11 +24,16 @@ def run_tests() -> None:
     with tempfile.TemporaryDirectory(prefix="clawtlc-migration-test-") as temp:
         root = Path(temp)
         sqlite_path = root / "legacy.sqlite3"
-        store = PlatformStore(
-            db_path=sqlite_path,
-            static_root=BACKEND_ROOT.parent / "frontend" / "public",
-            upload_root=root / "uploads",
-        )
+        production_database_url = os.environ.pop("CLAWTLC_DATABASE_URL", None)
+        try:
+            store = PlatformStore(
+                db_path=sqlite_path,
+                static_root=BACKEND_ROOT.parent / "frontend" / "public",
+                upload_root=root / "uploads",
+            )
+        finally:
+            if production_database_url is not None:
+                os.environ["CLAWTLC_DATABASE_URL"] = production_database_url
         now = int(time.time() * 1000)
         run_id = "legacy-migration-run"
         with store.connect() as conn:
