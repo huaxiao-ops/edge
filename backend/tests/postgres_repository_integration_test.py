@@ -10,7 +10,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.store import PlatformStore
+from app.store import PERCEPTION_MAINTENANCE_INTERVAL_MS, PlatformStore
 
 
 def run_tests() -> None:
@@ -74,7 +74,7 @@ def run_tests() -> None:
             lock_conn.rollback()
             lock_conn.close()
 
-        store._maintain_perception_storage(timestamp + 1)
+        store._maintain_perception_storage(timestamp + PERCEPTION_MAINTENANCE_INTERVAL_MS + 1)
         with store.connect() as conn:
             remaining = conn.execute(
                 "SELECT to_regclass(?) AS partition_name",
