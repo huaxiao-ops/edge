@@ -1249,9 +1249,8 @@ class PlatformStore:
 
     def delete_device(self, scene_id: int, device_id: str) -> None:
         with self.connect() as conn:
-            before = conn.total_changes
-            conn.execute("DELETE FROM devices WHERE scene_id = ? AND id = ?", (scene_id, device_id))
-            if conn.total_changes == before:
+            result = conn.execute("DELETE FROM devices WHERE scene_id = ? AND id = ?", (scene_id, device_id))
+            if result.rowcount <= 0:
                 raise ValueError("设备不存在。")
 
     def add_data_source(self, scene_id: int, source: Dict[str, Any]) -> Dict[str, Any]:
@@ -1274,9 +1273,8 @@ class PlatformStore:
 
     def delete_data_source(self, scene_id: int, source_id: str) -> None:
         with self.connect() as conn:
-            before = conn.total_changes
-            conn.execute("DELETE FROM data_sources WHERE scene_id = ? AND id = ?", (scene_id, source_id))
-            if conn.total_changes == before:
+            result = conn.execute("DELETE FROM data_sources WHERE scene_id = ? AND id = ?", (scene_id, source_id))
+            if result.rowcount <= 0:
                 raise ValueError("数据源不存在。")
 
     def get_data_source(self, scene_id: int, source_id: str) -> Optional[Dict[str, Any]]:
@@ -1324,9 +1322,8 @@ class PlatformStore:
 
     def delete_spatial_binding(self, scene_id: int, binding_id: str) -> None:
         with self.connect() as conn:
-            before = conn.total_changes
-            conn.execute("DELETE FROM spatial_bindings WHERE scene_id = ? AND id = ?", (scene_id, binding_id))
-            if conn.total_changes == before:
+            result = conn.execute("DELETE FROM spatial_bindings WHERE scene_id = ? AND id = ?", (scene_id, binding_id))
+            if result.rowcount <= 0:
                 raise ValueError("空间绑定不存在。")
 
     def get_spatial_binding(self, scene_id: int, binding_id: str) -> Optional[Dict[str, Any]]:
@@ -1371,9 +1368,8 @@ class PlatformStore:
     def delete_sensor_task(self, task_id: int) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM task_runtime WHERE task_id = ?", (task_id,))
-            before = conn.total_changes
-            conn.execute("DELETE FROM sensor_tasks WHERE id = ?", (task_id,))
-            if conn.total_changes == before:
+            result = conn.execute("DELETE FROM sensor_tasks WHERE id = ?", (task_id,))
+            if result.rowcount <= 0:
                 raise ValueError("感知任务不存在。")
 
     def create_control_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
@@ -1652,9 +1648,8 @@ class PlatformStore:
     def delete_control_task(self, task_id: int) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM task_runtime WHERE task_id = ?", (task_id,))
-            before = conn.total_changes
-            conn.execute("DELETE FROM control_tasks WHERE id = ?", (task_id,))
-            if conn.total_changes == before:
+            result = conn.execute("DELETE FROM control_tasks WHERE id = ?", (task_id,))
+            if result.rowcount <= 0:
                 raise ValueError("控制任务不存在。")
 
     def list_algorithms(self, include_retired: bool = False) -> List[Dict[str, Any]]:

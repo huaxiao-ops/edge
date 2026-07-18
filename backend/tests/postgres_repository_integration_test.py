@@ -37,10 +37,44 @@ def run_tests() -> None:
             }
         )
         assert record["metadata"]["nested"]["ok"] is True
-
         timestamp = int(time.time() * 1000)
-        store.database.ensure_vehicle_history_partition(timestamp)
+        integration_run_id = "postgres-integration-run-%s" % timestamp
         store.database.ensure_perception_history_partitions(timestamp)
+        with store.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO perceived_event(
+                    run_id, scene_id, task_id, sim_time_s, event_id,
+                    payload_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    integration_run_id,
+                    1,
+                    None,
+                    1.0,
+                    "postgres-integration-event",
+                    '{"eventKind":"enter"}',
+                    timestamp,
+                    timestamp,
+                ),
+            )
+        events = store._perceived_event_payloads_until(integration_run_id, 1.0)
+        assert events and events[0]["eventKind"] == "enter"
+
+        task = store.create_control_task(
+            {
+                "typeName": "进出站保障",
+                "algoKey": "station-priority-control",
+                "sceneId": 1,
+                "paramPreset": "进出站保障默认",
+                "parameterValues": {},
+            }
+        )
+        store.delete_control_task(int(task["id"]))
+        assert store.get_control_task(int(task["id"])) is None
+
+        store.database.ensure_vehicle_history_partition(timestamp)
         with store.connect() as conn:
             partitions = conn.execute(
                 """

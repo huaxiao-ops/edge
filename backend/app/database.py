@@ -39,7 +39,10 @@ def _replace_qmark_placeholders(statement: str) -> str:
     while index < len(statement):
         char = statement[index]
         if quote:
-            output.append(char)
+            if char == "%":
+                output.append("%%")
+            else:
+                output.append(char)
             if char == quote:
                 if index + 1 < len(statement) and statement[index + 1] == quote:
                     output.append(statement[index + 1])
@@ -51,6 +54,10 @@ def _replace_qmark_placeholders(statement: str) -> str:
             output.append(char)
         elif char == "?":
             output.append("%s")
+        elif char == "%":
+            # psycopg treats every percent sign as part of its placeholder
+            # syntax, including signs inside SQL string literals.
+            output.append("%%")
         else:
             output.append(char)
         index += 1
