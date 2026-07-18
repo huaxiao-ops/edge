@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -162,9 +163,29 @@ def rerun_section_priority_assets(timeout_s: int = 900) -> Dict[str, Any]:
         raise RuntimeError("区段保障重跑依赖缺失：%s。无法生成本次仿真结果，请先安装并配置 SUMO 运行环境。" % "、".join(missing))
     if not RUNNER_SCRIPT.is_file():
         raise RuntimeError("区段保障运行脚本不存在：%s" % RUNNER_SCRIPT)
+    instance_dir = Path(
+        os.getenv(
+            "CLAWTLC_INSTANCE_DIR",
+            str(Path(__file__).resolve().parents[1] / "instance"),
+        )
+    ).resolve()
+    runtime_root = (
+        instance_dir
+        / "section-priority"
+        / "runs"
+        / ("run-%s" % int(time.time() * 1000))
+    )
+    runtime_asset_root = runtime_root / "assets"
+    shutil.copytree(
+        SECTION_PRIORITY_ASSET_ROOT,
+        runtime_asset_root,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    runtime_runner = runtime_asset_root / RUNNER_SCRIPT.name
+    runtime_output_dir = runtime_asset_root / "analysis_outputs"
     proc = subprocess.run(
-        [sys.executable, str(RUNNER_SCRIPT)],
-        cwd=str(SECTION_PRIORITY_ASSET_ROOT),
+        [sys.executable, str(runtime_runner)],
+        cwd=str(runtime_asset_root),
         text=True,
         capture_output=True,
         timeout=timeout_s,
@@ -176,7 +197,8 @@ def rerun_section_priority_assets(timeout_s: int = 900) -> Dict[str, Any]:
         "status": "succeeded",
         "message": "区段保障算法已重跑并刷新离线结果。",
         "stdout": proc.stdout[-4000:],
-        "outputDir": str(SECTION_PRIORITY_OUTPUT_DIR),
+        "outputDir": str(runtime_output_dir),
+        "runtimeRoot": str(runtime_root),
     }
 
 
