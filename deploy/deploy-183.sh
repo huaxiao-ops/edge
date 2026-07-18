@@ -79,8 +79,28 @@ echo $! > "$LOG_DIR/backend-$BACKEND_PORT.pid"
 nohup deploy/run-frontend.sh > "$LOG_DIR/frontend-$FRONTEND_PORT.log" 2>&1 &
 echo $! > "$LOG_DIR/frontend-$FRONTEND_PORT.pid"
 
-sleep 2
-curl -fsS "http://127.0.0.1:$BACKEND_PORT/api/health" >/dev/null
-curl -fsS "http://127.0.0.1:$FRONTEND_PORT/" >/dev/null
+wait_for_url() {
+  local name="$1"
+  local url="$2"
+  local logfile="$3"
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 3 "$url" >/dev/null; then
+      return
+    fi
+    sleep 1
+  done
+  echo "$name did not become ready: $url" >&2
+  tail -n 80 "$logfile" >&2 || true
+  return 1
+}
+
+wait_for_url \
+  "backend" \
+  "http://127.0.0.1:$BACKEND_PORT/api/health" \
+  "$LOG_DIR/backend-$BACKEND_PORT.log"
+wait_for_url \
+  "frontend" \
+  "http://127.0.0.1:$FRONTEND_PORT/" \
+  "$LOG_DIR/frontend-$FRONTEND_PORT.log"
 
 echo "deployed backend=$BACKEND_PORT frontend=$FRONTEND_PORT"
