@@ -234,6 +234,10 @@ class PlatformAlgorithmDataReader:
         query: Mapping[str, Any],
     ) -> List[Dict[str, Any]]:
         table, entity_column = PERCEPTION_CONTRACTS[contract]
+        canonical_vehicle_contract = contract in {
+            "perception.object-state/v1",
+            "perception.motion-state/v1",
+        }
         scene_id = int(query.get("sceneId") or self.scope.scene_id or 0)
         run_id = str(query.get("runId") or self.scope.perception_run_id or "")
         if not run_id and scene_id:
@@ -245,6 +249,35 @@ class PlatformAlgorithmDataReader:
         mode = str(query.get("alignment") or alignment.get("mode") or "latest")
         requested_time = _number(query.get("simTimeS"), self.scope.sim_time_s)
         limit = max(1, min(int(query.get("limit") or 5000), 20_000))
+        if canonical_vehicle_contract and mode == "latest":
+            try:
+                with self.scope.store.connect() as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT run_id, scene_id, task_id, sim_time_s, object_id AS entity_id,
+                               payload_json, updated_at AS created_at, updated_at
+                        FROM vehicle_latest_state
+                        WHERE scene_id = ? AND run_id = ?
+                        ORDER BY object_id
+                        LIMIT ?
+                        """,
+                        (scene_id, run_id, limit),
+                    ).fetchall()
+                if rows:
+                    return self._perception_rows(contract, rows)
+            except Exception as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+        if canonical_vehicle_contract:
+            try:
+                with self.scope.store.connect() as conn:
+                    conn.execute("SELECT 1 FROM vehicle_state_history LIMIT 1").fetchone()
+                table = "vehicle_state_history"
+                entity_column = "object_id"
+            except Exception as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+                canonical_vehicle_contract = False
         where = ["scene_id = ?", "run_id = ?"]
         params: List[Any] = [scene_id, run_id]
         if mode == "window":
@@ -252,14 +285,21 @@ class PlatformAlgorithmDataReader:
             start_time = max(0.0, requested_time - window_ms / 1000.0)
             where.extend(["sim_time_s >= ?", "sim_time_s <= ?"])
             params.extend([start_time, requested_time + 1e-6])
+            updated_expression = "created_at" if canonical_vehicle_contract else "updated_at"
             sql = """
                 SELECT run_id, scene_id, task_id, sim_time_s, %s AS entity_id,
-                       payload_json, created_at, updated_at
+                       payload_json, created_at, %s AS updated_at
                 FROM %s
                 WHERE %s
-                ORDER BY sim_time_s ASC, id ASC
+                ORDER BY sim_time_s ASC, %s ASC
                 LIMIT ?
-            """ % (entity_column, table, " AND ".join(where))
+            """ % (
+                entity_column,
+                updated_expression,
+                table,
+                " AND ".join(where),
+                entity_column if canonical_vehicle_contract else "id",
+            )
         else:
             if mode in {"same-frame", "latest-before"} and requested_time > 0:
                 where.append("sim_time_s <= ?")
@@ -269,20 +309,38 @@ class PlatformAlgorithmDataReader:
                 row = conn.execute(time_sql, tuple(params)).fetchone()
                 selected_time = row[0] if row else None
             if selected_time is None:
-                return []
+                if canonical_vehicle_contract:
+                    canonical_vehicle_contract = False
+                    table, entity_column = PERCEPTION_CONTRACTS[contract]
+                    time_sql = "SELECT MAX(sim_time_s) FROM %s WHERE %s" % (table, " AND ".join(where))
+                    with self.scope.store.connect() as conn:
+                        row = conn.execute(time_sql, tuple(params)).fetchone()
+                        selected_time = row[0] if row else None
+                if selected_time is None:
+                    return []
             where.append("sim_time_s = ?")
             params.append(float(selected_time))
             sql = """
                 SELECT run_id, scene_id, task_id, sim_time_s, %s AS entity_id,
-                       payload_json, created_at, updated_at
+                       payload_json, created_at, %s AS updated_at
                 FROM %s
                 WHERE %s
-                ORDER BY id ASC
+                ORDER BY %s ASC
                 LIMIT ?
-            """ % (entity_column, table, " AND ".join(where))
+            """ % (
+                entity_column,
+                "created_at" if canonical_vehicle_contract else "updated_at",
+                table,
+                " AND ".join(where),
+                entity_column if canonical_vehicle_contract else "id",
+            )
         params.append(limit)
         with self.scope.store.connect() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
+        return self._perception_rows(contract, rows)
+
+    @staticmethod
+    def _perception_rows(contract: str, rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
         result = []
         for row in rows:
             payload = _json_loads(row["payload_json"], {})

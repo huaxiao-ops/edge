@@ -19,7 +19,12 @@ def create_app() -> Flask:
     db_path = Path(os.environ.get("CLAWTLC_DB_PATH", instance_dir / "clawtlc.sqlite3")).resolve()
 
     app = Flask(__name__)
-    store = PlatformStore(db_path=db_path, static_root=static_root, upload_root=upload_root)
+    store = PlatformStore(
+        db_path=db_path,
+        static_root=static_root,
+        upload_root=upload_root,
+        database_url=os.environ.get("CLAWTLC_DATABASE_URL", ""),
+    )
     app.config["PLATFORM_STORE"] = store
     worker = _maybe_start_computer_worker(store)
     app.config["COMPUTER_WORKER"] = worker

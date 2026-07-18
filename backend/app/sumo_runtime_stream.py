@@ -260,6 +260,10 @@ class SceneSumoRuntime:
             if subscription in self.subscribers:
                 self.subscribers.remove(subscription)
 
+    def subscriber_count(self) -> int:
+        with self.lock:
+            return sum(1 for item in self.subscribers if not item.closed)
+
     def extend_green(
         self,
         signal_id: str,
@@ -463,22 +467,28 @@ class SceneSumoRuntime:
             next_tick = time.monotonic()
             last_persist_sim = -SUMO_RUNTIME_PERSIST_INTERVAL_S
             while not self.stop_event.is_set():
-                self._drain_control_commands(connection)
+                control_applied = self._drain_control_commands(connection)
                 connection.simulationStep()
                 sequence += 1
-                frame = self._build_frame(connection, sequence)
-                self._publish(frame)
-                if not self.ready_event.is_set():
-                    self.ready_event.set()
-                sim_time = float(frame.get("simTimeS") or 0)
+                sim_time = round(float(connection.simulation.getTime()), 3)
+                should_persist = sim_time - last_persist_sim >= SUMO_RUNTIME_PERSIST_INTERVAL_S - 0.001
+                should_publish = self.subscriber_count() > 0 or control_applied
+                frame = None
+                if should_persist or should_publish or not self.ready_event.is_set():
+                    frame = self._build_frame(connection, sequence)
+                    self._publish(frame)
+                    if not self.ready_event.is_set():
+                        self.ready_event.set()
                 arrived = {str(item) for item in connection.simulation.getArrivedIDList()}
                 try:
                     arrived.update(str(item) for item in connection.simulation.getEndingTeleportIDList())
                 except Exception:
                     pass
                 completed_target_vehicle_ids.update(arrived.intersection(target_vehicle_ids))
-                if sim_time - last_persist_sim >= SUMO_RUNTIME_PERSIST_INTERVAL_S - 0.001:
+                if should_persist:
                     last_persist_sim = sim_time
+                    if frame is None:
+                        frame = self._build_frame(connection, sequence)
                     self.on_persist(frame)
                 cycle_reason = _sumo_cycle_completion_reason(
                     target_vehicle_ids,
@@ -505,12 +515,14 @@ class SceneSumoRuntime:
                 except Exception:
                     pass
 
-    def _drain_control_commands(self, connection: Any) -> None:
+    def _drain_control_commands(self, connection: Any) -> bool:
+        processed = False
         while True:
             try:
                 request = self.control_queue.get_nowait()
             except queue.Empty:
-                return
+                return processed
+            processed = True
             try:
                 command_key = str(request.get("commandKey") or "")
                 if command_key and command_key in self.control_results:

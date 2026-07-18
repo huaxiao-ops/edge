@@ -31,7 +31,11 @@ def create_api_blueprint(store: PlatformStore) -> Blueprint:
 
     @bp.get("/api/health")
     def health():
-        return ok(service="clawtlc-platform", status="ok")
+        storage = store.storage_status()
+        database = storage.get("database") or {}
+        if not database.get("ok"):
+            return error("数据库连接异常：%s" % (database.get("error") or "unknown"), 503)
+        return ok(service="clawtlc-platform", status="ok", storage=storage)
 
     @bp.get("/api/config")
     def platform_config():

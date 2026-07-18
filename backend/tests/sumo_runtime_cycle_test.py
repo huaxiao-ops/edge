@@ -202,7 +202,10 @@ def test_platform_rollover_keeps_perception_and_control_running() -> None:
             if frame and str(frame.get("runId") or "") != first_run_id:
                 next_run_id = str(frame.get("runId") or "")
                 break
-        assert next_run_id
+        assert next_run_id, {
+            "workerError": store.sumo_runtime.workers[scene_id].error,
+            "activeStream": store._active_sumo_perception_stream(scene_id),
+        }
         for task_id in sensor_task_ids:
             assert store.get_sensor_task(task_id).get("status") == "running"
         assert store.get_control_task(control_task_id).get("status") == "running"

@@ -30,6 +30,13 @@ if [ ! -d .venv ]; then
 fi
 . .venv/bin/activate
 python -m pip install -r requirements.txt
+DATABASE_ENV="${CLAWTLC_DATABASE_ENV:-/data/ClawTLC/postgres/clawtlc-platform.env}"
+if [ -f "$DATABASE_ENV" ]; then
+  set -a
+  . "$DATABASE_ENV"
+  set +a
+  alembic -c alembic.ini upgrade head
+fi
 deactivate
 
 cd "$ROOT_DIR/frontend"

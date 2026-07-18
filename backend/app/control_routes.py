@@ -46,7 +46,7 @@ def register_control_routes(
 
     @bp.get("/api/status")
     def control_signal_status():
-        return ok(status=signal_status())
+        return ok(status={**signal_status(), "storage": store.storage_status()})
 
     @bp.get("/api/control/scenes/<int:scene_id>/runtime")
     @bp.get("/api/controller/scenes/<int:scene_id>/runtime")

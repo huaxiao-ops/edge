@@ -460,8 +460,8 @@ def run_smoke() -> dict[str, Any]:
             ),
         )
         for table in (
-            "perceived_object_state",
-            "perceived_motion_state",
+            "vehicle_latest_state",
+            "vehicle_state_history",
             "perceived_lane_state",
             "perceived_event",
             "perceived_signal_state",

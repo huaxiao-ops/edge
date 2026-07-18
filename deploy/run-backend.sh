@@ -16,6 +16,12 @@ fi
 python -m pip install -r requirements.txt
 
 export CLAWTLC_DB_PATH="${CLAWTLC_DB_PATH:-$ROOT_DIR/backend/instance/clawtlc.sqlite3}"
+DATABASE_ENV="${CLAWTLC_DATABASE_ENV:-/data/ClawTLC/postgres/clawtlc-platform.env}"
+if [ -f "$DATABASE_ENV" ]; then
+  set -a
+  . "$DATABASE_ENV"
+  set +a
+fi
 export CLAWTLC_STATIC_ROOT="${CLAWTLC_STATIC_ROOT:-$ROOT_DIR/frontend/public}"
 export CLAWTLC_UPLOAD_ROOT="${CLAWTLC_UPLOAD_ROOT:-$ROOT_DIR/backend/instance/uploads}"
 if [ -d /usr/share/sumo ]; then
@@ -27,7 +33,7 @@ elif [ -d "$HOME/.local/sumo-native/share/sumo" ]; then
 fi
 
 exec waitress-serve \
-  --host=0.0.0.0 \
+  --host="${CLAWTLC_BACKEND_HOST:-127.0.0.1}" \
   --port="${CLAWTLC_BACKEND_PORT:-5010}" \
   --threads="${CLAWTLC_WAITRESS_THREADS:-16}" \
   --channel-timeout="${CLAWTLC_CHANNEL_TIMEOUT_S:-180}" \

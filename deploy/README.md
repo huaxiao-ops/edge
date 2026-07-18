@@ -1,5 +1,25 @@
 # Sidecar Deployment
 
+## PostgreSQL production storage
+
+Prepare PostgreSQL and its pending application environment:
+
+```bash
+deploy/postgres-183.sh
+```
+
+Create the checksum-verified SQLite rollback archive before maintenance:
+
+```bash
+deploy/prepare-sqlite-archive-183.sh
+```
+
+Run the maintenance-window migration, switch, deployment, and task resume:
+
+```bash
+deploy/cutover-183-postgres.sh
+```
+
 This deployment is intentionally side-by-side with the current `5000/5001` services.
 
 Ports:

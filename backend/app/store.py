@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import csv
+import os
 import re
 import shutil
 import socket
@@ -19,6 +20,8 @@ from .algorithm_sdk import AlgorithmDataUnavailable
 from .computer import build_runner_registry, execute_runner, initial_job_result, started_job_result
 from .config import SCENE_ROADNET_OPTIONS
 from .control_runtime_log_writer import ControlRuntimeLogWriter
+from .database import DatabaseConnection, PlatformDatabase
+from .database_schema import POSTGRES_SCHEMA_SQL, SQLITE_TELEMETRY_SCHEMA_SQL
 from .control import LIVE_SIGNAL_REPLAY, STATION_PRIORITY_CONTROL_ALGO_KEY, resolve_control_task_runtime, signal_status
 from .devices import get_signal_controller
 from .perception_engine import PerceptionEngine
@@ -60,8 +63,14 @@ SUMO_BUS_ID_PATTERN = re.compile(r"\b(?:v\d+_target_bus_\d+|target_bus_\d+|sumo_
 SUMO_PERCEPTION_FRESHNESS_MS = 5000
 SUMO_PERCEPTION_WAITING_MS = 15000
 SUMO_PERCEPTION_FAILED_MS = 30000
-SUMO_PERCEPTION_SNAPSHOT_RETENTION_S = 5.0
-SUMO_PERCEPTION_EVENT_RETENTION_S = 300.0
+PERCEPTION_HISTORY_RETENTION_MS = int(os.getenv("CLAWTLC_PERCEPTION_RETENTION_HOURS", "24") or 24) * 3_600_000
+PERCEPTION_MAINTENANCE_INTERVAL_MS = int(
+    os.getenv("CLAWTLC_PERCEPTION_MAINTENANCE_INTERVAL_S", "3600") or 3600
+) * 1000
+ORDINARY_VEHICLE_HISTORY_SAMPLE_S = max(
+    1,
+    int(os.getenv("CLAWTLC_ORDINARY_VEHICLE_SAMPLE_S", "5") or 5),
+)
 SUMO_CONTROL_UPSTREAM_EDGES = {"102", "110", "241", "231"}
 STATION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S = 2.0
 STATION_PRIORITY_PLAYBACK_STEP_S = 1.0
@@ -89,6 +98,8 @@ def json_dumps(value: Any) -> str:
 def json_loads(value: Any, fallback: Any = None) -> Any:
     if value in (None, ""):
         return fallback
+    if isinstance(value, (dict, list, int, float, bool)):
+        return value
     try:
         return json.loads(value)
     except Exception:
@@ -111,10 +122,33 @@ def _is_relative_to(path: Path, root: Path) -> bool:
 
 
 class PlatformStore:
-    def __init__(self, db_path: Path, static_root: Path, upload_root: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        static_root: Path,
+        upload_root: Path,
+        database_url: str = "",
+    ) -> None:
         self.db_path = db_path
         self.static_root = static_root
         self.upload_root = upload_root
+        self.database = PlatformDatabase(
+            db_path,
+            database_url or os.getenv("CLAWTLC_DATABASE_URL", ""),
+        )
+        self.database_backend = self.database.backend
+        self._storage_metrics_lock = threading.RLock()
+        self._storage_metrics: Dict[str, Any] = {
+            "lastPersistAt": None,
+            "lastMaintenanceAt": None,
+            "lastMaintenanceError": "",
+            "latestVehiclesWritten": 0,
+            "historyVehiclesWritten": 0,
+            "laneRowsWritten": 0,
+            "signalRowsWritten": 0,
+            "eventRowsWritten": 0,
+        }
+        self._cycle_accumulators: Dict[str, Dict[str, Any]] = {}
         self._station_priority_reference_cache: Optional[Dict[str, Any]] = None
         self._sumo_cycle_lock = threading.RLock()
         self.perception_engine = PerceptionEngine(static_root)
@@ -136,14 +170,48 @@ class PlatformStore:
         self.seed_if_empty()
         self.sync_algorithm_catalog()
 
-    def connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 30000")
-        return conn
+    def connect(self) -> DatabaseConnection:
+        return self.database.connect()
+
+    def storage_status(self) -> Dict[str, Any]:
+        database = self.database.health()
+        with self._storage_metrics_lock:
+            metrics = dict(self._storage_metrics)
+        maintenance: Dict[str, Any] = {}
+        try:
+            with self.connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM storage_maintenance WHERE key = 'perception-retention'"
+                ).fetchone()
+            if row:
+                maintenance = {
+                    "status": row["status"],
+                    "lastRunAt": row["last_run_at"],
+                    "updatedAt": row["updated_at"],
+                    "detail": json_loads(row["detail_json"], {}),
+                }
+        except Exception as exc:
+            maintenance = {"status": "error", "error": str(exc)}
+        return {
+            "database": database,
+            "retentionHours": round(PERCEPTION_HISTORY_RETENTION_MS / 3_600_000),
+            "ordinaryVehicleSampleSeconds": ORDINARY_VEHICLE_HISTORY_SAMPLE_S,
+            "ingest": metrics,
+            "maintenance": maintenance,
+        }
 
     def init_schema(self) -> None:
+        if self.database_backend == "postgresql":
+            with self.connect() as conn:
+                conn.executescript(POSTGRES_SCHEMA_SQL)
+                conn.execute(
+                    """
+                    INSERT INTO metadata(key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    ("schema_version", "2"),
+                )
+            return
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
@@ -405,6 +473,7 @@ class PlatformStore:
                 );
                 """
             )
+            conn.executescript(SQLITE_TELEMETRY_SCHEMA_SQL)
             self._ensure_column(conn, "scenes", "scene_type", "TEXT NOT NULL DEFAULT 'intersection'")
             self._ensure_column(conn, "scenes", "description", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "scenes", "status", "TEXT NOT NULL DEFAULT 'ready'")
@@ -423,7 +492,7 @@ class PlatformStore:
             )
             self._ensure_indexes(conn)
 
-    def _ensure_indexes(self, conn: sqlite3.Connection) -> None:
+    def _ensure_indexes(self, conn: DatabaseConnection) -> None:
         conn.executescript(
             """
             CREATE INDEX IF NOT EXISTS idx_perception_stream_scene_status ON perception_stream_runs(scene_id, status, updated_at);
@@ -436,7 +505,7 @@ class PlatformStore:
             """
         )
 
-    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    def _ensure_column(self, conn: DatabaseConnection, table: str, column: str, definition: str) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
         if column not in columns:
             conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, definition))
@@ -455,7 +524,10 @@ class PlatformStore:
             for task in seed.CONTROL_TASKS:
                 self._insert_task(conn, "control_tasks", task)
             conn.execute(
-                "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                """
+                INSERT INTO metadata(key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
                 ("seeded_at", now_iso()),
             )
 
@@ -477,7 +549,10 @@ class PlatformStore:
             for manifest in manifests:
                 self._insert_algorithm(conn, manifest)
             conn.execute(
-                "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                """
+                INSERT INTO metadata(key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
                 ("algorithm_catalog_last_scan", json_dumps({**report, "scannedAt": now})),
             )
         return report
@@ -2405,15 +2480,28 @@ class PlatformStore:
         payload: Dict[str, Any],
         now: int,
     ) -> None:
+        if self.database_backend == "postgresql" and table in {
+            "perceived_lane_state",
+            "perceived_event",
+            "perceived_signal_state",
+        }:
+            self.database.ensure_perception_history_partitions(now)
+            conflict = "%s, created_at" % id_column
+            update_clause = "DO NOTHING"
+        else:
+            conflict = id_column
+            update_clause = """
+                DO UPDATE SET
+                    task_id = excluded.task_id,
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+            """
         conn.execute(
             """
             INSERT INTO %s(run_id, scene_id, task_id, sim_time_s, %s, payload_json, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(run_id, sim_time_s, %s) DO UPDATE SET
-                task_id = excluded.task_id,
-                payload_json = excluded.payload_json,
-                updated_at = excluded.updated_at
-            """ % (table, id_column, id_column),
+            ON CONFLICT(run_id, sim_time_s, %s) %s
+            """ % (table, id_column, conflict, update_clause),
             (run_id, scene_id, task_id, float(sim_time or 0), entity_id, json_dumps(payload), now, now),
         )
 
@@ -2429,6 +2517,11 @@ class PlatformStore:
         if not run_id:
             return False
         with self.connect() as conn:
+            if conn.execute(
+                "SELECT 1 FROM vehicle_latest_state WHERE run_id = ? LIMIT 1",
+                (run_id,),
+            ).fetchone():
+                return True
             for table in (
                 "perceived_object_state",
                 "perceived_motion_state",
@@ -2586,38 +2679,88 @@ class PlatformStore:
         vehicles = [dict(item) for item in frame.get("vehicles") or [] if isinstance(item, dict)]
         signals = [dict(item) for item in frame.get("signals") or [] if isinstance(item, dict)]
         lane_stats = [dict(item) for item in frame.get("laneStats") or [] if isinstance(item, dict)]
-        events = [
-            {
-                "id": "observe-%s-%s" % (item.get("vehicleId") or item.get("id") or index, int(sim_time)),
-                "eventKind": "observe",
-                "eventType": "vehicle_observed",
-                "busId": item.get("vehicleId") or item.get("id") or "",
-                "stationName": "SUMO持续感知流",
-                "simTimeS": sim_time,
-                "message": "SUMO TraCI 实时车辆观测",
-            }
-            for index, item in enumerate(vehicles[:8])
-        ]
-        events.extend(self._live_sumo_control_events(vehicles, sim_time))
+        events = self._live_sumo_control_events(vehicles, sim_time)
+        if sim_time <= 1.01:
+            events.append(
+                {
+                    "id": "stream-start-%s" % run_id,
+                    "eventKind": "stream",
+                    "eventType": "perception_stream_started",
+                    "stationName": "SUMO持续感知流",
+                    "simTimeS": sim_time,
+                    "message": "SUMO TraCI 持续感知流已产生首帧。",
+                }
+            )
         running_tasks = self._running_sumo_sensor_tasks_for_scene(self.get_scene(scene_id) or {})
         task_by_key = {str(item.get("algoKey") or ""): item for item in running_tasks}
+        object_task_id = int((task_by_key.get("sumo-object-perception") or {}).get("id") or 0) or None
+        state_task_id = int((task_by_key.get("sumo-state-perception") or {}).get("id") or 0) or None
+        event_task_id = int((task_by_key.get("sumo-event-perception") or {}).get("id") or 0) or None
+        latest_rows: List[Tuple[Any, ...]] = []
+        history_rows: List[Tuple[Any, ...]] = []
+        ordinary_history_tick = int(sim_time) % ORDINARY_VEHICLE_HISTORY_SAMPLE_S == 0
+        for item in vehicles:
+            object_id = str(item.get("vehicleId") or item.get("id") or "")
+            if not object_id:
+                continue
+            target_bus = bool(item.get("targetBus")) or bool(SUMO_BUS_ID_PATTERN.search(object_id))
+            payload = json_dumps(item)
+            latest_rows.append(
+                (scene_id, object_id, run_id, object_task_id, sim_time, target_bus, payload, timestamp)
+            )
+            if target_bus or ordinary_history_tick:
+                history_rows.append(
+                    (run_id, scene_id, object_task_id, sim_time, object_id, target_bus, payload, timestamp)
+                )
+        self.database.ensure_vehicle_history_partition(timestamp)
+        self.database.ensure_perception_history_partitions(timestamp)
         with self.connect() as conn:
-            for item in vehicles:
-                object_id = str(item.get("vehicleId") or item.get("id") or "")
-                if not object_id:
-                    continue
-                task_id = int((task_by_key.get("sumo-object-perception") or {}).get("id") or 0) or None
-                self._upsert_perceived_row(conn, "perceived_object_state", "object_id", run_id, scene_id, task_id, sim_time, object_id, item, timestamp)
-                self._upsert_perceived_row(conn, "perceived_motion_state", "object_id", run_id, scene_id, task_id, sim_time, object_id, item, timestamp)
+            if latest_rows:
+                conn.executemany(
+                    """
+                    INSERT INTO vehicle_latest_state(
+                        scene_id, object_id, run_id, task_id, sim_time_s,
+                        target_bus, payload_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(scene_id, object_id) DO UPDATE SET
+                        run_id = excluded.run_id,
+                        task_id = excluded.task_id,
+                        sim_time_s = excluded.sim_time_s,
+                        target_bus = excluded.target_bus,
+                        payload_json = excluded.payload_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    latest_rows,
+                )
+            if history_rows:
+                if self.database_backend == "postgresql":
+                    history_sql = """
+                        INSERT INTO vehicle_state_history(
+                            run_id, scene_id, task_id, sim_time_s, object_id,
+                            target_bus, payload_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(run_id, sim_time_s, object_id, created_at) DO NOTHING
+                    """
+                else:
+                    history_sql = """
+                        INSERT INTO vehicle_state_history(
+                            run_id, scene_id, task_id, sim_time_s, object_id,
+                            target_bus, payload_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(run_id, sim_time_s, object_id) DO UPDATE SET
+                            task_id = excluded.task_id,
+                            target_bus = excluded.target_bus,
+                            payload_json = excluded.payload_json,
+                            created_at = excluded.created_at
+                    """
+                conn.executemany(history_sql, history_rows)
             for item in lane_stats:
                 lane_id = str(item.get("laneId") or item.get("segment") or item.get("id") or "")
                 if lane_id:
-                    task_id = int((task_by_key.get("sumo-state-perception") or {}).get("id") or 0) or None
-                    self._upsert_perceived_row(conn, "perceived_lane_state", "lane_id", run_id, scene_id, task_id, sim_time, lane_id, item, timestamp)
+                    self._upsert_perceived_row(conn, "perceived_lane_state", "lane_id", run_id, scene_id, state_task_id, sim_time, lane_id, item, timestamp)
             for item in events:
                 event_id = str(item.get("id") or "")
-                task_id = int((task_by_key.get("sumo-event-perception") or {}).get("id") or 0) or None
-                self._upsert_perceived_row(conn, "perceived_event", "event_id", run_id, scene_id, task_id, sim_time, event_id, item, timestamp)
+                self._upsert_perceived_row(conn, "perceived_event", "event_id", run_id, scene_id, event_task_id, sim_time, event_id, item, timestamp)
             for item in signals:
                 signal_id = str(item.get("tlLogicId") or item.get("junctionId") or "")
                 if signal_id:
@@ -2626,7 +2769,19 @@ class PlatformStore:
                 "UPDATE perception_stream_runs SET updated_at = ?, sim_time_s = ?, error = '' WHERE run_id = ?",
                 (timestamp, sim_time, run_id),
             )
-            self._prune_live_sumo_perception_rows(conn, run_id, sim_time)
+            self._maintain_perception_storage(conn, timestamp)
+        self._update_cycle_accumulator(run_id, scene_id, vehicles, lane_stats, signals, events, sim_time, timestamp)
+        with self._storage_metrics_lock:
+            self._storage_metrics.update(
+                {
+                    "lastPersistAt": timestamp,
+                    "latestVehiclesWritten": len(latest_rows),
+                    "historyVehiclesWritten": len(history_rows),
+                    "laneRowsWritten": len(lane_stats),
+                    "signalRowsWritten": len(signals),
+                    "eventRowsWritten": len(events),
+                }
+            )
         layers_by_key = {
             "sumo-object-perception": [{"type": "objects", "items": vehicles}],
             "sumo-event-perception": [{"type": "events", "items": events}],
@@ -2788,6 +2943,14 @@ class PlatformStore:
                     """,
                     (next_run_id, scene_id, json_dumps(task_ids), now, now),
                 )
+                self._save_perception_run_summary(
+                    conn,
+                    run_id,
+                    scene_id,
+                    reason,
+                    sim_time_s,
+                    now,
+                )
                 for table in (
                     "perceived_object_state",
                     "perceived_motion_state",
@@ -2867,29 +3030,143 @@ class PlatformStore:
                 self._save_runtime(runtime)
             return True
 
-    def _prune_live_sumo_perception_rows(
+    def _maintain_perception_storage(
         self,
-        conn: sqlite3.Connection,
-        run_id: str,
-        sim_time_s: float,
+        conn: DatabaseConnection,
+        timestamp: int,
     ) -> None:
-        snapshot_cutoff = max(0.0, float(sim_time_s) - SUMO_PERCEPTION_SNAPSHOT_RETENTION_S)
-        event_cutoff = max(0.0, float(sim_time_s) - SUMO_PERCEPTION_EVENT_RETENTION_S)
-        for table in (
-            "perceived_object_state",
-            "perceived_motion_state",
-            "perceived_lane_state",
-            "perceived_signal_state",
-        ):
-            conn.execute(
-                "DELETE FROM %s WHERE run_id = ? AND sim_time_s < ?" % table,
-                (run_id, snapshot_cutoff),
-            )
+        with self._storage_metrics_lock:
+            last_run = int(self._storage_metrics.get("lastMaintenanceAt") or 0)
+        if timestamp - last_run < PERCEPTION_MAINTENANCE_INTERVAL_MS:
+            return
+        cutoff = timestamp - PERCEPTION_HISTORY_RETENTION_MS
+        status = "succeeded"
+        detail: Dict[str, Any] = {"cutoff": cutoff, "droppedPartitions": []}
+        try:
+            if self.database_backend == "postgresql":
+                detail["droppedPartitions"] = self.database.drop_vehicle_history_before(cutoff)
+            else:
+                conn.execute("DELETE FROM vehicle_state_history WHERE created_at < ?", (cutoff,))
+            for table in (
+                "perceived_object_state",
+                "perceived_motion_state",
+                "perceived_lane_state",
+                "perceived_event",
+                "perceived_signal_state",
+            ):
+                conn.execute("DELETE FROM %s WHERE created_at < ?" % table, (cutoff,))
+        except Exception as exc:
+            status = "error"
+            detail["error"] = str(exc)
         conn.execute(
-            "DELETE FROM perceived_event WHERE run_id = ? AND sim_time_s < ?",
-            (run_id, event_cutoff),
+            """
+            INSERT INTO storage_maintenance(key, last_run_at, status, detail_json, updated_at)
+            VALUES ('perception-retention', ?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                last_run_at = excluded.last_run_at,
+                status = excluded.status,
+                detail_json = excluded.detail_json,
+                updated_at = excluded.updated_at
+            """,
+            (timestamp, status, json_dumps(detail), timestamp),
         )
+        with self._storage_metrics_lock:
+            self._storage_metrics["lastMaintenanceAt"] = timestamp
+            self._storage_metrics["lastMaintenanceError"] = detail.get("error") or ""
 
+    def _update_cycle_accumulator(
+        self,
+        run_id: str,
+        scene_id: int,
+        vehicles: List[Dict[str, Any]],
+        lane_stats: List[Dict[str, Any]],
+        signals: List[Dict[str, Any]],
+        events: List[Dict[str, Any]],
+        sim_time_s: float,
+        timestamp: int,
+    ) -> None:
+        accumulator = self._cycle_accumulators.setdefault(
+            run_id,
+            {
+                "sceneId": scene_id,
+                "startedAt": timestamp,
+                "vehicleIds": set(),
+                "targetBusIds": set(),
+                "speedTotalKph": 0.0,
+                "speedSamples": 0,
+                "stoppedSamples": 0,
+                "laneSamples": 0,
+                "signalSamples": 0,
+                "eventCount": 0,
+            },
+        )
+        for vehicle in vehicles:
+            vehicle_id = str(vehicle.get("vehicleId") or vehicle.get("id") or "")
+            if not vehicle_id:
+                continue
+            accumulator["vehicleIds"].add(vehicle_id)
+            if bool(vehicle.get("targetBus")) or bool(SUMO_BUS_ID_PATTERN.search(vehicle_id)):
+                accumulator["targetBusIds"].add(vehicle_id)
+            speed = float(vehicle.get("speedKph") or float(vehicle.get("speedMps") or 0) * 3.6)
+            accumulator["speedTotalKph"] += speed
+            accumulator["speedSamples"] += 1
+            if speed < 1.0:
+                accumulator["stoppedSamples"] += 1
+        accumulator["laneSamples"] += len(lane_stats)
+        accumulator["signalSamples"] += len(signals)
+        accumulator["eventCount"] += len(events)
+        accumulator["simTimeS"] = float(sim_time_s)
+        accumulator["updatedAt"] = timestamp
+
+    def _save_perception_run_summary(
+        self,
+        conn: DatabaseConnection,
+        run_id: str,
+        scene_id: int,
+        reason: str,
+        sim_time_s: float,
+        stopped_at: int,
+    ) -> None:
+        accumulator = self._cycle_accumulators.pop(run_id, {})
+        speed_samples = int(accumulator.get("speedSamples") or 0)
+        summary = {
+            "vehicleCount": len(accumulator.get("vehicleIds") or []),
+            "targetBusCount": len(accumulator.get("targetBusIds") or []),
+            "averageSpeedKph": round(float(accumulator.get("speedTotalKph") or 0) / speed_samples, 3)
+            if speed_samples
+            else 0,
+            "stoppedSampleCount": int(accumulator.get("stoppedSamples") or 0),
+            "laneSampleCount": int(accumulator.get("laneSamples") or 0),
+            "signalSampleCount": int(accumulator.get("signalSamples") or 0),
+            "eventCount": int(accumulator.get("eventCount") or 0),
+        }
+        started_at = int(accumulator.get("startedAt") or stopped_at)
+        conn.execute(
+            """
+            INSERT INTO perception_run_summaries(
+                run_id, scene_id, status, reason, started_at, stopped_at,
+                sim_time_s, summary_json, created_at, updated_at
+            ) VALUES (?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                status = excluded.status,
+                reason = excluded.reason,
+                stopped_at = excluded.stopped_at,
+                sim_time_s = excluded.sim_time_s,
+                summary_json = excluded.summary_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                run_id,
+                scene_id,
+                reason,
+                started_at,
+                stopped_at,
+                float(sim_time_s),
+                json_dumps(summary),
+                stopped_at,
+                stopped_at,
+            ),
+        )
     def _live_sumo_control_events(self, vehicles: List[Dict[str, Any]], sim_time: float) -> List[Dict[str, Any]]:
         events: List[Dict[str, Any]] = []
         for vehicle in vehicles:
@@ -2973,6 +3250,9 @@ class PlatformStore:
         return self.sumo_runtime.latest(scene_id)
 
     def _perceived_payloads_at_time(self, table: str, run_id: str, sim_time: float) -> List[Dict[str, Any]]:
+        canonical_vehicle = table in {"perceived_object_state", "perceived_motion_state"}
+        source_table = "vehicle_state_history" if canonical_vehicle else table
+        order_column = "object_id" if canonical_vehicle else "id"
         with self.connect() as conn:
             rows = conn.execute(
                 """
@@ -2980,10 +3260,21 @@ class PlatformStore:
                 WHERE run_id = ? AND sim_time_s = (
                     SELECT MAX(sim_time_s) FROM %s WHERE run_id = ? AND sim_time_s <= ?
                 )
-                ORDER BY id
-                """ % (table, table),
+                ORDER BY %s
+                """ % (source_table, source_table, order_column),
                 (run_id, run_id, float(sim_time or 0)),
             ).fetchall()
+            if canonical_vehicle and not rows:
+                rows = conn.execute(
+                    """
+                    SELECT payload_json FROM %s
+                    WHERE run_id = ? AND sim_time_s = (
+                        SELECT MAX(sim_time_s) FROM %s WHERE run_id = ? AND sim_time_s <= ?
+                    )
+                    ORDER BY id
+                    """ % (table, table),
+                    (run_id, run_id, float(sim_time or 0)),
+                ).fetchall()
         return [json_loads(row["payload_json"], {}) for row in rows]
 
     def _perceived_event_payloads_until(self, run_id: str, sim_time: float, window_s: float = 240.0) -> List[Dict[str, Any]]:
