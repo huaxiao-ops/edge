@@ -2769,7 +2769,7 @@ class PlatformStore:
                 "UPDATE perception_stream_runs SET updated_at = ?, sim_time_s = ?, error = '' WHERE run_id = ?",
                 (timestamp, sim_time, run_id),
             )
-            self._maintain_perception_storage(conn, timestamp)
+        self._maintain_perception_storage(timestamp)
         self._update_cycle_accumulator(run_id, scene_id, vehicles, lane_stats, signals, events, sim_time, timestamp)
         with self._storage_metrics_lock:
             self._storage_metrics.update(
@@ -3032,7 +3032,6 @@ class PlatformStore:
 
     def _maintain_perception_storage(
         self,
-        conn: DatabaseConnection,
         timestamp: int,
     ) -> None:
         with self._storage_metrics_lock:
@@ -3046,30 +3045,35 @@ class PlatformStore:
             if self.database_backend == "postgresql":
                 detail["droppedPartitions"] = self.database.drop_vehicle_history_before(cutoff)
             else:
-                conn.execute("DELETE FROM vehicle_state_history WHERE created_at < ?", (cutoff,))
-            for table in (
-                "perceived_object_state",
-                "perceived_motion_state",
-                "perceived_lane_state",
-                "perceived_event",
-                "perceived_signal_state",
-            ):
-                conn.execute("DELETE FROM %s WHERE created_at < ?" % table, (cutoff,))
+                with self.connect() as conn:
+                    conn.execute("DELETE FROM vehicle_state_history WHERE created_at < ?", (cutoff,))
+                    for table in (
+                        "perceived_object_state",
+                        "perceived_motion_state",
+                        "perceived_lane_state",
+                        "perceived_event",
+                        "perceived_signal_state",
+                    ):
+                        conn.execute("DELETE FROM %s WHERE created_at < ?" % table, (cutoff,))
         except Exception as exc:
             status = "error"
             detail["error"] = str(exc)
-        conn.execute(
-            """
-            INSERT INTO storage_maintenance(key, last_run_at, status, detail_json, updated_at)
-            VALUES ('perception-retention', ?, ?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET
-                last_run_at = excluded.last_run_at,
-                status = excluded.status,
-                detail_json = excluded.detail_json,
-                updated_at = excluded.updated_at
-            """,
-            (timestamp, status, json_dumps(detail), timestamp),
-        )
+        with self.connect() as conn:
+            if self.database_backend == "postgresql":
+                for table in ("perceived_object_state", "perceived_motion_state"):
+                    conn.execute("DELETE FROM %s WHERE created_at < ?" % table, (cutoff,))
+            conn.execute(
+                """
+                INSERT INTO storage_maintenance(key, last_run_at, status, detail_json, updated_at)
+                VALUES ('perception-retention', ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    last_run_at = excluded.last_run_at,
+                    status = excluded.status,
+                    detail_json = excluded.detail_json,
+                    updated_at = excluded.updated_at
+                """,
+                (timestamp, status, json_dumps(detail), timestamp),
+            )
         with self._storage_metrics_lock:
             self._storage_metrics["lastMaintenanceAt"] = timestamp
             self._storage_metrics["lastMaintenanceError"] = detail.get("error") or ""

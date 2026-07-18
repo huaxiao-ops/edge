@@ -364,6 +364,8 @@ class PlatformDatabase:
         safe_tables = tuple(re.sub(r"[^a-zA-Z0-9_]", "", table) for table in tables)
         placeholders = ", ".join("?" for _table in safe_tables)
         with self._partition_lock, self.connect() as conn:
+            conn.execute("SET LOCAL lock_timeout = '1000ms'")
+            conn.execute("SET LOCAL statement_timeout = '5000ms'")
             rows = conn.execute(
                 """
                 SELECT parent.relname AS parent_name,
