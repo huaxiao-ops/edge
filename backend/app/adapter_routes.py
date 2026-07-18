@@ -181,6 +181,8 @@ def register_adapter_routes(
         roadnet_id = str(request.form.get("roadnetId") or "").strip() or "preview-roadnet"
         roadnet_name = str(request.form.get("name") or "").strip() or roadnet_id
         roadnet_format = str(request.form.get("format") or "").strip()
+        coordinate_mode = str(request.form.get("coordinateMode") or "auto").strip()
+        source_crs = str(request.form.get("sourceCrs") or "").strip()
 
         def convert():
             suffix = Path(getattr(roadnet_file, "filename", "") or "roadnet.dat").suffix
@@ -188,7 +190,14 @@ def register_adapter_routes(
                 temp_path = Path(temp.name)
             try:
                 roadnet_file.save(str(temp_path))
-                return build_uploaded_roadnet_asset(temp_path, roadnet_id, roadnet_name, roadnet_format)
+                return build_uploaded_roadnet_asset(
+                    temp_path,
+                    roadnet_id,
+                    roadnet_name,
+                    roadnet_format,
+                    coordinate_mode=coordinate_mode,
+                    source_crs=source_crs,
+                )
             finally:
                 temp_path.unlink(missing_ok=True)
 

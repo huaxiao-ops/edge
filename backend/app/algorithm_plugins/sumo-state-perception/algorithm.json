@@ -1,20 +1,102 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "order": 20,
   "key": "sumo-state-perception",
   "version": "1.0.0",
   "name": "SUMO 状态感知算法",
+  "description": "持续聚合 SUMO 车道速度、排队、停车和信号状态。",
   "domain": "sense",
+  "tags": ["SUMO", "车道状态", "信号状态"],
   "taskTypes": [{"value": "state", "label": "状态感知"}],
   "runner": {
     "mode": "sensor-stream",
-    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin"
+    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin",
+    "sdkApiVersion": "1.0",
+    "isolation": "in-process",
+    "legacyStoreAccess": true,
+    "tickIntervalMs": 1000
   },
-  "parameters": {"presets": [], "fields": []},
+  "dataRequirements": [
+    {
+      "key": "scene",
+      "label": "仿真场景",
+      "contract": "platform.scene/v1",
+      "source": "scene",
+      "required": true,
+      "cardinality": "one",
+      "alignment": {"mode": "static", "clock": "simulation-time"}
+    },
+    {
+      "key": "sumoFrame",
+      "label": "TraCI 实时帧",
+      "contract": "sumo.runtime-frame/v1",
+      "source": "runtime",
+      "required": true,
+      "cardinality": "one",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "latest", "clock": "simulation-time"},
+      "fields": ["simTimeS", "vehicles", "signals", "laneStats"]
+    }
+  ],
+  "targets": [
+    {
+      "key": "lanes",
+      "label": "场景车道",
+      "entityType": "lane",
+      "selection": "scene-binding",
+      "cardinality": "many",
+      "required": true
+    },
+    {
+      "key": "signals",
+      "label": "场景信号灯",
+      "entityType": "signal",
+      "selection": "scene-binding",
+      "cardinality": "many",
+      "required": false
+    }
+  ],
+  "outputs": [
+    {
+      "key": "laneStates",
+      "label": "车道运行状态",
+      "contract": "perception.lane-state/v1",
+      "kind": "perception-record",
+      "persistence": "sqlite",
+      "renderer": "lane-state-table",
+      "fields": ["laneId", "vehicleCount", "averageSpeedKph", "queueCount", "stoppedCount", "simTimeS"]
+    },
+    {
+      "key": "signalStates",
+      "label": "信号灯状态",
+      "contract": "perception.signal-state/v1",
+      "kind": "perception-record",
+      "persistence": "sqlite",
+      "renderer": "none",
+      "fields": ["signalId", "phaseIndex", "rawState", "remainingS", "nextSwitchSimTimeS", "simTimeS"]
+    },
+    {
+      "key": "map",
+      "label": "SUMO 实时地图",
+      "contract": "visual.sumo-runtime-map/v1",
+      "kind": "map-overlay",
+      "persistence": "runtime",
+      "renderer": "sumo-runtime-map"
+    }
+  ],
+  "permissions": {
+    "readContracts": ["platform.scene/v1", "sumo.runtime-frame/v1"],
+    "commandKinds": []
+  },
+  "parameters": {
+    "schema": {"type": "object", "additionalProperties": false, "properties": {}},
+    "presets": [],
+    "fields": []
+  },
   "summary": {
     "input": "SUMO 车道与车辆运行状态",
+    "target": "场景车道、进口道与信号灯",
     "output": "排队车辆数、进口道排队、车道运行状态",
     "metric": "排队长度 / 车道状态"
-  },
-  "resultContracts": ["sumo-runtime-map", "lane-state-table"]
+  }
 }

@@ -208,17 +208,29 @@ def test_platform_rollover_keeps_perception_and_control_running() -> None:
         assert store.get_control_task(control_task_id).get("status") == "running"
         deadline = time.monotonic() + 5.0
         rebound_runtime = {}
+        aligned_run_id = ""
         while time.monotonic() < deadline:
             rebound_runtime = store.get_runtime(control_task_id)
+            active_stream = store._active_sumo_perception_stream(scene_id)
+            active_run_id = str(active_stream.get("runId") or "")
             if (
-                rebound_runtime.get("perceptionRunId") == next_run_id
+                active_run_id
+                and active_run_id != first_run_id
+                and rebound_runtime.get("perceptionRunId") == active_run_id
                 and rebound_runtime.get("controlRunId")
                 and rebound_runtime.get("controlRunId") != first_control_run_id
             ):
+                aligned_run_id = active_run_id
                 break
             time.sleep(0.1)
-        assert rebound_runtime.get("perceptionRunId") == next_run_id
-        assert rebound_runtime.get("controlRunId") != first_control_run_id
+        assert aligned_run_id, {
+            "firstObservedNextRunId": next_run_id,
+            "activePerceptionRunId": str(
+                store._active_sumo_perception_stream(scene_id).get("runId") or ""
+            ),
+            "runtime": rebound_runtime,
+        }
+        assert rebound_runtime.get("controlRunId") != first_control_run_id, rebound_runtime
         with store.connect() as conn:
             old_status = conn.execute(
                 "SELECT status FROM perception_stream_runs WHERE run_id = ?",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from .scene_map import build_scene_map_config
 from .sumo_adapter import SumoPackageService
 
 
@@ -46,15 +47,25 @@ class AdapterService:
         spatial_bindings = self.store.list_spatial_bindings(scene_id)
         semantic_objects = scene.get("semanticObjects") or {}
         readiness = self.readiness(scene, roadnet_asset, spatial_bindings, semantic_objects)
+        devices = scene.get("devices") or []
+        data_sources = scene.get("dataSources") or []
 
         return {
             "scene": scene,
             "roadnetAsset": roadnet_asset,
-            "devices": scene.get("devices") or [],
-            "dataSources": scene.get("dataSources") or [],
+            "devices": devices,
+            "dataSources": data_sources,
             "spatialBindings": spatial_bindings,
             "semanticObjects": semantic_objects,
             "readiness": readiness,
+            "mapConfig": build_scene_map_config(
+                scene,
+                roadnet_asset,
+                devices,
+                data_sources,
+                spatial_bindings,
+                semantic_objects,
+            ),
         }
 
     def build_scene_draft(self, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -70,6 +81,8 @@ class AdapterService:
             "sumoImportMode": "package-path",
             "sumoPackagePath": "",
             "sumoPackageFileName": "",
+            "coordinateMode": "auto",
+            "sourceCrs": "",
             "environmentType": "simulation",
             "dataSourceName": "",
             "dataSourceEndpoint": "",
@@ -127,6 +140,13 @@ class AdapterService:
         environment_type = str(draft.get("environmentType") or "simulation").strip()
         if environment_type not in {"real", "simulation"}:
             environment_type = "simulation"
+        coordinate_mode = str(draft.get("coordinateMode") or "auto").strip().lower()
+        if coordinate_mode not in {"auto", "wgs84", "local"}:
+            issues.append({"key": "coordinateMode", "level": "error", "message": "坐标模式只支持自动识别、WGS84 或局部坐标。"})
+            coordinate_mode = "auto"
+        source_crs = str(draft.get("sourceCrs") or "").strip()
+        if coordinate_mode == "wgs84" and source_crs and source_crs.upper() not in {"EPSG:4326", "OGC:CRS84", "CRS84"}:
+            issues.append({"key": "sourceCrs", "level": "error", "message": "第一版只接受已转换为 WGS84 的地理坐标。"})
 
         blocking = [item for item in issues if item.get("level") == "error"]
         return {
@@ -139,6 +159,8 @@ class AdapterService:
                 "roadnetFormat": roadnet_format,
                 "sumoImportMode": sumo_mode,
                 "environmentType": environment_type,
+                "coordinateMode": coordinate_mode,
+                "sourceCrs": source_crs,
             },
         }
 
@@ -315,7 +337,11 @@ class AdapterService:
             "environment": {
                 "type": environment_type,
                 "label": "仿真环境" if environment_type == "simulation" else "真实环境",
-            }
+            },
+            "mapPresentation": {
+                "coordinateMode": str(draft.get("coordinateMode") or "auto"),
+                "sourceCrs": str(draft.get("sourceCrs") or "").strip(),
+            },
         }
         if environment_type != "simulation" and not bool(draft.get("perceptionSumoEnabled")):
             return semantic

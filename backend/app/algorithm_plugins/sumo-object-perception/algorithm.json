@@ -1,20 +1,85 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "order": 10,
   "key": "sumo-object-perception",
   "version": "1.0.0",
   "name": "SUMO 对象感知算法",
+  "description": "从场景共享 TraCI 会话持续读取车辆对象状态，并输出统一对象记录和实时地图覆盖层。",
   "domain": "sense",
+  "tags": ["SUMO", "TraCI", "持续感知"],
   "taskTypes": [{"value": "object", "label": "对象感知"}],
   "runner": {
     "mode": "sensor-stream",
-    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin"
+    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin",
+    "sdkApiVersion": "1.0",
+    "isolation": "in-process",
+    "legacyStoreAccess": true,
+    "tickIntervalMs": 1000
   },
-  "parameters": {"presets": [], "fields": []},
+  "dataRequirements": [
+    {
+      "key": "scene",
+      "label": "仿真场景",
+      "contract": "platform.scene/v1",
+      "source": "scene",
+      "required": true,
+      "cardinality": "one",
+      "alignment": {"mode": "static", "clock": "simulation-time"}
+    },
+    {
+      "key": "sumoFrame",
+      "label": "TraCI 实时帧",
+      "contract": "sumo.runtime-frame/v1",
+      "source": "runtime",
+      "required": true,
+      "cardinality": "one",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "latest", "clock": "simulation-time"},
+      "fields": ["simTimeS", "vehicles", "signals", "laneStats"]
+    }
+  ],
+  "targets": [
+    {
+      "key": "vehicles",
+      "label": "场景车辆",
+      "entityType": "vehicle",
+      "selection": "data-query",
+      "cardinality": "many",
+      "required": true
+    }
+  ],
+  "outputs": [
+    {
+      "key": "objects",
+      "label": "车辆对象状态",
+      "contract": "perception.object-state/v1",
+      "kind": "perception-record",
+      "persistence": "sqlite",
+      "renderer": "object-table",
+      "fields": ["vehicleId", "edgeId", "laneId", "position", "speedMps", "angle", "simTimeS"]
+    },
+    {
+      "key": "map",
+      "label": "SUMO 实时地图",
+      "contract": "visual.sumo-runtime-map/v1",
+      "kind": "map-overlay",
+      "persistence": "runtime",
+      "renderer": "sumo-runtime-map"
+    }
+  ],
+  "permissions": {
+    "readContracts": ["platform.scene/v1", "sumo.runtime-frame/v1"],
+    "commandKinds": []
+  },
+  "parameters": {
+    "schema": {"type": "object", "additionalProperties": false, "properties": {}},
+    "presets": [],
+    "fields": []
+  },
   "summary": {
     "input": "SUMO TraCI 车辆状态",
+    "target": "场景内全部车辆与目标公交",
     "output": "车辆位置、速度、航向角、时间戳",
     "metric": "车辆数 / 刷新延迟"
-  },
-  "resultContracts": ["sumo-runtime-map", "object-table"]
+  }
 }

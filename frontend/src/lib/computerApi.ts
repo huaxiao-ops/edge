@@ -10,14 +10,65 @@ interface AlgorithmsEnvelope extends ComputerEnvelope {
   algorithms: ComputerAlgorithm[]
 }
 
-export interface ComputerAlgorithm extends AlgoEntry {
+export interface ComputerAlgorithm extends Omit<AlgoEntry, 'domain'> {
+  domain: AlgoEntry['domain'] | 'computer'
+  schemaVersion: number
   status: string
   implementation: string
   version: string
   runnerMode: 'sensor-stream' | 'control-stream' | 'batch'
+  runner?: {
+    mode: 'sensor-stream' | 'control-stream' | 'batch'
+    entrypoint: string
+    sdkApiVersion: string
+    legacyStoreAccess?: boolean
+  }
   taskTypes: Array<{ value: string; label: string }>
   resultContracts: string[]
   health: { ok?: boolean; message?: string }
+  dataRequirements: AlgorithmDataRequirement[]
+  targets: AlgorithmTarget[]
+  outputs: AlgorithmOutput[]
+  permissions: {
+    readContracts?: string[]
+    commandKinds?: string[]
+  }
+}
+
+export interface AlgorithmDataRequirement {
+  key: string
+  label: string
+  contract: string
+  source: string
+  required: boolean
+  cardinality: string
+  freshnessMs?: number
+  alignment: {
+    mode: string
+    windowMs?: number
+    clock?: string
+  }
+  fields?: string[]
+}
+
+export interface AlgorithmTarget {
+  key: string
+  label: string
+  entityType: string
+  selection: string
+  cardinality: string
+  required: boolean
+  capabilities?: string[]
+}
+
+export interface AlgorithmOutput {
+  key: string
+  label: string
+  contract: string
+  kind: string
+  persistence: string
+  renderer: string
+  fields?: string[]
 }
 
 export interface ComputerResource {
@@ -37,7 +88,7 @@ interface ResourcesEnvelope extends ComputerEnvelope {
 export interface ComputerRunner {
   key: string
   name: string
-  kind: 'perception' | 'control'
+  kind: 'perception' | 'control' | 'batch'
   algorithmKey: string
   status: string
   implementation: string
@@ -52,6 +103,7 @@ export interface ComputerRunner {
   }
   paramsHint: {
     input: string
+    target: string
     output: string
     metric: string
   }
@@ -108,7 +160,20 @@ export interface ComputerPageView {
     label: string
     raw: ComputerWorkerStatus
   }
-  algorithms: Array<ComputerAlgorithm & { domainLabel: string; summary: string; detail: string }>
+  algorithms: Array<
+    ComputerAlgorithm & {
+      domainLabel: string
+      summary: string
+      detail: string
+      integrationMode: string
+      contractSummary: {
+        data: string[]
+        targets: string[]
+        outputs: string[]
+        commands: string[]
+      }
+    }
+  >
   resources: Array<ComputerResource & { summary: string; detail: string }>
   runners: Array<ComputerRunner & { kindLabel: string; summary: string; detail: string }>
   jobs: Array<ComputerJob & { title: string; summary: string; detail: string }>

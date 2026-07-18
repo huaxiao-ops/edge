@@ -1,20 +1,102 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "order": 30,
   "key": "sumo-event-perception",
   "version": "1.0.0",
   "name": "虚拟站台进出算法",
+  "description": "在共享 SUMO 会话中识别车辆进入和离开虚拟站区域的时刻。",
   "domain": "sense",
+  "tags": ["SUMO", "事件感知", "虚拟站"],
   "taskTypes": [{"value": "event", "label": "事件感知"}],
   "runner": {
     "mode": "sensor-stream",
-    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin"
+    "entrypoint": "app.algorithm_plugins.runtime:SumoPerceptionPlugin",
+    "sdkApiVersion": "1.0",
+    "isolation": "in-process",
+    "legacyStoreAccess": true,
+    "tickIntervalMs": 1000
   },
-  "parameters": {"presets": [], "fields": []},
+  "dataRequirements": [
+    {
+      "key": "scene",
+      "label": "仿真场景",
+      "contract": "platform.scene/v1",
+      "source": "scene",
+      "required": true,
+      "cardinality": "one",
+      "alignment": {"mode": "static", "clock": "simulation-time"}
+    },
+    {
+      "key": "sumoFrame",
+      "label": "TraCI 实时帧",
+      "contract": "sumo.runtime-frame/v1",
+      "source": "runtime",
+      "required": true,
+      "cardinality": "one",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "latest", "clock": "simulation-time"},
+      "fields": ["simTimeS", "vehicles"]
+    },
+    {
+      "key": "virtualStations",
+      "label": "虚拟站空间绑定",
+      "contract": "platform.spatial-binding/v1",
+      "source": "scene",
+      "required": true,
+      "cardinality": "one-or-more",
+      "alignment": {"mode": "static", "clock": "simulation-time"}
+    }
+  ],
+  "targets": [
+    {
+      "key": "virtualStations",
+      "label": "虚拟站区域",
+      "entityType": "spatial-binding",
+      "selection": "scene-binding",
+      "cardinality": "one-or-more",
+      "required": true
+    },
+    {
+      "key": "vehicles",
+      "label": "经过车辆",
+      "entityType": "vehicle",
+      "selection": "data-query",
+      "cardinality": "many",
+      "required": true
+    }
+  ],
+  "outputs": [
+    {
+      "key": "events",
+      "label": "虚拟站进出事件",
+      "contract": "perception.event/v1",
+      "kind": "event",
+      "persistence": "sqlite",
+      "renderer": "event-table",
+      "fields": ["eventId", "vehicleId", "eventType", "stationId", "simTimeS"]
+    },
+    {
+      "key": "map",
+      "label": "SUMO 实时地图",
+      "contract": "visual.sumo-runtime-map/v1",
+      "kind": "map-overlay",
+      "persistence": "runtime",
+      "renderer": "sumo-runtime-map"
+    }
+  ],
+  "permissions": {
+    "readContracts": ["platform.scene/v1", "sumo.runtime-frame/v1", "platform.spatial-binding/v1"],
+    "commandKinds": []
+  },
+  "parameters": {
+    "schema": {"type": "object", "additionalProperties": false, "properties": {}},
+    "presets": [],
+    "fields": []
+  },
   "summary": {
     "input": "SUMO 虚拟站与车辆轨迹",
+    "target": "虚拟站区域内的目标车辆",
     "output": "进入虚拟站时刻、离开虚拟站时刻",
     "metric": "事件时刻 / 时间一致性"
-  },
-  "resultContracts": ["sumo-runtime-map", "event-table"]
+  }
 }

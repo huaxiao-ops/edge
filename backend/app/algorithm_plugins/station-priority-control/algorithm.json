@@ -1,16 +1,163 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "order": 10,
   "key": "station-priority-control",
   "version": "3.03.0",
   "name": "进出站保障控制",
+  "description": "持续消费同场景感知快照，对目标公交执行驻站等待、速度引导和 J9 信号绿延。",
   "domain": "control",
+  "tags": ["公交优先", "进出站保障", "持续控制"],
   "taskTypes": [{"value": "station-priority", "label": "进出站保障"}],
   "runner": {
     "mode": "control-stream",
-    "entrypoint": "app.algorithm_plugins.runtime:StationPriorityPlugin"
+    "entrypoint": "app.algorithm_plugins.runtime:StationPriorityPlugin",
+    "sdkApiVersion": "1.0",
+    "isolation": "in-process",
+    "legacyStoreAccess": true,
+    "tickIntervalMs": 1000
+  },
+  "dataRequirements": [
+    {
+      "key": "objects",
+      "label": "车辆对象状态",
+      "contract": "perception.object-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    },
+    {
+      "key": "motions",
+      "label": "车辆运动状态",
+      "contract": "perception.motion-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    },
+    {
+      "key": "lanes",
+      "label": "车道状态",
+      "contract": "perception.lane-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    },
+    {
+      "key": "events",
+      "label": "虚拟站事件",
+      "contract": "perception.event/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "many",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "latest-before", "windowMs": 300000, "clock": "simulation-time"}
+    },
+    {
+      "key": "signals",
+      "label": "实时信号状态",
+      "contract": "perception.signal-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    }
+  ],
+  "targets": [
+    {
+      "key": "targetBuses",
+      "label": "目标公交",
+      "entityType": "bus",
+      "selection": "data-query",
+      "cardinality": "one-or-more",
+      "required": true
+    },
+    {
+      "key": "virtualStation",
+      "label": "进出站虚拟站",
+      "entityType": "bus-stop",
+      "selection": "scene-binding",
+      "cardinality": "one",
+      "required": true
+    },
+    {
+      "key": "prioritySignal",
+      "label": "J9 优先信号",
+      "entityType": "signal",
+      "selection": "scene-binding",
+      "cardinality": "one",
+      "required": true,
+      "capabilities": ["signal_control"]
+    }
+  ],
+  "outputs": [
+    {
+      "key": "commands",
+      "label": "公交保障控制指令",
+      "contract": "control.command/v1",
+      "kind": "control-command",
+      "persistence": "sqlite",
+      "renderer": "control-command-stream",
+      "fields": ["decisionId", "commandKind", "vehicleId", "targetId", "simTimeS", "executionStatus", "feedback"]
+    },
+    {
+      "key": "metrics",
+      "label": "进出站保障效果",
+      "contract": "control.metric/v1",
+      "kind": "metric",
+      "persistence": "sqlite",
+      "renderer": "metric-table"
+    },
+    {
+      "key": "map",
+      "label": "SUMO 实时地图",
+      "contract": "visual.sumo-runtime-map/v1",
+      "kind": "map-overlay",
+      "persistence": "runtime",
+      "renderer": "sumo-runtime-map"
+    }
+  ],
+  "permissions": {
+    "readContracts": [
+      "perception.object-state/v1",
+      "perception.motion-state/v1",
+      "perception.lane-state/v1",
+      "perception.event/v1",
+      "perception.signal-state/v1"
+    ],
+    "commandKinds": [
+      "signal.green-extension",
+      "signal.phase-duration",
+      "vehicle.speed-guidance",
+      "vehicle.station-hold"
+    ]
   },
   "parameters": {
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "onTimeMinS": {"type": "number", "minimum": 0, "maximum": 600},
+        "onTimeMaxS": {"type": "number", "minimum": 0, "maximum": 600},
+        "targetHeadwayS": {"type": "number", "minimum": 0, "maximum": 600},
+        "holdMinExecuteS": {"type": "number", "minimum": 0, "maximum": 120},
+        "holdMaxExtraTotalS": {"type": "number", "minimum": 0, "maximum": 180},
+        "greenExtensionSeconds": {"type": "number", "minimum": 0, "maximum": 30},
+        "greenCountdownNoRequestS": {"type": "number", "minimum": 0, "maximum": 60},
+        "earlySpeedMinKph": {"type": "number", "minimum": 0, "maximum": 80},
+        "earlySpeedMaxKph": {"type": "number", "minimum": 0, "maximum": 80},
+        "lateSpeedMinKph": {"type": "number", "minimum": 0, "maximum": 80},
+        "lateSpeedMaxKph": {"type": "number", "minimum": 0, "maximum": 80},
+        "requestLeadMinS": {"type": "number", "minimum": 0, "maximum": 120},
+        "requestLeadMaxS": {"type": "number", "minimum": 0, "maximum": 180},
+        "ackTimeoutSeconds": {"type": "number", "minimum": 0, "maximum": 180}
+      }
+    },
     "presets": [
       {
         "key": "station-priority-standard",
@@ -95,6 +242,7 @@
   },
   "summary": {
     "input": "持续感知 SQLite 快照",
+    "target": "目标公交、进出站虚拟站与 J9 优先信号",
     "output": "信号优先指令与保障效果",
     "metric": "延误降低 / 指令命中率"
   },
@@ -119,6 +267,5 @@
       {"label": "3", "title": "指令生成", "detail": "绿灯延长"},
       {"label": "4", "title": "指令下发", "detail": "信号控制"}
     ]
-  },
-  "resultContracts": ["sumo-runtime-map", "control-command-stream", "metric-table"]
+  }
 }

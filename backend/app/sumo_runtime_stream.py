@@ -260,13 +260,21 @@ class SceneSumoRuntime:
             if subscription in self.subscribers:
                 self.subscribers.remove(subscription)
 
-    def extend_green(self, signal_id: str, target_phase: int, requested_seconds: int, timeout: float = 3.0) -> Dict[str, Any]:
+    def extend_green(
+        self,
+        signal_id: str,
+        target_phase: int,
+        requested_seconds: int,
+        command_key: str = "",
+        timeout: float = 3.0,
+    ) -> Dict[str, Any]:
         return self._submit_control(
             {
                 "action": "extend-green",
                 "signalId": str(signal_id or ""),
                 "targetPhase": int(target_phase),
                 "requestedSeconds": int(requested_seconds),
+                "commandKey": str(command_key or ""),
             },
             timeout,
         )
@@ -929,12 +937,19 @@ class SumoRuntimeManager:
         with worker.lock:
             return dict(worker.latest_frame)
 
-    def extend_green(self, scene_id: int, signal_id: str, target_phase: int, requested_seconds: int) -> Dict[str, Any]:
+    def extend_green(
+        self,
+        scene_id: int,
+        signal_id: str,
+        target_phase: int,
+        requested_seconds: int,
+        command_key: str = "",
+    ) -> Dict[str, Any]:
         with self.lock:
             worker = self.workers.get(int(scene_id))
         if not worker or not worker.thread.is_alive():
             raise ValueError("当前场景没有运行中的 SUMO 感知流。")
-        return worker.extend_green(signal_id, target_phase, requested_seconds)
+        return worker.extend_green(signal_id, target_phase, requested_seconds, command_key)
 
     def set_phase_duration(
         self,

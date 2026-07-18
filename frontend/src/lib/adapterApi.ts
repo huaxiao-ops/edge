@@ -22,6 +22,72 @@ export interface SceneContext {
   spatialBindings: SceneSpatialBinding[]
   semanticObjects: Record<string, unknown>
   readiness: AdapterReadiness
+  mapConfig: SceneMapConfig
+}
+
+export interface SceneMapFeatureCollection {
+  type: 'FeatureCollection'
+  features: Array<{
+    type: 'Feature'
+    id?: string | number
+    geometry: Record<string, unknown>
+    properties: Record<string, unknown>
+  }>
+}
+
+export interface SceneMapSource {
+  url?: string
+  data?: SceneMapFeatureCollection
+  type?: 'FeatureCollection'
+  features?: SceneMapFeatureCollection['features']
+}
+
+export interface SceneMapConfig {
+  schemaVersion: number
+  engine: 'maplibre'
+  coordinateReference: {
+    kind: 'wgs84' | 'local'
+    units: string
+    sourceCrs?: string
+    label: string
+  }
+  bounds: [number, number, number, number]
+  displayTransform: {
+    type: 'identity' | 'affine'
+    sourceBounds: [number, number, number, number]
+    displayBounds: [number, number, number, number]
+  }
+  sources: {
+    roads: SceneMapSource
+    areas: SceneMapSource
+    nodes: SceneMapSource
+  }
+  features: {
+    devices: SceneMapFeatureCollection
+    dataSources: SceneMapFeatureCollection
+    bindings: SceneMapFeatureCollection
+    coverage: SceneMapFeatureCollection
+    semanticObjects: SceneMapFeatureCollection
+  }
+  capabilities: {
+    selectRoadElement: boolean
+    placeBinding: boolean
+    drawCoverage: boolean
+    coverageTypes: Array<'Polygon' | 'Circle' | 'Sector'>
+    basemap: boolean
+  }
+  basemap: {
+    available: boolean
+    enabled: boolean
+    styleUrl: string
+    tileUrl: string
+  }
+  status: {
+    deviceCount: number
+    dataSourceCount: number
+    bindingCount: number
+    unboundDeviceCount: number
+  }
 }
 
 export interface AdapterScenePageView {
@@ -112,6 +178,8 @@ export interface AdapterSceneDraft {
   sumoImportMode: 'package-path' | 'package-zip' | 'net-file'
   sumoPackagePath: string
   sumoPackageFileName: string
+  coordinateMode: 'auto' | 'wgs84' | 'local'
+  sourceCrs: string
   environmentType: 'real' | 'simulation'
   dataSourceName: string
   dataSourceEndpoint: string
@@ -150,6 +218,8 @@ export interface AdapterSceneDraftCheckInput {
   sumoPackagePath?: string
   sumoPackageFileName?: string
   sumoPackageFileSelected?: boolean
+  coordinateMode?: 'auto' | 'wgs84' | 'local'
+  sourceCrs?: string
   environmentType?: 'real' | 'simulation'
   dataSourceName?: string
   dataSourceEndpoint?: string
@@ -519,12 +589,16 @@ export async function convertRoadnetAsset(input: {
   roadnetId: RoadnetId
   name: string
   format: SupportedRoadnetFormat
+  coordinateMode?: 'auto' | 'wgs84' | 'local'
+  sourceCrs?: string
 }) {
   const formData = new FormData()
   formData.append('roadnetFile', input.file)
   formData.append('roadnetId', input.roadnetId)
   formData.append('name', input.name)
   formData.append('format', input.format)
+  formData.append('coordinateMode', input.coordinateMode ?? 'auto')
+  formData.append('sourceCrs', input.sourceCrs ?? '')
   const payload = await requestAdapter<RoadnetAssetEnvelope>('/api/adapter/roadnets/convert', {
     method: 'POST',
     body: formData,

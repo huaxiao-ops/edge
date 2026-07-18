@@ -14,6 +14,8 @@ from urllib.parse import quote, urlparse
 
 from . import seed
 from .algorithm_catalog import AlgorithmManifestError, get_algorithm_catalog
+from .algorithm_services import build_algorithm_services
+from .algorithm_sdk import AlgorithmDataUnavailable
 from .computer import build_runner_registry, execute_runner, initial_job_result, started_job_result
 from .config import SCENE_ROADNET_OPTIONS
 from .control_runtime_log_writer import ControlRuntimeLogWriter
@@ -272,7 +274,8 @@ class PlatformStore:
                     cursor INTEGER NOT NULL DEFAULT -1,
                     source TEXT NOT NULL,
                     error TEXT,
-                    latest_frame_json TEXT
+                    latest_frame_json TEXT,
+                    runtime_json TEXT NOT NULL DEFAULT '{}'
                 );
                 CREATE TABLE IF NOT EXISTS control_commands (
                     command_id TEXT PRIMARY KEY,
@@ -414,6 +417,7 @@ class PlatformStore:
             self._ensure_column(conn, "algorithms", "source", "TEXT NOT NULL DEFAULT 'legacy'")
             self._ensure_column(conn, "algorithms", "enabled", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(conn, "algorithms", "last_seen_at", "TEXT")
+            self._ensure_column(conn, "task_runtime", "runtime_json", "TEXT NOT NULL DEFAULT '{}'")
             conn.execute(
                 "UPDATE control_tasks SET type_name = '节点保障' WHERE type_name IN ('站点保障', 'site-priority')"
             )
@@ -640,7 +644,15 @@ class PlatformStore:
         source_roadnet_format = str(scene.get("roadnetFormat") or "")
         scene = self._normalize_scene_for_write(scene)
         if not asset:
-            asset = build_uploaded_roadnet_asset(saved_path, roadnet_id, str(scene.get("name") or roadnet_id), source_roadnet_format or str(scene.get("roadnetFormat") or ""))
+            map_presentation = ((scene.get("semanticObjects") or {}).get("mapPresentation") or {})
+            asset = build_uploaded_roadnet_asset(
+                saved_path,
+                roadnet_id,
+                str(scene.get("name") or roadnet_id),
+                source_roadnet_format or str(scene.get("roadnetFormat") or ""),
+                coordinate_mode=str(map_presentation.get("coordinateMode") or "auto"),
+                source_crs=str(map_presentation.get("sourceCrs") or ""),
+            )
         if source_roadnet_format == "sumo" or saved_path.name.endswith(".net.xml"):
             from .sumo_adapter import SUMO_CONVERTED_ROADNET_FORMAT, SUMO_CONVERTED_ROADNET_LABEL
 
@@ -1209,8 +1221,12 @@ class PlatformStore:
             return [self._spatial_binding_from_row(row) for row in rows]
 
     def add_spatial_binding(self, scene_id: int, binding: Dict[str, Any]) -> Dict[str, Any]:
-        if not self.get_scene(scene_id):
+        scene = self.get_scene(scene_id)
+        if not scene:
             raise ValueError("场景不存在。")
+        from .scene_map import validate_spatial_binding
+
+        binding = validate_spatial_binding(scene, self.get_roadnet_asset(str(scene.get("roadnetId") or "")), binding)
         binding["id"] = self.unique_spatial_binding_id(scene_id, str(binding.get("id") or binding.get("label") or "binding"))
         with self.connect() as conn:
             self._insert_spatial_binding(conn, scene_id, binding)
@@ -1221,6 +1237,12 @@ class PlatformStore:
         if not current:
             raise ValueError("空间绑定不存在。")
         merged = {**current, **patch, "id": binding_id, "sceneId": scene_id}
+        scene = self.get_scene(scene_id)
+        if not scene:
+            raise ValueError("场景不存在。")
+        from .scene_map import validate_spatial_binding
+
+        merged = validate_spatial_binding(scene, self.get_roadnet_asset(str(scene.get("roadnetId") or "")), merged)
         with self.connect() as conn:
             self._insert_spatial_binding(conn, scene_id, merged)
         return self.get_spatial_binding(scene_id, binding_id) or merged
@@ -1417,6 +1439,32 @@ class PlatformStore:
         if supported_types and type_name not in supported_types:
             raise ValueError("当前算法不支持任务类型「%s」。" % type_name)
 
+    def _algorithm_plugin_context(self, key: str, **payload: Any) -> Dict[str, Any]:
+        manifest = self.algorithm_catalog.get(str(key or ""))
+        if not manifest:
+            raise ValueError("算法未在后端 Catalog 注册：%s" % key)
+        task = payload.get("task") if isinstance(payload.get("task"), dict) else {}
+        scene = payload.get("scene") if isinstance(payload.get("scene"), dict) else {}
+        runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
+        frame = payload.get("frame") if isinstance(payload.get("frame"), dict) else {}
+        job = payload.get("job") if isinstance(payload.get("job"), dict) else {}
+        context = {
+            **payload,
+            "manifest": manifest,
+            "services": build_algorithm_services(
+                self,
+                manifest,
+                task=task,
+                scene=scene,
+                runtime=runtime,
+                frame=frame,
+                job=job,
+            ),
+        }
+        if bool((manifest.get("runner") or {}).get("legacyStoreAccess")):
+            context["store"] = self
+        return context
+
     def _normalize_parameter_values(self, values: Dict[str, Any]) -> Dict[str, float]:
         normalized: Dict[str, float] = {}
         for key, value in (values or {}).items():
@@ -1578,6 +1626,12 @@ class PlatformStore:
         if not manifest:
             raise ValueError("算法不存在。")
         return manifest
+
+    def algorithm_manifest_schema(self) -> Dict[str, Any]:
+        try:
+            return self.algorithm_catalog.schema_document()
+        except AlgorithmManifestError as exc:
+            raise ValueError(str(exc)) from exc
 
     def validate_algorithm(self, key: str) -> Dict[str, Any]:
         try:
@@ -1837,7 +1891,13 @@ class PlatformStore:
         plugin = self.algorithm_catalog.plugin(str(algorithm.get("key") or ""))
         if str(algorithm.get("runnerMode") or "") == "batch" and plugin is not None:
             try:
-                result = plugin.start({"store": self, "job": job, "algorithm": algorithm})
+                result = plugin.start(
+                    self._algorithm_plugin_context(
+                        str(algorithm.get("key") or ""),
+                        job=job,
+                        algorithm=algorithm,
+                    )
+                )
             except Exception as exc:
                 return {"ok": False, "summary": "批处理插件执行失败：%s" % exc, "artifacts": []}
             if isinstance(result, dict):
@@ -2031,7 +2091,17 @@ class PlatformStore:
         manifest = self.algorithm_catalog.get(str(task.get("algoKey") or ""))
         plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
         if manifest and manifest.get("runnerMode") == "sensor-stream" and plugin is not None:
-            return plugin.start({"store": self, "task": task, "scene": scene, "binding": binding})
+            if not bool((manifest.get("runner") or {}).get("legacyStoreAccess")):
+                return self._start_mode_sensor_plugin(task, scene or {}, binding, manifest, plugin)
+            return plugin.start(
+                self._algorithm_plugin_context(
+                    str(task.get("algoKey") or ""),
+                    task=task,
+                    scene=scene or {},
+                    binding=binding,
+                    runtime=self.get_runtime(task_id),
+                )
+            )
         task = self.update_sensor_task(task_id, {"status": "running"})
         computer_job = self._run_computer_job_for_sensor_task(task, binding)
         if computer_job.get("status") not in {"succeeded", "done", "queued", "running"}:
@@ -2629,18 +2699,27 @@ class PlatformStore:
         elif self._is_section_priority_control_task(task, scene):
             callback = lambda: self._tick_section_priority_control_task(task, scene, runtime)
         result = plugin.tick(
-            {
-                "store": self,
-                "task": task,
-                "scene": scene,
-                "runtime": runtime,
-                "frame": frame or {},
-                "tick": callback,
-            }
+            self._algorithm_plugin_context(
+                key,
+                task=task,
+                scene=scene,
+                runtime=runtime,
+                frame=frame or {},
+                tick=callback,
+            )
         )
-        if isinstance(result, dict) and result.get("taskId") == task.get("id"):
-            self._save_runtime(result)
-            return result
+        if isinstance(result, dict):
+            next_runtime = {
+                **runtime,
+                **result,
+                "taskId": int(task.get("id") or runtime.get("taskId") or 0),
+                "updatedAt": now_ms(),
+            }
+            for key_name in ("controlRunId", "perceptionRunId"):
+                if runtime.get(key_name):
+                    next_runtime[key_name] = runtime.get(key_name)
+            self._save_runtime(next_runtime)
+            return next_runtime
         return runtime
 
     def _stop_control_plugin(self, task: Dict[str, Any], runtime: Dict[str, Any]) -> Dict[str, Any]:
@@ -2656,12 +2735,13 @@ class PlatformStore:
         if plugin is None:
             return stop_builtin_runtime()
         result = plugin.stop(
-            {
-                "store": self,
-                "task": task,
-                "runtime": runtime,
-                "stop": stop_builtin_runtime,
-            }
+            self._algorithm_plugin_context(
+                key,
+                task=task,
+                scene=self.get_scene(int(task.get("sceneId") or 0)) or {},
+                runtime=runtime,
+                stop=stop_builtin_runtime,
+            )
         )
         return result if isinstance(result, dict) else {}
 
@@ -3092,7 +3172,15 @@ class PlatformStore:
             return {}
 
         if plugin is not None:
-            plugin.stop({"store": self, "task": task, "scene": scene, "stop": stop_runtime})
+            plugin.stop(
+                self._algorithm_plugin_context(
+                    str(task.get("algoKey") or ""),
+                    task=task,
+                    scene=scene or {},
+                    runtime=self.get_runtime(task_id),
+                    stop=stop_runtime,
+                )
+            )
         else:
             stop_runtime()
         self.update_sensor_task(task_id, {"status": "ready"})
@@ -3121,6 +3209,7 @@ class PlatformStore:
         try:
             self._ensure_no_other_running_control_task(task)
             self._ensure_control_perception_prerequisites(task, scene)
+            self._ensure_manifest_data_requirements(task, scene or {})
         except ValueError as exc:
             runtime = self._save_control_task_start_error(task_id, str(exc))
             raise ValueError(runtime["error"])
@@ -3128,7 +3217,17 @@ class PlatformStore:
         manifest = self.algorithm_catalog.get(str(task.get("algoKey") or ""))
         plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
         if manifest and manifest.get("runnerMode") == "control-stream" and plugin is not None:
-            return plugin.start({"store": self, "task": task, "scene": scene, "binding": binding})
+            if not bool((manifest.get("runner") or {}).get("legacyStoreAccess")):
+                return self._start_mode_control_plugin(task, scene or {}, binding, manifest, plugin)
+            return plugin.start(
+                self._algorithm_plugin_context(
+                    str(task.get("algoKey") or ""),
+                    task=task,
+                    scene=scene or {},
+                    binding=binding,
+                    runtime=self.get_runtime(task_id),
+                )
+            )
         computer_job = self._run_computer_job_for_control_task(task, binding)
         control_command = self._create_control_command_for_control_task(task, binding, computer_job)
         signal_frame = self._attach_computer_job_to_frame(binding.get("signal"), computer_job)
@@ -3160,10 +3259,9 @@ class PlatformStore:
         binding = resolve_control_task_runtime(task, scene)
         if not binding["runnable"]:
             return str(binding.get("issue") or "控制任务无法运行。")
-        if not (self._is_station_priority_control_task(task, scene) or self._is_section_priority_control_task(task, scene)):
-            return ""
         try:
             self._ensure_control_perception_prerequisites(task, scene)
+            self._ensure_manifest_data_requirements(task, scene or {})
         except ValueError as exc:
             return str(exc)
         return ""
@@ -3199,21 +3297,50 @@ class PlatformStore:
                 )
 
     def _ensure_control_perception_prerequisites(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> None:
-        if not (self._is_station_priority_control_task(task, scene) or self._is_section_priority_control_task(task, scene)):
+        manifest = self.algorithm_catalog.get(str(task.get("algoKey") or "")) or {}
+        requires_perception_stream = any(
+            str(item.get("source") or "") == "perception-stream" and bool(item.get("required"))
+            for item in manifest.get("dataRequirements") or []
+            if isinstance(item, dict)
+        )
+        if not requires_perception_stream:
             return
         if not scene or not task.get("sceneId"):
             raise ValueError("控制任务启动前需要先选择对应场景。")
-        issues = self._control_perception_prerequisite_issues(int(task["sceneId"]))
+        required_contracts = {
+            str(item.get("contract") or "")
+            for item in manifest.get("dataRequirements") or []
+            if isinstance(item, dict)
+            and str(item.get("source") or "") == "perception-stream"
+            and bool(item.get("required"))
+        }
+        issues = self._control_perception_prerequisite_issues(int(task["sceneId"]), required_contracts)
         if issues:
             raise ValueError(
                 "控制任务启动前需要先启动该场景的对象感知、事件感知、状态感知任务。未就绪：%s。"
                 % "、".join(issues)
             )
 
-    def _control_perception_prerequisite_issues(self, scene_id: int) -> List[str]:
+    def _control_perception_prerequisite_issues(
+        self,
+        scene_id: int,
+        required_contracts: Optional[set] = None,
+    ) -> List[str]:
         tasks = [task for task in self.list_sensor_tasks() if str(task.get("sceneId") or "") == str(scene_id)]
         issues: List[str] = []
-        for label, algo_key in CONTROL_REQUIRED_PERCEPTIONS:
+        contract_tasks = {
+            "perception.object-state/v1": ("对象感知", "sumo-object-perception"),
+            "perception.motion-state/v1": ("对象感知", "sumo-object-perception"),
+            "perception.event/v1": ("事件感知", "sumo-event-perception"),
+            "perception.lane-state/v1": ("状态感知", "sumo-state-perception"),
+            "perception.signal-state/v1": ("状态感知", "sumo-state-perception"),
+        }
+        required_pairs = []
+        for contract in sorted(required_contracts or contract_tasks.keys()):
+            pair = contract_tasks.get(contract)
+            if pair and pair not in required_pairs:
+                required_pairs.append(pair)
+        for label, algo_key in required_pairs:
             candidates = [
                 task
                 for task in tasks
@@ -3230,6 +3357,159 @@ class PlatformStore:
         elif not self._sumo_stream_has_snapshot(str(stream.get("runId") or "")):
             issues.append("SUMO感知流尚无有效帧")
         return issues
+
+    def _ensure_manifest_data_requirements(self, task: Dict[str, Any], scene: Dict[str, Any]) -> None:
+        manifest = self.algorithm_catalog.get(str(task.get("algoKey") or "")) or {}
+        requirements = [
+            dict(item)
+            for item in manifest.get("dataRequirements") or []
+            if isinstance(item, dict) and bool(item.get("required"))
+        ]
+        if not requirements:
+            return
+        scene_id = int(scene.get("id") or task.get("sceneId") or 0)
+        stream = self._fresh_sumo_perception_stream(scene_id) if scene_id else {}
+        frame = self.sumo_runtime.latest(scene_id) if scene_id else {}
+        runtime = {
+            "taskId": int(task.get("id") or 0),
+            "perceptionRunId": str((stream or {}).get("runId") or frame.get("runId") or ""),
+            "currentSimTimeS": frame.get("simTimeS") or (stream or {}).get("simTimeS") or 0,
+        }
+        services = build_algorithm_services(
+            self,
+            manifest,
+            task=task,
+            scene=scene,
+            runtime=runtime,
+            frame=frame,
+        )
+        for requirement in requirements:
+            contract = str(requirement.get("contract") or "")
+            try:
+                services.data.read(contract)
+            except (AlgorithmDataUnavailable, PermissionError, ValueError) as exc:
+                raise ValueError(
+                    "算法输入未就绪：%s（%s）"
+                    % (requirement.get("label") or contract, exc)
+                ) from exc
+
+    def _start_mode_sensor_plugin(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        binding: Dict[str, Any],
+        manifest: Dict[str, Any],
+        plugin: Any,
+    ) -> Dict[str, Any]:
+        task_id = int(task.get("id") or 0)
+        now = now_ms()
+        task = self.update_sensor_task(task_id, {"status": "running"})
+        runtime = {
+            "taskId": task_id,
+            "status": "running",
+            "startedAt": now,
+            "updatedAt": now,
+            "stoppedAt": None,
+            "cursor": -1,
+            "source": "algorithm-plugin",
+            "error": "",
+            "perceptionRunId": "sensor-plugin-%s-%s" % (task_id, now),
+            "binding": binding,
+        }
+        self._save_runtime(runtime)
+        try:
+            result = plugin.start(
+                self._algorithm_plugin_context(
+                    str(manifest.get("key") or ""),
+                    task=task,
+                    scene=scene,
+                    binding=binding,
+                    runtime=runtime,
+                )
+            )
+            if isinstance(result, dict):
+                runtime.update(result)
+            runtime.update({"taskId": task_id, "status": "running", "updatedAt": now_ms()})
+            self._save_runtime(runtime)
+            return runtime
+        except Exception as exc:
+            self.update_sensor_task(task_id, {"status": "ready"})
+            runtime.update(
+                {
+                    "status": "ready",
+                    "updatedAt": now_ms(),
+                    "stoppedAt": now_ms(),
+                    "error": "感知算法插件启动失败：%s" % exc,
+                }
+            )
+            self._save_runtime(runtime)
+            raise ValueError(runtime["error"]) from exc
+
+    def _start_mode_control_plugin(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        binding: Dict[str, Any],
+        manifest: Dict[str, Any],
+        plugin: Any,
+    ) -> Dict[str, Any]:
+        task_id = int(task.get("id") or 0)
+        now = now_ms()
+        stream = self._fresh_sumo_perception_stream(int(scene.get("id") or 0))
+        frame = self.sumo_runtime.latest(int(scene.get("id") or 0))
+        runtime = {
+            "taskId": task_id,
+            "status": "running",
+            "startedAt": now,
+            "updatedAt": now,
+            "stoppedAt": None,
+            "cursor": -1,
+            "source": "algorithm-plugin",
+            "error": "",
+            "runStatus": "running",
+            "controlRunId": "control-plugin-%s-%s" % (task_id, now),
+            "perceptionRunId": str((stream or {}).get("runId") or frame.get("runId") or ""),
+            "currentSimTimeS": frame.get("simTimeS") or (stream or {}).get("simTimeS") or 0,
+            "binding": binding,
+        }
+        self._save_runtime(runtime)
+        try:
+            result = plugin.start(
+                self._algorithm_plugin_context(
+                    str(manifest.get("key") or ""),
+                    task=task,
+                    scene=scene,
+                    binding=binding,
+                    runtime=runtime,
+                    frame=frame,
+                )
+            )
+            if isinstance(result, dict):
+                runtime.update(result)
+            runtime.update(
+                {
+                    "taskId": task_id,
+                    "status": "running",
+                    "updatedAt": now_ms(),
+                    "controlRunId": runtime.get("controlRunId") or "control-plugin-%s-%s" % (task_id, now),
+                    "perceptionRunId": runtime.get("perceptionRunId") or str((stream or {}).get("runId") or ""),
+                }
+            )
+            self._save_runtime(runtime)
+            return runtime
+        except Exception as exc:
+            self.update_control_task(task_id, {"status": "ready"})
+            runtime.update(
+                {
+                    "status": "ready",
+                    "updatedAt": now_ms(),
+                    "stoppedAt": now_ms(),
+                    "runStatus": "error",
+                    "error": "控制算法插件启动失败：%s" % exc,
+                }
+            )
+            self._save_runtime(runtime)
+            raise ValueError(runtime["error"]) from exc
 
     def _sensor_task_has_started(self, task: Dict[str, Any]) -> bool:
         status = str(task.get("status") or "").lower()
@@ -3545,13 +3825,13 @@ class PlatformStore:
         plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
         if plugin is not None:
             snapshot = plugin.snapshot(
-                {
-                    "store": self,
-                    "task": task,
-                    "scene": scene,
-                    "runtime": runtime,
-                    "snapshot": lambda: runtime,
-                }
+                self._algorithm_plugin_context(
+                    str(task.get("algoKey") or ""),
+                    task=task,
+                    scene=scene or {},
+                    runtime=runtime,
+                    snapshot=lambda: runtime,
+                )
             )
             if isinstance(snapshot, dict):
                 runtime = snapshot
@@ -5419,7 +5699,9 @@ class PlatformStore:
                 "source": "none",
                 "error": "",
             }
+        runtime_extra = json_loads(row["runtime_json"], {}) if "runtime_json" in row.keys() else {}
         runtime = {
+            **(runtime_extra if isinstance(runtime_extra, dict) else {}),
             "taskId": row["task_id"],
             "status": row["status"],
             "startedAt": row["started_at"],
@@ -6693,11 +6975,26 @@ class PlatformStore:
         return frame
 
     def _save_runtime(self, runtime: Dict[str, Any]) -> None:
+        fixed_keys = {
+            "taskId",
+            "status",
+            "startedAt",
+            "updatedAt",
+            "stoppedAt",
+            "cursor",
+            "source",
+            "error",
+            "latestFrame",
+        }
+        runtime_extra = {key: value for key, value in runtime.items() if key not in fixed_keys}
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO task_runtime(task_id, status, started_at, updated_at, stopped_at, cursor, source, error, latest_frame_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO task_runtime(
+                    task_id, status, started_at, updated_at, stopped_at, cursor,
+                    source, error, latest_frame_json, runtime_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     runtime["taskId"],
@@ -6709,6 +7006,7 @@ class PlatformStore:
                     runtime.get("source") or "none",
                     runtime.get("error") or "",
                     json_dumps(runtime.get("latestFrame")) if runtime.get("latestFrame") else None,
+                    json_dumps(runtime_extra),
                 ),
             )
 

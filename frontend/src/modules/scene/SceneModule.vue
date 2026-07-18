@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
-import MapStage from '../../stage/MapStage.vue'
+import SceneMapWorkbench from '../../stage/SceneMapWorkbench.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import type { DeviceCapability, SceneDataSource, SceneDevice, SceneSpatialBinding } from '../../data/monitorData'
 import type { SpatialBindingCandidate } from '../../lib/adapterApi'
@@ -16,9 +16,7 @@ const {
   activeSceneRuntimeContext,
   adapterScenePageView,
   activeSpatialBindingCandidates,
-  filteredControlTasks,
   filteredScenes,
-  filteredSenseTasks,
   sceneContextErrors,
   sceneContextLoading,
 } = storeToRefs(store)
@@ -33,7 +31,6 @@ const editingSpatialBindingId = ref<string | null>(null)
 const spatialBindingEditorOpen = ref(false)
 const spatialBindingDraft = ref<SceneSpatialBinding>(createSpatialBindingDraft())
 const useBackendScenePageView = computed(() => store.workspaceMode === 'remote')
-const sceneStageView = computed(() => adapterScenePageView.value.stage)
 const sceneCards = computed(() =>
   useBackendScenePageView.value
     ? adapterScenePageView.value.scenes
@@ -49,6 +46,7 @@ const sceneEmptyText = computed(() =>
   useBackendScenePageView.value ? adapterScenePageView.value.emptyText || '暂无场景' : '无匹配场景',
 )
 const activeSceneView = computed(() => (useBackendScenePageView.value ? adapterScenePageView.value.activeScene : null))
+const sceneMapConfig = computed(() => activeSceneContext.value?.mapConfig ?? null)
 
 const roadnetDetails = computed(() => {
   if (activeSceneView.value?.roadnetDetails) return activeSceneView.value.roadnetDetails
@@ -275,11 +273,26 @@ function createSpatialBindingDraft(binding?: Partial<SceneSpatialBinding>): Scen
     roadnetElementType: binding?.roadnetElementType ?? 'coordinate',
     roadnetElementId: binding?.roadnetElementId ?? '',
     label: binding?.label ?? '',
-    position: binding?.position ?? {},
-    coverageArea: binding?.coverageArea ?? {},
+    position: binding?.position,
+    coverageArea: binding?.coverageArea,
     transform: binding?.transform ?? {},
   }
 }
+
+const bindingPositionSummary = computed(() => {
+  const position = spatialBindingDraft.value.position
+  if (!position) return '尚未放置，可在左侧地图点击放置'
+  if (position.coordinateSystem === 'wgs84') return `${position.lng.toFixed(6)}, ${position.lat.toFixed(6)}`
+  return `x ${position.x.toFixed(2)}m · y ${position.y.toFixed(2)}m`
+})
+
+const bindingCoverageSummary = computed(() => {
+  const coverage = spatialBindingDraft.value.coverageArea
+  if (!coverage) return '未配置覆盖区'
+  if (coverage.type === 'Polygon') return `多边形 · ${Math.max(0, (coverage.coordinates[0]?.length ?? 1) - 1)} 个顶点`
+  if (coverage.type === 'Circle') return `圆形 · ${coverage.radiusM.toFixed(1)}m`
+  return `扇形 · ${coverage.radiusM.toFixed(1)}m / ${coverage.bearingDeg.toFixed(0)}° / ${coverage.angleDeg.toFixed(0)}°`
+})
 
 function makeCandidateKey(type?: string, id?: string) {
   return `${type ?? ''}::${id ?? ''}`
@@ -326,6 +339,15 @@ function cancelSpatialBindingEdit() {
   editingSpatialBindingId.value = null
   spatialBindingEditorOpen.value = false
   spatialBindingDraft.value = createSpatialBindingDraft()
+}
+
+function updateSpatialBindingDraftFromMap(value: SceneSpatialBinding) {
+  spatialBindingDraft.value = value
+}
+
+function selectSpatialBindingFromMap(bindingId: string) {
+  const binding = spatialBindingRows.value.find((item) => item.id === bindingId)
+  if (binding) openEditSpatialBinding(binding)
 }
 
 async function saveSpatialBindingEdit() {
@@ -466,21 +488,15 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
   <MonitorShell page-key="scene" left-cap="场景接入" right-cap="场景详情">
       <template #stage>
         <div class="monitor-stage">
-        <MapStage mode="scene" />
-        <div class="stage-caption stage-caption-scene">
-          <strong>{{ useBackendScenePageView ? sceneStageView.title : activeScene?.name ?? '场景路网' }}</strong>
-          <span>{{ useBackendScenePageView ? sceneStageView.subtitle : activeScene ? `${activeScene.roadnetSourceType === 'imported' ? '导入路网' : '已有路网'} · ${activeScene.roadnetFmt} · ${activeScene.dataMode}` : '选择场景后查看路网与设备挂接' }}</span>
-        </div>
-        <div class="stage-footer">
-          <template v-if="useBackendScenePageView">
-            <span v-for="item in sceneStageView.footerItems" :key="item">{{ item }}</span>
-          </template>
-          <template v-else>
-            <span>场景 {{ filteredScenes.length }}</span>
-            <span>设备 {{ activeScene?.devices.length ?? 0 }}</span>
-            <span>任务 {{ filteredSenseTasks.length + filteredControlTasks.length }}</span>
-          </template>
-        </div>
+          <SceneMapWorkbench
+            :scene-id="activeScene?.id"
+            :scene-name="activeScene?.name"
+            :map-config="sceneMapConfig"
+            :binding-draft="spatialBindingDraft"
+            :editing="spatialBindingEditorOpen"
+            @update:binding-draft="updateSpatialBindingDraftFromMap"
+            @select-binding="selectSpatialBindingFromMap"
+          />
       </div>
     </template>
 
@@ -720,6 +736,14 @@ function formatCapabilities(capabilities: DeviceCapability[]) {
             <span>标签</span>
             <input v-model="spatialBindingDraft.label" type="text" placeholder="显示名称" />
           </label>
+          <div class="scene-device-editor-row">
+            <span>地图点位</span>
+            <strong>{{ bindingPositionSummary }}</strong>
+          </div>
+          <div class="scene-device-editor-row">
+            <span>覆盖范围</span>
+            <strong>{{ bindingCoverageSummary }}</strong>
+          </div>
           <div class="scene-device-editor-actions">
             <button class="scene-mini-btn ghost" type="button" @click="cancelSpatialBindingEdit">取消</button>
             <button

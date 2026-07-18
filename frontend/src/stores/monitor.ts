@@ -657,6 +657,8 @@ export const useMonitorStore = defineStore('monitor', () => {
       sumoPackagePath: sceneDraft.value.sumoPackagePath,
       sumoPackageFileName: sceneDraft.value.sumoPackageFileName,
       sumoPackageFileSelected: !!sceneDraft.value.sumoPackageFile,
+      coordinateMode: sceneDraft.value.coordinateMode,
+      sourceCrs: sceneDraft.value.sourceCrs,
       environmentType: sceneDraft.value.environmentType,
       obuDeviceName: sceneDraft.value.obuDeviceName,
       obuVehicleId: sceneDraft.value.obuVehicleId,
@@ -706,6 +708,8 @@ export const useMonitorStore = defineStore('monitor', () => {
         sumoImportMode: draft.sumoImportMode,
         sumoPackagePath: sceneDraft.value.sumoPackagePath || draft.sumoPackagePath,
         sumoPackageFileName: sceneDraft.value.sumoPackageFileName || draft.sumoPackageFileName,
+        coordinateMode: draft.coordinateMode,
+        sourceCrs: sceneDraft.value.sourceCrs || draft.sourceCrs,
         environmentType: sceneDraft.value.environmentType || draft.environmentType,
       }
       const view = await fetchAdapterSceneDraftView(buildAdapterSceneDraftCheckInput())
@@ -1367,6 +1371,8 @@ export const useMonitorStore = defineStore('monitor', () => {
           roadnetId,
           name,
           format: sceneDraft.value.roadnetFormat,
+          coordinateMode: sceneDraft.value.coordinateMode,
+          sourceCrs: sceneDraft.value.sourceCrs,
         })
       } catch {
         asset = await importLocalRoadnetSceneFromFile(sceneDraft.value.roadnetFile, {
@@ -2007,8 +2013,8 @@ export const useMonitorStore = defineStore('monitor', () => {
       roadnetElementType: binding.roadnetElementType || 'coordinate',
       roadnetElementId: binding.roadnetElementId?.trim() ?? '',
       label: binding.label?.trim() || binding.targetId?.trim() || '空间绑定',
-      position: binding.position ?? {},
-      coverageArea: binding.coverageArea ?? {},
+      position: binding.position,
+      coverageArea: binding.coverageArea,
       transform: binding.transform ?? {},
     }
   }

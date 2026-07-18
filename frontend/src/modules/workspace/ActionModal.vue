@@ -1011,6 +1011,37 @@ async function save() {
                   </div>
                 </div>
 
+                <label v-if="sceneDraft.roadnetSourceType === 'imported' && sceneDraft.roadnetFormat !== 'sumo'" class="scene-form-row">
+                  <span>坐标模式</span>
+                  <select
+                    :value="sceneDraft.coordinateMode"
+                    class="scene-form-control"
+                    @change="
+                      store.updateSceneDraft(
+                        'coordinateMode',
+                        ($event.target as HTMLSelectElement).value as typeof sceneDraft.coordinateMode,
+                      )
+                    "
+                  >
+                    <option value="auto">自动识别</option>
+                    <option value="wgs84">WGS84 经纬度</option>
+                    <option value="local">局部工程坐标</option>
+                  </select>
+                </label>
+                <label
+                  v-if="sceneDraft.roadnetSourceType === 'imported' && sceneDraft.roadnetFormat !== 'sumo' && sceneDraft.coordinateMode === 'wgs84'"
+                  class="scene-form-row"
+                >
+                  <span>源坐标系</span>
+                  <input
+                    :value="sceneDraft.sourceCrs"
+                    class="scene-form-control"
+                    type="text"
+                    placeholder="EPSG:4326"
+                    @input="store.updateSceneDraft('sourceCrs', ($event.target as HTMLInputElement).value)"
+                  />
+                </label>
+
                 <input
                   ref="roadnetFileInputRef"
                   class="scene-hidden-file"

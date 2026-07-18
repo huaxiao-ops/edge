@@ -1,0 +1,444 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clawtlc.local/schemas/algorithm-manifest-v2.json",
+  "title": "ClawTLC Algorithm Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "key",
+    "version",
+    "name",
+    "domain",
+    "taskTypes",
+    "runner",
+    "dataRequirements",
+    "targets",
+    "outputs",
+    "parameters",
+    "summary"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "order": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "domain": {
+      "enum": ["sense", "control", "computer"]
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "taskTypes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/taskType"
+      }
+    },
+    "runner": {
+      "$ref": "#/$defs/runner"
+    },
+    "dataRequirements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dataRequirement"
+      }
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/target"
+      }
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/output"
+      }
+    },
+    "permissions": {
+      "$ref": "#/$defs/permissions"
+    },
+    "parameters": {
+      "$ref": "#/$defs/parameters"
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "stagePoints": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "taskType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "label"],
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "entrypoint", "sdkApiVersion"],
+      "properties": {
+        "mode": {
+          "enum": ["sensor-stream", "control-stream", "batch"]
+        },
+        "entrypoint": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "sdkApiVersion": {
+          "const": "1.0"
+        },
+        "isolation": {
+          "enum": ["in-process"]
+        },
+        "legacyStoreAccess": {
+          "type": "boolean",
+          "default": false
+        },
+        "tickIntervalMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 86400000
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 86400000
+        }
+      }
+    },
+    "dataRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label",
+        "contract",
+        "source",
+        "required",
+        "cardinality",
+        "alignment"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contract": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9.-]+/v[0-9]+$"
+        },
+        "source": {
+          "enum": [
+            "scene",
+            "roadnet",
+            "device",
+            "runtime",
+            "perception-stream",
+            "task-result"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "cardinality": {
+          "enum": ["one", "optional-one", "many", "one-or-more"]
+        },
+        "freshnessMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "alignment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {
+              "enum": ["static", "latest", "latest-before", "same-frame", "window"]
+            },
+            "windowMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "clock": {
+              "enum": ["wall-time", "simulation-time"]
+            }
+          }
+        },
+        "scope": {
+          "type": "object"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "payloadSchema": {
+          "type": "object"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label",
+        "entityType",
+        "selection",
+        "cardinality",
+        "required"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entityType": {
+          "enum": [
+            "scene",
+            "corridor",
+            "junction",
+            "signal",
+            "lane",
+            "vehicle",
+            "bus",
+            "bus-route",
+            "bus-stop",
+            "device",
+            "spatial-binding"
+          ]
+        },
+        "selection": {
+          "enum": ["task-config", "scene-binding", "data-query", "derived"]
+        },
+        "cardinality": {
+          "enum": ["one", "optional-one", "many", "one-or-more"]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "selector": {
+          "type": "object"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label",
+        "contract",
+        "kind",
+        "persistence",
+        "renderer"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contract": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9.-]+/v[0-9]+$"
+        },
+        "kind": {
+          "enum": [
+            "perception-record",
+            "control-command",
+            "event",
+            "metric",
+            "time-series",
+            "artifact",
+            "map-overlay"
+          ]
+        },
+        "persistence": {
+          "enum": ["none", "runtime", "sqlite", "artifact"]
+        },
+        "renderer": {
+          "enum": [
+            "none",
+            "sumo-runtime-map",
+            "object-table",
+            "event-table",
+            "lane-state-table",
+            "control-command-stream",
+            "metric-table",
+            "time-series"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "payloadSchema": {
+          "type": "object"
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "readContracts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "commandKinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "signal.green-extension",
+              "signal.phase-duration",
+              "vehicle.speed-guidance",
+              "vehicle.station-hold",
+              "vehicle.lane-change"
+            ]
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "presets", "fields"],
+      "properties": {
+        "schema": {
+          "type": "object"
+        },
+        "presets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label", "defaults"]
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label"]
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "target", "output", "metric"],
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "metric": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "runner": {
+            "properties": {
+              "mode": {
+                "enum": ["sensor-stream", "control-stream"]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "taskTypes": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

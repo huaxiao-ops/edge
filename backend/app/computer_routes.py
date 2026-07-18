@@ -44,6 +44,13 @@ def register_computer_routes(bp: Blueprint, store: PlatformStore) -> None:
     def rescan_algorithms():
         return ok(report=store.rescan_algorithms(), algorithms=store.list_algorithms())
 
+    @bp.get("/api/computer/algorithms/schema")
+    def algorithm_manifest_schema():
+        try:
+            return ok(schema=store.algorithm_manifest_schema())
+        except ValueError as exc:
+            return error(str(exc), 500)
+
     @bp.get("/api/computer/algorithms/<key>/manifest")
     def algorithm_manifest(key: str):
         try:

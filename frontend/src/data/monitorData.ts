@@ -55,10 +55,35 @@ export interface SceneSpatialBinding {
   roadnetElementType: 'lane' | 'junction' | 'edge' | 'stop' | 'area' | 'coordinate'
   roadnetElementId?: string
   label?: string
-  position?: Record<string, unknown>
-  coverageArea?: Record<string, unknown>
+  position?: SceneMapPosition
+  coverageArea?: SceneCoverageArea
   transform?: Record<string, unknown>
 }
+
+export type SceneMapPosition =
+  | { coordinateSystem: 'wgs84'; lng: number; lat: number }
+  | { coordinateSystem: 'local'; x: number; y: number }
+
+export type SceneCoverageArea =
+  | {
+      type: 'Polygon'
+      coordinateSystem: 'wgs84' | 'local'
+      coordinates: number[][][]
+    }
+  | {
+      type: 'Circle'
+      coordinateSystem: 'wgs84' | 'local'
+      center: SceneMapPosition
+      radiusM: number
+    }
+  | {
+      type: 'Sector'
+      coordinateSystem: 'wgs84' | 'local'
+      center: SceneMapPosition
+      radiusM: number
+      bearingDeg: number
+      angleDeg: number
+    }
 
 export interface AdapterReadinessIssue {
   key: string

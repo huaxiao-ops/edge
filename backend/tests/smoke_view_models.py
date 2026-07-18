@@ -98,8 +98,39 @@ def run_smoke() -> dict[str, Any]:
         all((item.get("algorithmKey") or "") in algorithm_keys for item in computer_page.get("jobs") or []),
         "retired placeholder jobs must stay out of the algorithm page",
     )
+    station_page_algorithm = next(
+        item
+        for item in computer_page.get("algorithms") or []
+        if item.get("key") == "station-priority-control"
+    )
+    assert_true(
+        {"data", "targets", "outputs", "commands"}
+        <= set((station_page_algorithm.get("contractSummary") or {}).keys()),
+        "algorithm page should expose manifest contracts",
+    )
+    assert_true(
+        station_page_algorithm.get("integrationMode") in {"SDK 模式", "内置兼容"},
+        "algorithm page should expose plugin integration mode",
+    )
+    manifest_schema = get_json(client, "/api/computer/algorithms/schema")["schema"]
+    assert_true(manifest_schema.get("title") == "ClawTLC Algorithm Manifest", "algorithm schema endpoint missing")
     manifest = get_json(client, "/api/computer/algorithms/station-priority-control/manifest")["manifest"]
     assert_true(manifest.get("runner", {}).get("mode") == "control-stream", "station manifest runner mode missing")
+    assert_true(manifest.get("schemaVersion") == 2, "station manifest should use schema v2")
+    assert_true(
+        {item.get("contract") for item in manifest.get("dataRequirements") or []}
+        >= {"perception.object-state/v1", "perception.signal-state/v1"},
+        "station manifest data contracts missing",
+    )
+    assert_true(
+        any(item.get("entityType") == "signal" for item in manifest.get("targets") or []),
+        "station manifest control target missing",
+    )
+    assert_true(
+        {item.get("renderer") for item in manifest.get("outputs") or []}
+        >= {"sumo-runtime-map", "control-command-stream", "metric-table"},
+        "station manifest output contracts missing",
+    )
     validated = post_json(client, "/api/computer/algorithms/station-priority-control/validate", {})["algorithm"]
     assert_true(validated.get("status") == "available", "station plugin healthcheck should pass")
     rescan = post_json(client, "/api/computer/algorithms/rescan", {})["report"]

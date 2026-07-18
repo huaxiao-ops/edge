@@ -6,6 +6,10 @@ import urllib.request
 from typing import Any, Dict, List
 
 
+def algorithm_domain_label(domain: str) -> str:
+    return {"sense": "感知", "control": "控制", "computer": "计算"}.get(str(domain or ""), "算法")
+
+
 def runner_manifest_for_algorithm(algorithm: Dict[str, Any]) -> Dict[str, Any]:
     implementation = str(algorithm.get("implementation") or "")
     domain = str(algorithm.get("domain") or "sense")
@@ -14,7 +18,7 @@ def runner_manifest_for_algorithm(algorithm: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "key": algorithm["key"],
         "name": algorithm["name"],
-        "kind": "control" if domain == "control" else "perception",
+        "kind": "control" if domain == "control" else "perception" if domain == "sense" else "batch",
         "algorithmKey": algorithm["key"],
         "status": status,
         "implementation": implementation,
@@ -23,6 +27,10 @@ def runner_manifest_for_algorithm(algorithm: Dict[str, Any]) -> Dict[str, Any]:
         "health": algorithm.get("health") or {},
         "taskTypes": algorithm.get("taskTypes") or [],
         "resultContracts": algorithm.get("resultContracts") or [],
+        "dataRequirements": algorithm.get("dataRequirements") or [],
+        "targets": algorithm.get("targets") or [],
+        "outputs": algorithm.get("outputs") or [],
+        "permissions": algorithm.get("permissions") or {},
         "action": {
             "kind": "create-sensor-task"
             if runner_mode == "sensor-stream"
@@ -33,6 +41,7 @@ def runner_manifest_for_algorithm(algorithm: Dict[str, Any]) -> Dict[str, Any]:
         },
         "paramsHint": {
             "input": algorithm.get("input") or "",
+            "target": algorithm.get("target") or "",
             "output": algorithm.get("output") or "",
             "metric": algorithm.get("metric") or "",
             "runtime": runner_mode,
@@ -71,15 +80,42 @@ def build_computer_page_view(
     algorithm_rows = [
         {
             **algorithm,
-            "domainLabel": "感知" if algorithm.get("domain") == "sense" else "控制",
+            "domainLabel": algorithm_domain_label(str(algorithm.get("domain") or "")),
             "summary": "%s · %s -> %s"
             % (
-                "感知" if algorithm.get("domain") == "sense" else "控制",
+                algorithm_domain_label(str(algorithm.get("domain") or "")),
                 algorithm.get("input") or "",
                 algorithm.get("output") or "",
             ),
             "detail": "%s · %s · v%s"
             % (algorithm.get("metric") or "-", algorithm.get("status") or "-", algorithm.get("version") or "-"),
+            "integrationMode": (
+                "内置兼容"
+                if bool(((algorithm.get("runner") or {}).get("legacyStoreAccess")))
+                else "SDK 模式"
+            ),
+            "contractSummary": {
+                "data": [
+                    str(item.get("label") or item.get("contract") or "")
+                    for item in algorithm.get("dataRequirements") or []
+                    if isinstance(item, dict)
+                ],
+                "targets": [
+                    str(item.get("label") or item.get("entityType") or "")
+                    for item in algorithm.get("targets") or []
+                    if isinstance(item, dict)
+                ],
+                "outputs": [
+                    str(item.get("label") or item.get("contract") or "")
+                    for item in algorithm.get("outputs") or []
+                    if isinstance(item, dict)
+                ],
+                "commands": [
+                    str(item)
+                    for item in ((algorithm.get("permissions") or {}).get("commandKinds") or [])
+                    if str(item)
+                ],
+            },
         }
         for algorithm in algorithms
     ]
@@ -95,10 +131,22 @@ def build_computer_page_view(
     runner_rows = [
         {
             **runner,
-            "kindLabel": "感知 Runner" if runner.get("kind") == "perception" else "控制 Runner",
+            "kindLabel": (
+                "感知 Runner"
+                if runner.get("kind") == "perception"
+                else "控制 Runner"
+                if runner.get("kind") == "control"
+                else "批处理 Runner"
+            ),
             "summary": "%s · %s"
             % (
-                "感知 Runner" if runner.get("kind") == "perception" else "控制 Runner",
+                (
+                    "感知 Runner"
+                    if runner.get("kind") == "perception"
+                    else "控制 Runner"
+                    if runner.get("kind") == "control"
+                    else "批处理 Runner"
+                ),
                 ((runner.get("paramsHint") or {}).get("input")) or "",
             ),
             "detail": "%s · %s" % (runner.get("status") or "-", runner.get("implementation") or "-"),

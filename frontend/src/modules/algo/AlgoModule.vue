@@ -25,8 +25,15 @@ const algorithmRows = computed(() =>
     ? pageView.value.algorithms
     : algorithms.value.map((algorithm) => ({
         ...algorithm,
-        summary: `${algorithm.domain === 'sense' ? '感知' : '控制'} · ${algorithm.input} → ${algorithm.output}`,
+        summary: `${algorithm.domain === 'sense' ? '感知' : algorithm.domain === 'control' ? '控制' : '计算'} · ${algorithm.input} → ${algorithm.output}`,
         detail: `${algorithm.metric} · ${algorithm.status}`,
+        integrationMode: algorithm.runner?.legacyStoreAccess ? '内置兼容' : 'SDK 模式',
+        contractSummary: {
+          data: algorithm.dataRequirements?.map((item) => item.label) || [],
+          targets: algorithm.targets?.map((item) => item.label) || [],
+          outputs: algorithm.outputs?.map((item) => item.label) || [],
+          commands: algorithm.permissions?.commandKinds || [],
+        },
       })),
 )
 const resourceRows = computed(() =>
@@ -43,7 +50,7 @@ const runnerRows = computed(() =>
     ? pageView.value.runners
     : runners.value.map((runner) => ({
         ...runner,
-        summary: `${runner.kind === 'perception' ? '感知 Runner' : '控制 Runner'} · ${runner.paramsHint.input}`,
+        summary: `${runner.kind === 'perception' ? '感知 Runner' : runner.kind === 'control' ? '控制 Runner' : '批处理 Runner'} · ${runner.paramsHint.input}`,
         detail: `${runner.status} · ${runner.implementation}`,
       })),
 )
@@ -118,9 +125,29 @@ function runnerActionLabel(runner: ComputerRunner) {
               <span>{{ algorithm.status }} · v{{ algorithm.version || '-' }}</span>
             </div>
             <span>{{ algorithm.summary }}</span>
+            <div class="algo-contract-list">
+              <div>
+                <b>数据</b>
+                <span>{{ algorithm.contractSummary.data.join(' / ') || '无外部数据依赖' }}</span>
+              </div>
+              <div>
+                <b>对象</b>
+                <span>{{ algorithm.contractSummary.targets.join(' / ') || '任务级作用域' }}</span>
+              </div>
+              <div>
+                <b>结果</b>
+                <span>{{ algorithm.contractSummary.outputs.join(' / ') || '未声明输出' }}</span>
+              </div>
+              <div v-if="algorithm.contractSummary.commands.length">
+                <b>命令</b>
+                <span>{{ algorithm.contractSummary.commands.join(' / ') }}</span>
+              </div>
+            </div>
             <small>
-              {{ algorithm.taskTypes?.map((item) => item.label).join(' / ') || '批处理' }}
-              · {{ algorithm.resultContracts?.join(' / ') || algorithm.detail }}
+              Schema v{{ algorithm.schemaVersion }}
+              · {{ algorithm.taskTypes?.map((item) => item.label).join(' / ') || '批处理' }}
+              · {{ algorithm.runnerMode }}
+              · {{ algorithm.integrationMode }}
             </small>
           </div>
           <div v-if="!algorithmRows.length && !loading" class="info-item">
@@ -200,6 +227,34 @@ function runnerActionLabel(runner: ComputerRunner) {
   flex: 0 0 auto;
   color: rgba(160, 210, 235, 0.72);
   font-size: 0.68rem;
+}
+
+.algo-contract-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.algo-contract-list > div {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  min-width: 0;
+}
+
+.algo-contract-list b {
+  color: rgba(105, 205, 242, 0.86);
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.algo-contract-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: rgba(216, 237, 249, 0.74);
+  font-size: 0.68rem;
+  line-height: 1.35;
 }
 
 .algo-runner-row strong {

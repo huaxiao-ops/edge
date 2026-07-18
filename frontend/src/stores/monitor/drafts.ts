@@ -16,6 +16,8 @@ export interface SceneDraft {
   sumoPackageFileName: string
   sumoManifest: SumoPackageManifest | null
   sumoSummary: AdapterSumoDraftInspectResult['summary'] | null
+  coordinateMode: 'auto' | 'wgs84' | 'local'
+  sourceCrs: string
   environmentType: 'real' | 'simulation'
   dataSourceName: string
   dataSourceEndpoint: string
@@ -71,6 +73,8 @@ export function createInitialSceneDraft(config: PlatformConfig): SceneDraft {
     sumoPackageFileName: '',
     sumoManifest: null,
     sumoSummary: null,
+    coordinateMode: 'auto',
+    sourceCrs: '',
     environmentType: 'simulation',
     dataSourceName: '场景数据源',
     dataSourceEndpoint: '',

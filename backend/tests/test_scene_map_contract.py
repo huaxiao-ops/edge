@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.roadnet_asset import build_uploaded_roadnet_asset
+from app.scene_map import build_scene_map_config, validate_spatial_binding
+
+
+class SceneMapContractTest(unittest.TestCase):
+    def test_wgs84_geojson_keeps_source_coordinates(self) -> None:
+        payload = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {"id": "road-1", "name": "测试道路"},
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[121.421, 31.201], [121.422, 31.202]],
+                    },
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "road.geojson"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            asset = build_uploaded_roadnet_asset(path, "road", "测试路网", "geojson", "auto", "")
+        self.assertEqual(asset["schemaVersion"], 2)
+        self.assertEqual(asset["coordinateReference"]["kind"], "wgs84")
+        coordinates = asset["mapSources"]["roads"]["features"][0]["geometry"]["coordinates"]
+        self.assertEqual(coordinates[0], [121.421, 31.201])
+
+    def test_local_opennet_uses_explicit_display_transform(self) -> None:
+        payload = {
+            "lanes": [
+                {
+                    "id": "lane-A",
+                    "centerLine": [[1000, 2000], [1100, 2050]],
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "road.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            asset = build_uploaded_roadnet_asset(path, "local", "局部路网", "opennet", "auto", "")
+        config = build_scene_map_config(
+            _scene(asset["key"]),
+            asset,
+            [],
+            [],
+            [],
+            {},
+        )
+        self.assertEqual(config["coordinateReference"]["kind"], "local")
+        self.assertEqual(config["displayTransform"]["type"], "affine")
+        self.assertTrue(config["sources"]["roads"]["features"])
+
+    def test_legacy_asset_is_wrapped_without_fake_devices(self) -> None:
+        asset = {
+            "key": "legacy",
+            "name": "旧路网",
+            "viewport": {"width": 1100, "height": 620, "padding": 54},
+            "laneLines": [{"id": "line-1", "lane_id": "lane-1", "kind": "center", "points": [[0, 0], [1100, 620]]}],
+            "laneAreas": [],
+            "triggerAreas": [],
+            "focusPoints": [{"id": "J1", "name": "J1", "pin": 1, "x": 550, "y": 310}],
+            "primaryPath": [[0, 0], [1100, 620]],
+        }
+        config = build_scene_map_config(
+            _scene("legacy", devices=[{"id": "camera-1", "name": "相机", "type": "摄像头"}]),
+            asset,
+            [{"id": "camera-1", "name": "相机", "type": "摄像头"}],
+            [],
+            [],
+            {},
+        )
+        self.assertEqual(config["status"]["unboundDeviceCount"], 1)
+        self.assertEqual(config["features"]["devices"]["features"], [])
+        self.assertEqual(config["sources"]["nodes"]["features"][0]["properties"]["sourceId"], "J1")
+
+    def test_sumo_web_map_uses_authoritative_bounds(self) -> None:
+        asset = {
+            "key": "sumo",
+            "name": "SUMO",
+            "viewport": {"width": 1100, "height": 620, "padding": 54},
+            "laneLines": [],
+            "laneAreas": [],
+            "triggerAreas": [],
+            "focusPoints": [],
+            "primaryPath": [],
+            "webMap": {
+                "engine": "maplibre",
+                "coordinateSystem": "wgs84",
+                "lanesUrl": "/roadnets/lanes.geojson",
+                "nodesUrl": "/roadnets/nodes.geojson",
+                "devicesUrl": "/roadnets/devices.json",
+                "bounds": [121.0, 31.0, 121.2, 31.2],
+            },
+        }
+        config = build_scene_map_config(_scene("sumo"), asset, [], [], [], {})
+        self.assertEqual(config["bounds"], [121.0, 31.0, 121.2, 31.2])
+
+    def test_binding_validation_normalizes_geometry(self) -> None:
+        asset = {
+            "key": "local",
+            "laneLines": [{"id": "line-1", "lane_id": "lane-1", "points": [[0, 0], [10, 0]]}],
+            "laneAreas": [],
+            "triggerAreas": [],
+            "focusPoints": [],
+            "coordinateReference": {"kind": "local", "units": "m"},
+        }
+        scene = _scene("local", devices=[{"id": "radar-1", "name": "雷达"}])
+        binding = validate_spatial_binding(
+            scene,
+            asset,
+            {
+                "targetType": "device",
+                "targetId": "radar-1",
+                "roadnetElementType": "lane",
+                "roadnetElementId": "lane-1",
+                "position": {"coordinateSystem": "local", "x": 5, "y": 2},
+                "coverageArea": {
+                    "type": "Sector",
+                    "coordinateSystem": "local",
+                    "center": {"coordinateSystem": "local", "x": 5, "y": 2},
+                    "radiusM": 80,
+                    "bearingDeg": 370,
+                    "angleDeg": 60,
+                },
+            },
+        )
+        self.assertEqual(binding["coverageArea"]["bearingDeg"], 10)
+        with self.assertRaisesRegex(ValueError, "坐标系"):
+            validate_spatial_binding(
+                scene,
+                asset,
+                {
+                    "targetType": "device",
+                    "targetId": "radar-1",
+                    "roadnetElementType": "coordinate",
+                    "position": {"coordinateSystem": "wgs84", "lng": 121, "lat": 31},
+                },
+            )
+
+
+def _scene(roadnet_id: str, devices=None):
+    return {
+        "id": 1,
+        "name": "测试场景",
+        "roadnetId": roadnet_id,
+        "devices": devices or [],
+        "dataSources": [],
+        "semanticObjects": {},
+    }
+
+
+if __name__ == "__main__":
+    unittest.main()

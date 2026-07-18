@@ -1,16 +1,154 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "order": 20,
   "key": "section-priority-control",
   "version": "1.0.0",
   "name": "区段保障控制",
+  "description": "持续消费 J9-J12 全路段感知快照，对目标公交执行车道诱导和 J12 信号绿延。",
   "domain": "control",
+  "tags": ["公交优先", "区段保障", "J9-J12"],
   "taskTypes": [{"value": "section-priority", "label": "区段保障"}],
   "runner": {
     "mode": "control-stream",
-    "entrypoint": "app.algorithm_plugins.runtime:SectionPriorityPlugin"
+    "entrypoint": "app.algorithm_plugins.runtime:SectionPriorityPlugin",
+    "sdkApiVersion": "1.0",
+    "isolation": "in-process",
+    "legacyStoreAccess": true,
+    "tickIntervalMs": 1000
+  },
+  "dataRequirements": [
+    {
+      "key": "objects",
+      "label": "车辆对象状态",
+      "contract": "perception.object-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    },
+    {
+      "key": "motions",
+      "label": "车辆运动状态",
+      "contract": "perception.motion-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    },
+    {
+      "key": "lanes",
+      "label": "车道运行状态",
+      "contract": "perception.lane-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    },
+    {
+      "key": "signals",
+      "label": "实时信号状态",
+      "contract": "perception.signal-state/v1",
+      "source": "perception-stream",
+      "required": true,
+      "cardinality": "one-or-more",
+      "freshnessMs": 5000,
+      "alignment": {"mode": "same-frame", "clock": "simulation-time"}
+    }
+  ],
+  "targets": [
+    {
+      "key": "corridor",
+      "label": "J9-J12 保障区段",
+      "entityType": "corridor",
+      "selection": "scene-binding",
+      "cardinality": "one",
+      "required": true
+    },
+    {
+      "key": "targetBuses",
+      "label": "目标公交",
+      "entityType": "bus",
+      "selection": "data-query",
+      "cardinality": "one-or-more",
+      "required": true
+    },
+    {
+      "key": "approachLanes",
+      "label": "J12 进口车道",
+      "entityType": "lane",
+      "selection": "derived",
+      "cardinality": "one-or-more",
+      "required": true
+    },
+    {
+      "key": "prioritySignal",
+      "label": "J12 优先信号",
+      "entityType": "signal",
+      "selection": "scene-binding",
+      "cardinality": "one",
+      "required": true,
+      "capabilities": ["signal_control"]
+    }
+  ],
+  "outputs": [
+    {
+      "key": "commands",
+      "label": "区段保障控制指令",
+      "contract": "control.command/v1",
+      "kind": "control-command",
+      "persistence": "sqlite",
+      "renderer": "control-command-stream",
+      "fields": ["decisionId", "commandKind", "vehicleId", "targetId", "simTimeS", "executionStatus", "feedback"]
+    },
+    {
+      "key": "metrics",
+      "label": "区段保障效果",
+      "contract": "control.metric/v1",
+      "kind": "metric",
+      "persistence": "sqlite",
+      "renderer": "metric-table"
+    },
+    {
+      "key": "map",
+      "label": "SUMO 实时地图",
+      "contract": "visual.sumo-runtime-map/v1",
+      "kind": "map-overlay",
+      "persistence": "runtime",
+      "renderer": "sumo-runtime-map"
+    }
+  ],
+  "permissions": {
+    "readContracts": [
+      "perception.object-state/v1",
+      "perception.motion-state/v1",
+      "perception.lane-state/v1",
+      "perception.signal-state/v1"
+    ],
+    "commandKinds": [
+      "signal.green-extension",
+      "vehicle.lane-change"
+    ]
   },
   "parameters": {
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fixedExtensionS": {"type": "number", "minimum": 0, "maximum": 60},
+        "distanceTriggerM": {"type": "number", "minimum": 0, "maximum": 500},
+        "laneChangeDurationS": {"type": "number", "minimum": 0, "maximum": 60},
+        "laneChangeCooldownS": {"type": "number", "minimum": 0, "maximum": 60},
+        "queueWeight": {"type": "number", "minimum": 0, "maximum": 50},
+        "speedWeight": {"type": "number", "minimum": 0, "maximum": 20},
+        "occupancyWeight": {"type": "number", "minimum": 0, "maximum": 5},
+        "leaderGapThresholdM": {"type": "number", "minimum": 0},
+        "leaderSpeedThresholdMps": {"type": "number", "minimum": 0},
+        "minScoreGain": {"type": "number", "minimum": 0, "maximum": 50}
+      }
+    },
     "presets": [
       {
         "key": "section-priority-standard",
@@ -43,6 +181,7 @@
   },
   "summary": {
     "input": "持续感知 SQLite 快照",
+    "target": "J9-J12 区段、目标公交、J12 进口车道与信号",
     "output": "车道诱导、绿延指令、区段通行效果",
     "metric": "区段均速提升 / 指令命中率"
   },
@@ -67,6 +206,5 @@
       {"label": "3", "title": "控制生成", "detail": "车道诱导 + 绿延"},
       {"label": "4", "title": "效果评估", "detail": "均速/等待对比"}
     ]
-  },
-  "resultContracts": ["sumo-runtime-map", "control-command-stream", "metric-table"]
+  }
 }

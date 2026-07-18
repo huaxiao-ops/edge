@@ -57,8 +57,21 @@ export interface RoadnetWebMapAsset {
 }
 
 export interface RoadnetSceneAsset {
+  schemaVersion?: 2
   key: RoadnetId
   name: string
+  coordinateReference?: {
+    kind: 'wgs84' | 'local'
+    units: string
+    sourceCrs?: string
+    label?: string
+  }
+  displayTransform?: {
+    type: 'identity' | 'affine'
+    sourceBounds: [number, number, number, number]
+    displayBounds?: [number, number, number, number]
+  }
+  mapSources?: Record<string, GeoJsonFeatureCollection>
   viewport: RoadnetViewport
   sourceBounds?: {
     min_lng: number
@@ -78,6 +91,11 @@ export interface RoadnetSceneAsset {
   focusPoints: RoadnetFocusPoint[]
   primaryPath: StagePointTuple[]
   webMap?: RoadnetWebMapAsset
+}
+
+export interface GeoJsonFeatureCollection {
+  type: 'FeatureCollection'
+  features: Array<Record<string, unknown>>
 }
 
 export const FALLBACK_STAGE_VIEWPORT: RoadnetViewport = {
