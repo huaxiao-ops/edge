@@ -5,7 +5,9 @@ ROOT_DIR="${CLAWTLC_PLATFORM_DIR:-/data/ClawTLC/clawtlc-platform}"
 BACKEND_PORT="${CLAWTLC_BACKEND_PORT:-5010}"
 FRONTEND_PORT="${CLAWTLC_FRONTEND_PORT:-5011}"
 LOG_DIR="$ROOT_DIR/backend/instance"
+RUNTIME_STATE_FILE="$LOG_DIR/deploy-runtime-state.json"
 TMPDIR="${TMPDIR:-/data/tmp}"
+RUNTIME_STATE_CAPTURED=0
 
 export TMPDIR
 export PATH="$HOME/.local/bin:$PATH"
@@ -42,6 +44,14 @@ deactivate
 cd "$ROOT_DIR/frontend"
 npm ci
 VITE_MONITOR_API_BASE=same-origin npm run build
+
+rm -f "$RUNTIME_STATE_FILE"
+if curl -fsS --max-time 3 "http://127.0.0.1:$BACKEND_PORT/api/health" >/dev/null 2>&1; then
+  "$ROOT_DIR/backend/.venv/bin/python" "$ROOT_DIR/backend/scripts/capture_runtime_state.py" \
+    --base-url "http://127.0.0.1:$BACKEND_PORT" \
+    --output "$RUNTIME_STATE_FILE"
+  RUNTIME_STATE_CAPTURED=1
+fi
 
 stop_pidfile() {
   local pidfile="$1"
@@ -109,5 +119,11 @@ wait_for_url \
   "frontend" \
   "http://127.0.0.1:$FRONTEND_PORT/" \
   "$LOG_DIR/frontend-$FRONTEND_PORT.log"
+
+if [ "$RUNTIME_STATE_CAPTURED" -eq 1 ]; then
+  "$ROOT_DIR/backend/.venv/bin/python" "$ROOT_DIR/backend/scripts/resume_runtime_tasks.py" \
+    --state "$RUNTIME_STATE_FILE" \
+    --base-url "http://127.0.0.1:$BACKEND_PORT"
+fi
 
 echo "deployed backend=$BACKEND_PORT frontend=$FRONTEND_PORT"
