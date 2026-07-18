@@ -57,6 +57,31 @@ def run_tests() -> None:
             ).fetchone()["count"]
         assert int(partitions) >= 4
 
+        old_timestamp = timestamp - 25 * 3_600_000
+        store.database.ensure_vehicle_history_partition(old_timestamp)
+        suffix = time.strftime("%Y%m%d%H", time.gmtime(old_timestamp / 1000.0))
+        partition_name = "vehicle_state_history_%s" % suffix
+        lock_conn = store.connect()
+        try:
+            lock_conn.execute("LOCK TABLE %s IN ACCESS SHARE MODE" % partition_name)
+            started = time.monotonic()
+            store._maintain_perception_storage(timestamp)
+            assert time.monotonic() - started < 5
+            maintenance = store.storage_status()["maintenance"]
+            assert maintenance["status"] == "error"
+            assert "lock timeout" in str((maintenance.get("detail") or {}).get("error") or "").lower()
+        finally:
+            lock_conn.rollback()
+            lock_conn.close()
+
+        store._maintain_perception_storage(timestamp + 1)
+        with store.connect() as conn:
+            remaining = conn.execute(
+                "SELECT to_regclass(?) AS partition_name",
+                ("public.%s" % partition_name,),
+            ).fetchone()["partition_name"]
+        assert remaining is None
+
 
 if __name__ == "__main__":
     run_tests()
