@@ -20,6 +20,14 @@ Run the maintenance-window migration, switch, deployment, and task resume:
 deploy/cutover-183-postgres.sh
 ```
 
+After PostgreSQL acceptance, run the following only for an explicit production
+rollback. It disables the PostgreSQL application environment, restores SQLite
+write access, redeploys, and resumes the captured tasks:
+
+```bash
+deploy/rollback-183-sqlite.sh
+```
+
 This deployment is intentionally side-by-side with the current `5000/5001` services.
 
 Ports:

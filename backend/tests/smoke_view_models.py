@@ -528,8 +528,8 @@ def run_smoke() -> dict[str, Any]:
     station_control = station_view.get("stationControl") or {}
     assert_true(station_control.get("perceptionRunId"), "station control should expose perceptionRunId")
     assert_true(
-        station_control.get("source") == "sqlite-perception-live-algorithm",
-        "station control should consume SQLite through the live v3_03 adapter",
+        station_control.get("source") == "platform-perception-live-algorithm",
+        "station control should consume the platform perception stream through the live v3_03 adapter",
     )
     assert_true(station_control.get("simTimeS") is not None, "station control should expose simTimeS")
     assert_true(
@@ -604,7 +604,7 @@ def run_smoke() -> dict[str, Any]:
     section_view = get_json(client, "/api/controller/tasks/%s/view" % live_section_task["id"])["view"]
     section_control = section_view.get("sectionControl") or {}
     assert_true(
-        section_control.get("source") == "sqlite-perception-live-section-algorithm",
+        section_control.get("source") == "platform-perception-live-section-algorithm",
         "section priority should consume SQLite through the original algorithm adapter",
     )
     assert_true(section_control.get("perceptionRunId") == section_started.get("perceptionRunId"), "section run should bind the active perceptionRunId")

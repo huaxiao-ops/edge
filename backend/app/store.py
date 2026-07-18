@@ -169,6 +169,7 @@ class PlatformStore:
         self.recover_interrupted_runtime()
         self.seed_if_empty()
         self.sync_algorithm_catalog()
+        self.ensure_sumo_scene_roadnets()
 
     def connect(self) -> DatabaseConnection:
         return self.database.connect()
@@ -587,7 +588,6 @@ class PlatformStore:
             )
 
     def workspace(self) -> Dict[str, Any]:
-        self.ensure_sumo_scene_roadnets()
         scenes = self._filter_workspace_scenes(self.list_scenes())
         scene_ids = {scene.get("id") for scene in scenes}
         return {
@@ -1749,7 +1749,7 @@ class PlatformStore:
                 "status": "online",
                 "capacity": len(algorithms),
                 "used": len(algorithms),
-                "detail": "SQLite registry · %s 个算法" % len(algorithms),
+                "detail": "Algorithm Catalog · %s 个算法" % len(algorithms),
             },
             {
                 "id": "result-provider",
@@ -3308,8 +3308,8 @@ class PlatformStore:
         events = self._perceived_event_payloads_until(run_id, sim_time)
         signals = self._perceived_payloads_at_time("perceived_signal_state", run_id, sim_time)
         return {
-            "source": "sqlite-perception",
-            "label": "SQLite perception stream",
+            "source": "platform-perception",
+            "label": "平台持续感知",
             "simTimeS": sim_time,
             "timeRange": None,
             "vehicles": vehicles,
@@ -4394,8 +4394,8 @@ class PlatformStore:
         context = self._sumo_control_context_from_perception_stream(scene, stream)
         context.update(
             {
-                "source": "sqlite-perception-live-algorithm",
-                "label": "SQLite持续感知 · v3_03实时控制",
+                "source": "platform-perception-live-algorithm",
+                "label": "平台持续感知 · v3_03实时控制",
                 "controlRunId": control_run_id,
                 "perceptionRunId": stream.get("runId"),
             }
