@@ -151,6 +151,8 @@ class PlatformStore:
         self._cycle_accumulators: Dict[str, Dict[str, Any]] = {}
         self._station_priority_reference_cache: Optional[Dict[str, Any]] = None
         self._sumo_cycle_lock = threading.RLock()
+        self._control_task_locks_guard = threading.RLock()
+        self._control_task_locks: Dict[int, threading.RLock] = {}
         self.perception_engine = PerceptionEngine(static_root)
         self.sumo_runtime = SumoRuntimeManager(
             repo_root=_repo_root(static_root),
@@ -2839,38 +2841,58 @@ class PlatformStore:
         runtime: Dict[str, Any],
         frame: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        key = str(task.get("algoKey") or "")
-        plugin = self.algorithm_catalog.plugin(key)
-        if plugin is None:
-            raise RuntimeError("控制算法插件未加载：%s" % key)
-        callback = None
-        if self._is_station_priority_control_task(task, scene):
-            callback = lambda: self._tick_station_priority_control_task(task, scene, runtime)
-        elif self._is_section_priority_control_task(task, scene):
-            callback = lambda: self._tick_section_priority_control_task(task, scene, runtime)
-        result = plugin.tick(
-            self._algorithm_plugin_context(
-                key,
-                task=task,
-                scene=scene,
-                runtime=runtime,
-                frame=frame or {},
-                tick=callback,
+        task_id = int(task.get("id") or runtime.get("taskId") or 0)
+        with self._control_task_lock(task_id):
+            current_task = self.get_control_task(task_id)
+            current_runtime = self.get_runtime(task_id)
+            if not current_task or not self._control_task_is_running(current_task, current_runtime):
+                return current_runtime
+            expected_run_id = str(runtime.get("controlRunId") or "")
+            current_run_id = str(current_runtime.get("controlRunId") or "")
+            if expected_run_id and current_run_id and expected_run_id != current_run_id:
+                return current_runtime
+            task = current_task
+            runtime = current_runtime
+            key = str(task.get("algoKey") or "")
+            plugin = self.algorithm_catalog.plugin(key)
+            if plugin is None:
+                raise RuntimeError("控制算法插件未加载：%s" % key)
+            callback = None
+            if self._is_station_priority_control_task(task, scene):
+                callback = lambda: self._tick_station_priority_control_task(task, scene, runtime)
+            elif self._is_section_priority_control_task(task, scene):
+                callback = lambda: self._tick_section_priority_control_task(task, scene, runtime)
+            result = plugin.tick(
+                self._algorithm_plugin_context(
+                    key,
+                    task=task,
+                    scene=scene,
+                    runtime=runtime,
+                    frame=frame or {},
+                    tick=callback,
+                )
             )
-        )
-        if isinstance(result, dict):
-            next_runtime = {
-                **runtime,
-                **result,
-                "taskId": int(task.get("id") or runtime.get("taskId") or 0),
-                "updatedAt": now_ms(),
-            }
-            for key_name in ("controlRunId", "perceptionRunId"):
-                if runtime.get(key_name):
-                    next_runtime[key_name] = runtime.get(key_name)
-            self._save_runtime(next_runtime)
-            return next_runtime
-        return runtime
+            if isinstance(result, dict):
+                next_runtime = {
+                    **runtime,
+                    **result,
+                    "taskId": task_id,
+                    "updatedAt": now_ms(),
+                }
+                for key_name in ("controlRunId", "perceptionRunId"):
+                    if runtime.get(key_name):
+                        next_runtime[key_name] = runtime.get(key_name)
+                self._save_runtime(next_runtime)
+                return next_runtime
+            return runtime
+
+    def _control_task_lock(self, task_id: int) -> threading.RLock:
+        with self._control_task_locks_guard:
+            lock = self._control_task_locks.get(task_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._control_task_locks[task_id] = lock
+            return lock
 
     def _stop_control_plugin(self, task: Dict[str, Any], runtime: Dict[str, Any]) -> Dict[str, Any]:
         key = str(task.get("algoKey") or "")
@@ -5918,40 +5940,41 @@ class PlatformStore:
         return str(frame_summary.get("controlCommandId") or "").strip()
 
     def stop_control_task(self, task_id: int) -> Dict[str, Any]:
-        task = self.get_control_task(task_id)
-        if not task:
-            raise ValueError("控制任务不存在。")
-        runtime = self.get_runtime(task_id)
-        if not self._control_task_is_running(task, runtime):
+        with self._control_task_lock(task_id):
+            task = self.get_control_task(task_id)
+            if not task:
+                raise ValueError("控制任务不存在。")
+            runtime = self.get_runtime(task_id)
+            if not self._control_task_is_running(task, runtime):
+                runtime.update(
+                    {
+                        "status": str(task.get("status") or runtime.get("status") or "ready"),
+                        "updatedAt": now_ms(),
+                        "source": runtime.get("source") or "controller-runtime",
+                        "error": "控制任务尚未运行，不能停止。",
+                    }
+                )
+                self._save_runtime(runtime)
+                raise ValueError(runtime["error"])
+            self._stop_control_plugin(task, runtime)
+            command = self._ack_control_command_for_stopped_task(task, runtime)
+            latest_frame = runtime.get("latestFrame") or signal_status()
+            if command:
+                latest_frame = self._attach_control_command_to_frame(latest_frame, command)
+            self.update_control_task(task_id, {"status": "ready"})
             runtime.update(
                 {
-                    "status": str(task.get("status") or runtime.get("status") or "ready"),
+                    "status": "ready",
                     "updatedAt": now_ms(),
+                    "stoppedAt": now_ms(),
                     "source": runtime.get("source") or "controller-runtime",
-                    "error": "控制任务尚未运行，不能停止。",
+                    "latestFrame": latest_frame,
+                    "error": "",
+                    "controlCommand": self._control_command_summary(command),
                 }
             )
             self._save_runtime(runtime)
-            raise ValueError(runtime["error"])
-        self._stop_control_plugin(task, runtime)
-        command = self._ack_control_command_for_stopped_task(task, runtime)
-        latest_frame = runtime.get("latestFrame") or signal_status()
-        if command:
-            latest_frame = self._attach_control_command_to_frame(latest_frame, command)
-        self.update_control_task(task_id, {"status": "ready"})
-        runtime.update(
-            {
-                "status": "ready",
-                "updatedAt": now_ms(),
-                "stoppedAt": now_ms(),
-                "source": runtime.get("source") or "controller-runtime",
-                "latestFrame": latest_frame,
-                "error": "",
-                "controlCommand": self._control_command_summary(command),
-            }
-        )
-        self._save_runtime(runtime)
-        return runtime
+            return runtime
 
     def _control_task_is_running(self, task: Dict[str, Any], runtime: Dict[str, Any]) -> bool:
         return str(task.get("status") or "") == "running" and str(runtime.get("status") or "") == "running"

@@ -340,7 +340,7 @@ def run_tests() -> None:
     platform.algorithm_catalog = catalog
     platform.sumo_runtime = FakeSumoRuntime()
     platform_frame = {
-        "sceneId": 9,
+        "sceneId": 1,
         "runId": "perception-run-platform",
         "simTimeS": 21.0,
         "timestamp": int(time.time() * 1000),
@@ -349,12 +349,14 @@ def run_tests() -> None:
     platform.sumo_runtime.latest = lambda _scene_id: dict(platform_frame)
     platform_task = {
         "id": 88,
-        "sceneId": 9,
+        "sceneId": 1,
         "status": "running",
+        "typeName": "节点保障",
         "algoKey": "service-only-control",
         "binding": {},
     }
-    platform_scene = {"id": 9, "name": "platform fixture", "spatialBindings": []}
+    platform_scene = platform.get_scene(1)
+    assert platform_scene
     platform_now = int(time.time() * 1000)
     with platform.connect() as conn:
         conn.execute(
@@ -366,7 +368,7 @@ def run_tests() -> None:
             """,
             (
                 "perception-run-platform",
-                9,
+                1,
                 81,
                 21.0,
                 "bus_009",
@@ -379,6 +381,8 @@ def run_tests() -> None:
         "runId": "perception-run-platform",
         "simTimeS": 21.0,
     }
+    platform.create_control_task(platform_task)
+    platform.update_control_task(88, {"status": "running"})
     platform_runtime = platform._start_mode_control_plugin(
         platform_task,
         platform_scene,

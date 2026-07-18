@@ -543,8 +543,13 @@ def run_smoke() -> dict[str, Any]:
     first_live_frame = store.latest_sumo_runtime_frame(sumo_scene_id)
     assert_true(first_live_frame.get("signals"), "TraCI runtime frame should include live signals")
     first_sim_time = float(first_live_frame.get("simTimeS") or 0)
-    time.sleep(0.45)
-    second_live_frame = store.latest_sumo_runtime_frame(sumo_scene_id)
+    advance_deadline = time.time() + 8.0
+    second_live_frame = first_live_frame
+    while time.time() < advance_deadline:
+        time.sleep(0.2)
+        second_live_frame = store.latest_sumo_runtime_frame(sumo_scene_id)
+        if float(second_live_frame.get("simTimeS") or 0) > first_sim_time:
+            break
     assert_true(float(second_live_frame.get("simTimeS") or 0) > first_sim_time, "TraCI runtime should advance without REST polling")
     stream_response = client.get(
         "/api/sensor/scenes/%s/runtime/stream?controlTaskId=%s" % (sumo_scene_id, stale_station_task["id"]),

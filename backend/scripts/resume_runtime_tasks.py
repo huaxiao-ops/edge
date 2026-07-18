@@ -14,6 +14,18 @@ def post(url: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
+def summarize_start(task_id: int, response: dict) -> dict:
+    task = response.get("task") or {}
+    runtime = response.get("runtime") or {}
+    return {
+        "taskId": task_id,
+        "ok": True,
+        "status": task.get("status") or runtime.get("status"),
+        "controlRunId": runtime.get("controlRunId"),
+        "perceptionRunId": runtime.get("perceptionRunId"),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", required=True)
@@ -24,7 +36,7 @@ def main() -> int:
     for task_id in state.get("sensorTaskIds") or []:
         try:
             result = post("%s/api/sensor/tasks/%s/start" % (args.base_url.rstrip("/"), task_id))
-            report["sensors"].append({"taskId": task_id, "ok": True, "response": result})
+            report["sensors"].append(summarize_start(task_id, result))
         except (urllib.error.URLError, ValueError) as exc:
             report["sensors"].append({"taskId": task_id, "ok": False, "error": str(exc)})
     if state.get("sensorTaskIds"):
@@ -32,7 +44,7 @@ def main() -> int:
     for task_id in state.get("controlTaskIds") or []:
         try:
             result = post("%s/api/controller/tasks/%s/start" % (args.base_url.rstrip("/"), task_id))
-            report["controls"].append({"taskId": task_id, "ok": True, "response": result})
+            report["controls"].append(summarize_start(task_id, result))
         except (urllib.error.URLError, ValueError) as exc:
             report["controls"].append({"taskId": task_id, "ok": False, "error": str(exc)})
     print(json.dumps(report, ensure_ascii=False))

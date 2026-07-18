@@ -14,6 +14,7 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from scripts.capture_runtime_state import capture_from_api, capture_from_sqlite
+from scripts.resume_runtime_tasks import summarize_start
 
 
 class WorkspaceHandler(BaseHTTPRequestHandler):
@@ -57,6 +58,24 @@ def run_tests() -> None:
         source.close()
         expected = {"sensorTaskIds": [22], "controlTaskIds": [7]}
         assert capture_from_sqlite(str(db_path)) == expected
+        assert summarize_start(
+            22,
+            {
+                "task": {"id": 22, "status": "running"},
+                "runtime": {
+                    "status": "running",
+                    "perceptionRunId": "perception-run-22",
+                    "controlRunId": None,
+                    "latestFrame": {"vehicles": [{"id": "omitted-from-report"}]},
+                },
+            },
+        ) == {
+            "taskId": 22,
+            "ok": True,
+            "status": "running",
+            "controlRunId": None,
+            "perceptionRunId": "perception-run-22",
+        }
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), WorkspaceHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
