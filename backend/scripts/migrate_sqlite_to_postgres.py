@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Iterable, Iterator, Optional, Sequence
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -138,7 +138,7 @@ def copy_query(
     query: str,
     params: Sequence[Any] = (),
     *,
-    conflict_keys: Sequence[str] | None = None,
+    conflict_keys: Optional[Sequence[str]] = None,
     batch_size: int = 2000,
 ) -> int:
     cursor = source.execute(query, tuple(params))

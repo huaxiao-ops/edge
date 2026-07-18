@@ -131,7 +131,7 @@ def _split_sql_script(script: str) -> list[str]:
     return statements
 
 
-class DatabaseRow(Mapping[str, Any]):
+class DatabaseRow(Mapping):
     def __init__(self, columns: Sequence[str], values: Sequence[Any]) -> None:
         self._columns = tuple(columns)
         self._values = tuple(self._normalize(value) for value in values)
