@@ -37,7 +37,11 @@ if [ ! -f "$SQLITE_PATH" ]; then
 fi
 
 mv "$APP_ENV" "$DISABLED_ENV"
-chmod 600 "$SQLITE_PATH"
+for path in "$SQLITE_PATH" "$SQLITE_PATH-wal" "$SQLITE_PATH-shm"; do
+  if [ -e "$path" ]; then
+    chmod 600 "$path"
+  fi
+done
 
 cd "$ROOT_DIR"
 deploy/deploy-183.sh
