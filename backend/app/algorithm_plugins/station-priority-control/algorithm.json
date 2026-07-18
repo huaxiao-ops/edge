@@ -54,6 +54,8 @@
       "source": "perception-stream",
       "required": true,
       "cardinality": "many",
+      "allowEmpty": true,
+      "freshnessSource": "stream",
       "freshnessMs": 5000,
       "alignment": {"mode": "latest-before", "windowMs": 300000, "clock": "simulation-time"}
     },

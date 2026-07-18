@@ -61,6 +61,7 @@ class FakeSumoRuntime:
 class FakeStore:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.stream_updated_at = int(time.time() * 1000)
         self.sumo_runtime = FakeSumoRuntime()
         self.control_runtime_logs = FakeControlLogWriter()
         self.commands: Dict[str, Dict[str, Any]] = {}
@@ -81,6 +82,22 @@ class FakeStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE perceived_event (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    scene_id INTEGER NOT NULL,
+                    task_id INTEGER,
+                    sim_time_s REAL NOT NULL,
+                    event_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(run_id, sim_time_s, event_id)
+                )
+                """
+            )
 
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path))
@@ -89,6 +106,14 @@ class FakeStore:
 
     def list_spatial_bindings(self, scene_id: int):
         return []
+
+    def _active_sumo_perception_stream(self, scene_id: int) -> Dict[str, Any]:
+        return {
+            "runId": "perception-run-1",
+            "sceneId": scene_id,
+            "status": "running",
+            "updatedAt": self.stream_updated_at,
+        }
 
     def get_runtime(self, task_id: int) -> Dict[str, Any]:
         return {"taskId": task_id, "status": "running", "controlRunId": "control-run-1"}
@@ -136,6 +161,18 @@ def manifest_payload() -> Dict[str, Any]:
                 "freshnessMs": 5000,
                 "alignment": {"mode": "same-frame", "clock": "simulation-time"},
             },
+            {
+                "key": "events",
+                "label": "事件流",
+                "contract": "perception.event/v1",
+                "source": "perception-stream",
+                "required": True,
+                "cardinality": "many",
+                "allowEmpty": True,
+                "freshnessSource": "stream",
+                "freshnessMs": 5000,
+                "alignment": {"mode": "latest-before", "windowMs": 300000, "clock": "simulation-time"},
+            },
         ],
         "targets": [
             {
@@ -167,7 +204,7 @@ def manifest_payload() -> Dict[str, Any]:
             }
         ],
         "permissions": {
-            "readContracts": ["platform.scene/v1", "perception.object-state/v1"],
+            "readContracts": ["platform.scene/v1", "perception.object-state/v1", "perception.event/v1"],
             "commandKinds": ["vehicle.speed-guidance"],
         },
         "parameters": {
@@ -257,6 +294,14 @@ def run_tests() -> None:
     assert second["command"]["commandId"] == first["command"]["commandId"]
     assert len(store.sumo_runtime.speed_calls) == 1
     assert store.control_runtime_logs.rows
+    assert services.data.read("perception.event/v1") == []
+    store.stream_updated_at = now - 6000
+    try:
+        services.data.read("perception.event/v1")
+        raise AssertionError("empty event contract should still enforce stream freshness")
+    except AlgorithmDataUnavailable:
+        pass
+    store.stream_updated_at = now
 
     try:
         services.commands.submit(

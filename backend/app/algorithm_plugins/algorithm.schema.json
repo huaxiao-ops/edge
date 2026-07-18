@@ -196,6 +196,12 @@
           "type": "integer",
           "minimum": 0
         },
+        "allowEmpty": {
+          "type": "boolean"
+        },
+        "freshnessSource": {
+          "enum": ["records", "stream"]
+        },
         "alignment": {
           "type": "object",
           "additionalProperties": false,

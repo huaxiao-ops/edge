@@ -203,18 +203,25 @@ class PlatformAlgorithmDataReader:
     ) -> Sequence[Mapping[str, Any]]:
         cardinality = str(requirement.get("cardinality") or "")
         required = bool(requirement.get("required"))
-        if (required or cardinality in {"one", "one-or-more"}) and not rows:
+        allow_empty = bool(requirement.get("allowEmpty"))
+        if (required or cardinality in {"one", "one-or-more"}) and not rows and not allow_empty:
             raise AlgorithmDataUnavailable("必要数据契约当前无可用记录：%s" % contract)
         if cardinality in {"one", "optional-one"} and len(rows) > 1:
             raise AlgorithmDataUnavailable("数据契约 %s 只允许一条记录，实际为 %s 条。" % (contract, len(rows)))
         freshness_ms = int(requirement.get("freshnessMs") or 0)
-        updated_values = [
-            int(item.get("_updatedAt") or item.get("timestamp") or 0)
-            for item in rows
-            if isinstance(item, Mapping) and (item.get("_updatedAt") or item.get("timestamp"))
-        ]
-        if freshness_ms and updated_values and _now_ms() - max(updated_values) > freshness_ms:
-            raise AlgorithmDataUnavailable("数据契约已超过新鲜度门槛：%s" % contract)
+        if freshness_ms:
+            freshness_source = str(requirement.get("freshnessSource") or "records")
+            if freshness_source == "stream":
+                stream = self.scope.store._active_sumo_perception_stream(self.scope.scene_id)
+                updated_values = [int(stream.get("updatedAt") or 0)] if stream else []
+            else:
+                updated_values = [
+                    int(item.get("_updatedAt") or item.get("timestamp") or 0)
+                    for item in rows
+                    if isinstance(item, Mapping) and (item.get("_updatedAt") or item.get("timestamp"))
+                ]
+            if not updated_values or _now_ms() - max(updated_values) > freshness_ms:
+                raise AlgorithmDataUnavailable("数据契约已超过新鲜度门槛：%s" % contract)
         payload_schema = requirement.get("payloadSchema")
         if isinstance(payload_schema, Mapping):
             validator = Draft202012Validator(dict(payload_schema))
