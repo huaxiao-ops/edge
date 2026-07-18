@@ -10,7 +10,7 @@ CONTAINER="${CLAWTLC_POSTGRES_CONTAINER:-clawtlc-postgres}"
 
 mkdir -p "$POSTGRES_DATA" "$POSTGRES_BACKUPS"
 chmod 700 "$POSTGRES_ROOT" "$POSTGRES_BACKUPS"
-if [ ! -f "$POSTGRES_DATA/PG_VERSION" ]; then
+if ! docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
   chmod 700 "$POSTGRES_DATA"
 fi
 
