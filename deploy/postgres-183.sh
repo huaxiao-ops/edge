@@ -9,7 +9,10 @@ APP_ENV="$POSTGRES_ROOT/clawtlc-platform.env"
 CONTAINER="${CLAWTLC_POSTGRES_CONTAINER:-clawtlc-postgres}"
 
 mkdir -p "$POSTGRES_DATA" "$POSTGRES_BACKUPS"
-chmod 700 "$POSTGRES_ROOT" "$POSTGRES_DATA" "$POSTGRES_BACKUPS"
+chmod 700 "$POSTGRES_ROOT" "$POSTGRES_BACKUPS"
+if [ ! -f "$POSTGRES_DATA/PG_VERSION" ]; then
+  chmod 700 "$POSTGRES_DATA"
+fi
 
 if [ ! -f "$POSTGRES_ENV" ]; then
   password="$(openssl rand -hex 24)"
