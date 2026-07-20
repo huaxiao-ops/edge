@@ -3335,7 +3335,7 @@ button.task-card-main {
   border-left: 4px solid #0784b7;
   color: #07314b;
   background: rgba(7, 132, 183, 0.1);
-  animation: control-sync-cue-pulse 650ms ease-out 4;
+  animation: control-sync-cue-pulse 600ms ease-out 6;
 }
 
 .control-sync-cue span {
@@ -3380,11 +3380,11 @@ button.task-card-main {
 
 .control-command-flash td,
 .control-object-flash td {
-  animation: control-table-row-flash 650ms ease-out 4;
+  animation: control-table-row-flash 600ms ease-out 6;
 }
 
 .station-control-class-row.control-object-flash {
-  animation: control-table-row-flash 650ms ease-out 4;
+  animation: control-table-row-flash 600ms ease-out 6;
 }
 
 @keyframes control-sync-cue-pulse {

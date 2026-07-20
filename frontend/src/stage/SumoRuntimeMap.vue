@@ -17,6 +17,7 @@ import { getMonitorApiBaseUrl, resolveMonitorAssetUrl } from '../lib/workspaceAp
 
 type RuntimeCollection = FeatureCollection<Geometry, Record<string, unknown>>
 type FeatureClickEvent = MapMouseEvent & { features?: Array<{ geometry: Geometry; properties?: Record<string, unknown> }> }
+const CONTROL_CUE_DURATION_MS = 3600
 
 const props = defineProps<{
   sceneId?: number | null
@@ -767,11 +768,11 @@ function startControlCueAnimation(cue: ControlVisualCue | null) {
       return
     }
     const elapsed = now - startedAt
-    if (elapsed >= 2600) {
+    if (elapsed >= CONTROL_CUE_DURATION_MS) {
       controlCueAnimationFrame = null
       return
     }
-    const wave = (elapsed % 650) / 650
+    const wave = (elapsed % 600) / 600
     map.setPaintProperty('runtime-control-cue-pulse', 'circle-radius', 14 + wave * 20)
     map.setPaintProperty('runtime-control-cue-pulse', 'circle-opacity', 0.32 * (1 - wave))
     map.setPaintProperty('runtime-control-cue-pulse', 'circle-stroke-opacity', 1 - wave)

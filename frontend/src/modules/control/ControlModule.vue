@@ -40,6 +40,7 @@ let lastControlPageRefreshAt = 0
 const CONTROL_REPLAY_REFRESH_MS = 2000
 const CONTROL_IDLE_REFRESH_MS = 2000
 const CONTROL_PAGE_REFRESH_MS = 3000
+const CONTROL_CUE_DURATION_MS = 3600
 const SECTION_APPROACH_EDGES = new Set(['259', '255', '201', '117'])
 const runtimeMapFrame = ref<SumoRuntimeFrame | null>(null)
 const activeControlCue = ref<ControlVisualCue | null>(null)
@@ -315,14 +316,14 @@ function syncControlCue(frame: SumoRuntimeFrame) {
     .filter((row) => !seenControlCommandIds.has(row.commandId))
     .filter(commandWasExecuted)
     .sort((left, right) => Number(left.triggerSimTimeS || 0) - Number(right.triggerSimTimeS || 0))
-  rows.forEach((row) => seenControlCommandIds.add(row.commandId))
+  rows.filter(commandWasExecuted).forEach((row) => seenControlCommandIds.add(row.commandId))
   if (!newRows.length) return
   activeControlCue.value = buildControlCue(newRows[newRows.length - 1], frame)
   if (controlCueTimer !== null) window.clearTimeout(controlCueTimer)
   controlCueTimer = window.setTimeout(() => {
     activeControlCue.value = null
     controlCueTimer = null
-  }, 2600)
+  }, CONTROL_CUE_DURATION_MS)
 }
 
 watch(
