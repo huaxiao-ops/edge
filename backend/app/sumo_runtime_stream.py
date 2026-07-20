@@ -19,6 +19,7 @@ SUMO_RUNTIME_PERSIST_INTERVAL_S = 1.0
 SUMO_RUNTIME_CYCLE_MAX_S = 5000.0
 SUMO_RUNTIME_DEFAULT_SPEED_RATE = 2.0
 SUMO_RUNTIME_SPEED_RATES = (1.0, 2.0, 4.0)
+SUMO_RUNTIME_FRAME_FPS = 5.0
 SUMO_RUNTIME_MAX_PUBLISH_FPS = 10.0
 CORRIDOR_EDGES = ("102", "110", "241", "231", "213", "230", "258", "259", "255", "201", "117")
 CORRIDOR_SEGMENTS = (
@@ -28,6 +29,12 @@ CORRIDOR_SEGMENTS = (
 )
 SECTION_APPROACH_LANES = ("201_0", "201_1", "201_2")
 SECTION_TARGET_ROUTES = {"b72_0", "bnew_0", "v3_route_8_5_to_12"}
+
+
+def _sumo_runtime_frame_advance_s(speed_rate: float) -> float:
+    requested = max(SUMO_RUNTIME_STEP_S, float(speed_rate) / SUMO_RUNTIME_FRAME_FPS)
+    step_count = max(1, int(round(requested / SUMO_RUNTIME_STEP_S)))
+    return round(step_count * SUMO_RUNTIME_STEP_S, 3)
 
 
 def _strip_ns(tag: str) -> str:
@@ -563,6 +570,7 @@ class SceneSumoRuntime:
             runtime_sumocfg = _prepare_runtime_scene(sumocfg_path, runtime_dir)
             target_vehicle_ids = _runtime_target_vehicle_ids(runtime_sumocfg)
             completed_target_vehicle_ids: set[str] = set()
+            seen_target_vehicle_ids: set[str] = set()
             command = [
                 binary,
                 "-c",
@@ -589,9 +597,18 @@ class SceneSumoRuntime:
             last_publish_at = 0.0
             while not self.stop_event.is_set():
                 control_applied = self._drain_control_commands(connection)
-                connection.simulationStep()
+                current_sim_time = float(connection.simulation.getTime())
+                with self.lock:
+                    speed_rate = self.speed_rate
+                frame_advance_s = _sumo_runtime_frame_advance_s(speed_rate)
+                target_sim_time = current_sim_time + frame_advance_s
+                next_persist_sim = last_persist_sim + SUMO_RUNTIME_PERSIST_INTERVAL_S
+                if current_sim_time + 0.001 < next_persist_sim < target_sim_time - 0.001:
+                    target_sim_time = next_persist_sim
+                connection.simulationStep(round(target_sim_time, 3))
                 sequence += 1
                 sim_time = round(float(connection.simulation.getTime()), 3)
+                actual_advance_s = max(SUMO_RUNTIME_STEP_S, sim_time - current_sim_time)
                 should_persist = sim_time - last_persist_sim >= SUMO_RUNTIME_PERSIST_INTERVAL_S - 0.001
                 now_monotonic = time.monotonic()
                 should_publish = (
@@ -615,6 +632,13 @@ class SceneSumoRuntime:
                     arrived.update(str(item) for item in connection.simulation.getEndingTeleportIDList())
                 except Exception:
                     pass
+                active_target_vehicle_ids = {
+                    str(item)
+                    for item in connection.vehicle.getIDList()
+                    if str(item) in target_vehicle_ids
+                }
+                completed_target_vehicle_ids.update(seen_target_vehicle_ids - active_target_vehicle_ids)
+                seen_target_vehicle_ids.update(active_target_vehicle_ids)
                 completed_target_vehicle_ids.update(arrived.intersection(target_vehicle_ids))
                 if should_persist:
                     last_persist_sim = sim_time
@@ -631,9 +655,7 @@ class SceneSumoRuntime:
                 if connection.simulation.getMinExpectedNumber() <= 0:
                     self.on_status(self.scene_id, self.run_id, "done", "SUMO 仿真已完成。")
                     return None
-                with self.lock:
-                    speed_rate = self.speed_rate
-                wall_step_s = SUMO_RUNTIME_STEP_S / speed_rate
+                wall_step_s = actual_advance_s / speed_rate
                 next_tick += wall_step_s
                 delay = next_tick - time.monotonic()
                 if delay > 0:

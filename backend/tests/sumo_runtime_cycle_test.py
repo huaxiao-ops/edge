@@ -20,6 +20,7 @@ from app.sumo_runtime_stream import (  # noqa: E402
     SUMO_RUNTIME_SPEED_RATES,
     build_runtime_map_config,
     _runtime_target_vehicle_ids,
+    _sumo_runtime_frame_advance_s,
     _sumo_cycle_completion_reason,
 )
 
@@ -56,6 +57,9 @@ def test_cycle_completion_reason() -> None:
 
 
 def test_runtime_speed_settings_and_map_contract() -> None:
+    assert _sumo_runtime_frame_advance_s(1) == 0.2
+    assert _sumo_runtime_frame_advance_s(2) == 0.4
+    assert _sumo_runtime_frame_advance_s(4) == 0.8
     project_root = BACKEND_ROOT.parent
     sumocfg = (
         BACKEND_ROOT
