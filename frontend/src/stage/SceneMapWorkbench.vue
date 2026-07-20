@@ -129,7 +129,7 @@ function bindMapEvents(map: MaplibreMap) {
   bindRotationGesture(map)
   map.on('mousemove', (event) => {
     if (mode.value === 'rotate') {
-      map.getCanvas().style.cursor = rotatePointerId === null ? 'grab' : 'grabbing'
+      map.getCanvas().style.cursor = rotatePointerId === null ? 'ew-resize' : 'grabbing'
       return
     }
     if (mode.value === 'select') {
@@ -188,7 +188,7 @@ function handleRotatePointerEnd(event: PointerEvent) {
   }
   rotatePointerId = null
   const map = mapRef.value
-  if (map) map.getCanvas().style.cursor = mode.value === 'rotate' ? 'grab' : ''
+  if (map) map.getCanvas().style.cursor = mode.value === 'rotate' ? 'ew-resize' : ''
   window.setTimeout(() => {
     suppressNextMapClick = false
   }, 0)
@@ -814,7 +814,7 @@ function syncMapInteractionMode() {
     map.dragPan.disable()
     map.touchZoomRotate.enableRotation()
     map.keyboard.enableRotation()
-    map.getCanvas().style.cursor = 'grab'
+    map.getCanvas().style.cursor = 'ew-resize'
     return
   }
   map.dragPan.enable()
