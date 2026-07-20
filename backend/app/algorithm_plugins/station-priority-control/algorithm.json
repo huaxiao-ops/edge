@@ -163,8 +163,8 @@
     "presets": [
       {
         "key": "station-priority-standard",
-        "label": "进出站保障默认",
-        "description": "准点时距 150-210s，早到驻站等待，晚到绿延 8s 与速度引导。",
+        "label": "v3_03 原版固定配置",
+        "description": "使用算法包原始配置：准点时距 150-210s，早到驻站或降速，晚到速度引导与固定 8s 绿延。",
         "defaults": {
           "onTimeMinS": 150,
           "onTimeMaxS": 210,
@@ -172,80 +172,23 @@
           "holdMinExecuteS": 5,
           "holdMaxExtraTotalS": 60,
           "greenExtensionSeconds": 8,
-          "greenCountdownNoRequestS": 10,
+          "greenCountdownNoRequestS": 12,
           "earlySpeedMinKph": 15,
           "earlySpeedMaxKph": 25,
           "lateSpeedMinKph": 30,
           "lateSpeedMaxKph": 40,
-          "requestLeadMinS": 8,
+          "requestLeadMinS": 12,
           "requestLeadMaxS": 45,
-          "ackTimeoutSeconds": 30
-        }
-      },
-      {
-        "key": "station-priority-conservative",
-        "label": "保守保障",
-        "description": "缩短绿延、降低速度引导上限，并保留较长回执窗口。",
-        "defaults": {
-          "onTimeMinS": 150,
-          "onTimeMaxS": 210,
-          "targetHeadwayS": 180,
-          "holdMinExecuteS": 5,
-          "holdMaxExtraTotalS": 45,
-          "greenExtensionSeconds": 6,
-          "greenCountdownNoRequestS": 12,
-          "earlySpeedMinKph": 15,
-          "earlySpeedMaxKph": 22,
-          "lateSpeedMinKph": 28,
-          "lateSpeedMaxKph": 36,
-          "requestLeadMinS": 10,
-          "requestLeadMaxS": 40,
-          "ackTimeoutSeconds": 60
-        }
-      },
-      {
-        "key": "station-priority-fast",
-        "label": "快速保障",
-        "description": "更积极地触发绿延和速度引导，用于晚点公交保障。",
-        "defaults": {
-          "onTimeMinS": 150,
-          "onTimeMaxS": 210,
-          "targetHeadwayS": 180,
-          "holdMinExecuteS": 5,
-          "holdMaxExtraTotalS": 75,
-          "greenExtensionSeconds": 8,
-          "greenCountdownNoRequestS": 8,
-          "earlySpeedMinKph": 15,
-          "earlySpeedMaxKph": 25,
-          "lateSpeedMinKph": 32,
-          "lateSpeedMaxKph": 40,
-          "requestLeadMinS": 6,
-          "requestLeadMaxS": 50,
           "ackTimeoutSeconds": 30
         }
       }
     ],
-    "fields": [
-      {"key": "onTimeMinS", "label": "准点时距下限", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 150},
-      {"key": "onTimeMaxS", "label": "准点时距上限", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 210},
-      {"key": "targetHeadwayS", "label": "目标时距", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 180},
-      {"key": "holdMinExecuteS", "label": "最小驻站等待", "unit": "s", "min": 0, "max": 120, "step": 1, "defaultValue": 5},
-      {"key": "holdMaxExtraTotalS", "label": "最大驻站等待", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 60},
-      {"key": "greenExtensionSeconds", "label": "绿灯延长", "unit": "s", "min": 0, "max": 30, "step": 1, "defaultValue": 8},
-      {"key": "greenCountdownNoRequestS", "label": "绿灯倒计时免请求", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 10},
-      {"key": "earlySpeedMinKph", "label": "早到速度下限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 15},
-      {"key": "earlySpeedMaxKph", "label": "早到速度上限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 25},
-      {"key": "lateSpeedMinKph", "label": "晚到速度下限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 30},
-      {"key": "lateSpeedMaxKph", "label": "晚到速度上限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 40},
-      {"key": "requestLeadMinS", "label": "最小请求提前量", "unit": "s", "min": 0, "max": 120, "step": 1, "defaultValue": 8},
-      {"key": "requestLeadMaxS", "label": "最大请求提前量", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 45},
-      {"key": "ackTimeoutSeconds", "label": "回执等待窗口", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 30}
-    ]
+    "fields": []
   },
   "summary": {
     "input": "标准持续感知快照",
     "target": "目标公交、进出站虚拟站与 J9 优先信号",
-    "output": "信号优先指令与保障效果",
+    "output": "驻站保持、速度引导、J9 信号绿延与保障效果",
     "metric": "延误降低 / 指令命中率"
   },
   "features": [
@@ -255,7 +198,7 @@
       "stageMode": "table",
       "resultPanel": "command-table",
       "metrics": [
-        {"label": "控制指令", "value": "绿灯延长", "note": "按仿真时刻加载"},
+        {"label": "控制指令", "value": "驻站 / 速度 / 绿延", "note": "按仿真时刻加载"},
         {"label": "控制效果", "value": "延误/排队", "note": "同窗展示"},
         {"label": "保障对象", "value": "公交车", "note": "按车辆统计"},
         {"label": "数据来源", "value": "SUMO", "note": "持续仿真"}
@@ -266,8 +209,8 @@
     "commands": [
       {"label": "1", "title": "事件触发", "detail": "车辆进入虚拟站"},
       {"label": "2", "title": "状态读取", "detail": "排队/速度"},
-      {"label": "3", "title": "指令生成", "detail": "绿灯延长"},
-      {"label": "4", "title": "指令下发", "detail": "信号控制"}
+      {"label": "3", "title": "指令生成", "detail": "驻站 / 速度 / 绿延"},
+      {"label": "4", "title": "指令下发", "detail": "车辆与信号执行"}
     ]
   }
 }

@@ -413,6 +413,7 @@ function addRuntimeLayers(map: MaplibreMap) {
         'green-extension', 'rgba(53, 226, 139, .16)',
         'speed-guidance', 'rgba(250, 204, 21, .16)',
         'lane-guidance', 'rgba(38, 213, 255, .16)',
+        'station-hold', 'rgba(251, 146, 60, .16)',
         'rgba(232, 251, 255, .16)',
       ],
       'circle-stroke-color': [
@@ -421,6 +422,7 @@ function addRuntimeLayers(map: MaplibreMap) {
         'green-extension', '#35e28b',
         'speed-guidance', '#facc15',
         'lane-guidance', '#26d5ff',
+        'station-hold', '#fb923c',
         '#e8fbff',
       ],
       'circle-stroke-width': 3,
@@ -718,7 +720,7 @@ function controlCueCollection(frame: SumoRuntimeFrame | null): RuntimeCollection
           targetType: 'vehicle',
           cueLabel: cue.kind === 'green-extension'
             ? `${cue.busId} 触发绿延`
-            : cue.detail,
+            : cue.label,
         },
       })
     }

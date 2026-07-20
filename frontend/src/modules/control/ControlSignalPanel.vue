@@ -112,7 +112,13 @@ const sectionTotalCommandCount = computed(() => props.sectionControl?.totalComma
 const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffectCount ?? sectionEffectRows.value.length)
 
 function isActiveCommand(row: StationControlCommandRow) {
-  return Boolean(props.activeCue && row.commandId === props.activeCue.commandId)
+  return Boolean(
+    props.activeCue
+    && (
+      row.commandId === props.activeCue.commandId
+      || props.activeCue.relatedCommandIds?.includes(row.commandId)
+    ),
+  )
 }
 
 function isActiveBus(value?: string) {

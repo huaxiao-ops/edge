@@ -221,12 +221,15 @@ function controlJunctionId(row: StationControlCommandRow) {
 }
 
 function controlCueKind(row: StationControlCommandRow): ControlVisualCue['kind'] {
-  const kind = String(row.kind || row.actionType || '').toLowerCase()
+  const kind = String(row.kind || row.commandType || row.actionType || '').toLowerCase()
   if (kind.includes('green') || kind.includes('signal') || Number(row.requestedSeconds || 0) > 0 || row.signalRequest) {
     return 'green-extension'
   }
   if (kind.includes('lane') || row.toLane) return 'lane-guidance'
   if (kind.includes('speed') || finiteNumber(row.targetSpeedKph, row.targetSpeedMps) !== undefined) return 'speed-guidance'
+  if (kind.includes('hold') || Number(row.holdSeconds || 0) > 0 || String(row.command || '').includes('驻站')) {
+    return 'station-hold'
+  }
   return 'command'
 }
 
@@ -299,6 +302,18 @@ function buildControlCue(row: StationControlCommandRow, frame: SumoRuntimeFrame)
       triggerSimTimeS,
     }
   }
+  if (kind === 'station-hold') {
+    const holdSeconds = finiteNumber(row.holdSeconds, row.durationS) ?? 0
+    return {
+      commandId: row.commandId,
+      sourceDecisionId: row.sourceDecisionId,
+      kind,
+      label: `${row.busId || '目标车辆'} 驻站保持`,
+      detail: `驻站等待 ${holdSeconds.toFixed(1)}s`,
+      busId: row.busId,
+      triggerSimTimeS,
+    }
+  }
   return {
     commandId: row.commandId,
     sourceDecisionId: row.sourceDecisionId,
@@ -308,6 +323,34 @@ function buildControlCue(row: StationControlCommandRow, frame: SumoRuntimeFrame)
     busId: row.busId,
     junctionId,
     triggerSimTimeS,
+  }
+}
+
+function buildCombinedControlCue(rows: StationControlCommandRow[], frame: SumoRuntimeFrame): ControlVisualCue {
+  const cues = rows.map((row) => buildControlCue(row, frame))
+  const priority: Record<ControlVisualCue['kind'], number> = {
+    'green-extension': 0,
+    'speed-guidance': 1,
+    'station-hold': 2,
+    'lane-guidance': 3,
+    command: 4,
+  }
+  const primary = [...cues].sort((left, right) => priority[left.kind] - priority[right.kind])[0]
+  if (cues.length === 1) return primary
+  const labels = [...new Set(cues.map((cue) => {
+    if (cue.kind === 'green-extension') return '信号绿延'
+    if (cue.kind === 'speed-guidance') return '速度引导'
+    if (cue.kind === 'station-hold') return '驻站保持'
+    if (cue.kind === 'lane-guidance') return '车道诱导'
+    return '控制命令'
+  }))]
+  return {
+    ...primary,
+    relatedCommandIds: cues.map((cue) => cue.commandId),
+    busId: primary.busId || cues.find((cue) => cue.busId)?.busId,
+    junctionId: primary.junctionId || cues.find((cue) => cue.junctionId)?.junctionId,
+    label: `${primary.busId || cues.find((cue) => cue.busId)?.busId || '目标对象'} 联合控制 · ${labels.join(' + ')}`,
+    detail: [...new Set(cues.map((cue) => cue.detail).filter(Boolean))].join('；'),
   }
 }
 
@@ -327,7 +370,11 @@ function syncControlCue(frame: SumoRuntimeFrame) {
     .sort((left, right) => Number(left.triggerSimTimeS || 0) - Number(right.triggerSimTimeS || 0))
   rows.filter(commandWasExecuted).forEach((row) => seenControlCommandIds.add(row.commandId))
   if (!newRows.length) return
-  activeControlCue.value = buildControlCue(newRows[newRows.length - 1], frame)
+  const latest = newRows[newRows.length - 1]
+  const relatedRows = latest.sourceDecisionId
+    ? newRows.filter((row) => row.sourceDecisionId === latest.sourceDecisionId)
+    : [latest]
+  activeControlCue.value = buildCombinedControlCue(relatedRows, frame)
   if (controlCueTimer !== null) window.clearTimeout(controlCueTimer)
   controlCueTimer = window.setTimeout(() => {
     activeControlCue.value = null

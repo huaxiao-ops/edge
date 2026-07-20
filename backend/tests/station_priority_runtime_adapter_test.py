@@ -15,7 +15,13 @@ from app.station_priority_runtime_adapter import (  # noqa: E402
     PlatformTraCIFacade,
     StationPriorityPerceptionProjector,
 )
-from bus_priority_control.command import ControlCommand, SIGNAL_PRIORITY_REQUEST  # noqa: E402
+from app.store import PlatformStore  # noqa: E402
+from bus_priority_control.command import (  # noqa: E402
+    HOLD_COMMAND,
+    SIGNAL_PRIORITY_REQUEST,
+    SPEED_GUIDANCE_COMMAND,
+    ControlCommand,
+)
 from bus_priority_control.executors.traci_executor import TraCIExecutor  # noqa: E402
 from bus_priority_control.input_context import load_controller_config  # noqa: E402
 from perception_state.models import SignalState  # noqa: E402
@@ -25,6 +31,8 @@ class FakeRuntimeManager:
     def __init__(self) -> None:
         self.phase = 0
         self.calls: list[dict[str, Any]] = []
+        self.speed_calls: list[dict[str, Any]] = []
+        self.hold_calls: list[dict[str, Any]] = []
         self.results: dict[str, dict[str, Any]] = {}
 
     def signal_status(self, scene_id: int, signal_id: str) -> dict[str, Any]:
@@ -60,11 +68,47 @@ class FakeRuntimeManager:
         self.results[command_key] = result
         return dict(result)
 
-    def slow_down(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"state": "applied"}
+    def slow_down(
+        self,
+        scene_id: int,
+        vehicle_id: str,
+        speed_mps: float,
+        duration_s: float,
+        command_key: str,
+    ) -> dict[str, Any]:
+        if command_key not in self.results:
+            self.speed_calls.append(
+                {
+                    "sceneId": scene_id,
+                    "vehicleId": vehicle_id,
+                    "speedMps": speed_mps,
+                    "durationS": duration_s,
+                    "commandKey": command_key,
+                }
+            )
+            self.results[command_key] = {"state": "applied", "targetSpeedMps": speed_mps}
+        return dict(self.results[command_key])
 
-    def hold_vehicle(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"state": "applied"}
+    def hold_vehicle(
+        self,
+        scene_id: int,
+        vehicle_id: str,
+        stop_id: str,
+        duration_s: float,
+        command_key: str,
+    ) -> dict[str, Any]:
+        if command_key not in self.results:
+            self.hold_calls.append(
+                {
+                    "sceneId": scene_id,
+                    "vehicleId": vehicle_id,
+                    "stopId": stop_id,
+                    "durationS": duration_s,
+                    "commandKey": command_key,
+                }
+            )
+            self.results[command_key] = {"state": "applied", "durationS": duration_s}
+        return dict(self.results[command_key])
 
 
 def make_executor(runtime: FakeRuntimeManager) -> tuple[PlatformAlgorithmExecutor, Any]:
@@ -192,6 +236,107 @@ def test_extension_gate_and_idempotency() -> None:
     assert not other_runtime.calls
 
 
+def test_vehicle_commands_and_idempotency() -> None:
+    runtime = FakeRuntimeManager()
+    executor, _config = make_executor(runtime)
+    speed_command = ControlCommand(
+        vehicle_id="v3_target_bus_03",
+        pair_id="pair_02",
+        command_type=SPEED_GUIDANCE_COMMAND,
+        start_time_s=130.0,
+        duration_s=20.0,
+        target_speed_mps=6.5,
+        source_decision_id="130.0:pair_02:late_speed_guidance_only",
+    )
+    speed_result = executor.execute(speed_command, {})
+    assert speed_result["execution_status"] == "accepted"
+    assert speed_result["executed_speed_mps"] == 6.5
+    assert speed_result["platform_ack"]["targetSpeedMps"] == 6.5
+    assert len(runtime.speed_calls) == 1
+    executor.execute(speed_command, {})
+    assert len(runtime.speed_calls) == 1
+
+    hold_command = ControlCommand(
+        vehicle_id="v3_target_bus_04",
+        pair_id="pair_03",
+        command_type=HOLD_COMMAND,
+        start_time_s=140.0,
+        duration_s=12.0,
+        source_decision_id="140.0:pair_03:hold",
+    )
+    hold_result = executor.execute(hold_command, {})
+    assert hold_result["execution_status"] == "accepted"
+    assert hold_result["executed_value"] == 12.0
+    assert hold_result["platform_ack"]["durationS"] == 12.0
+    assert len(runtime.hold_calls) == 1
+    executor.execute(hold_command, {})
+    assert len(runtime.hold_calls) == 1
+
+
+def test_runtime_command_view_contract() -> None:
+    store = PlatformStore.__new__(PlatformStore)
+    cases = [
+        {
+            "pairId": "pair_01",
+            "caseId": "case_01",
+            "frontBusId": "v3_target_bus_01",
+            "status": "late",
+            "statusLabel": "晚到公交",
+            "tone": "warn",
+            "actionType": "signal_request_plus_speed_guidance",
+        },
+        {
+            "pairId": "pair_02",
+            "caseId": "case_02",
+            "frontBusId": "v3_target_bus_03",
+            "status": "early",
+            "statusLabel": "早到公交",
+            "tone": "good",
+            "actionType": "hold",
+        },
+    ]
+    result = {
+        "commands": [
+            {
+                "command_type": SIGNAL_PRIORITY_REQUEST,
+                "source_decision_id": "150.0:pair_01:signal_request_plus_speed_guidance",
+                "pair_id": "pair_01",
+                "bus_id": "v3_target_bus_02",
+                "timestamp": 150.0,
+                "requested_extension_s": 8.0,
+                "execution_status": "accepted",
+            },
+            {
+                "command_type": SPEED_GUIDANCE_COMMAND,
+                "source_decision_id": "150.0:pair_01:signal_request_plus_speed_guidance",
+                "pair_id": "pair_01",
+                "bus_id": "v3_target_bus_02",
+                "timestamp": 150.0,
+                "duration_s": 20.0,
+                "target_speed_mps": 6.5,
+                "execution_status": "accepted",
+            },
+            {
+                "command_type": HOLD_COMMAND,
+                "source_decision_id": "160.0:pair_02:hold",
+                "pair_id": "pair_02",
+                "bus_id": "v3_target_bus_04",
+                "timestamp": 160.0,
+                "duration_s": 12.0,
+                "execution_status": "accepted",
+            },
+        ]
+    }
+    rows = store._station_priority_algorithm_commands(result, cases, "control-run-test")
+    by_type = {row["commandType"]: row for row in rows}
+    assert by_type[SIGNAL_PRIORITY_REQUEST]["kind"] == "green-extension"
+    assert by_type[SIGNAL_PRIORITY_REQUEST]["kindLabel"] == "信号绿延"
+    assert by_type[SPEED_GUIDANCE_COMMAND]["kind"] == "speed-guidance"
+    assert by_type[SPEED_GUIDANCE_COMMAND]["targetSpeedKph"] == 23.4
+    assert by_type[HOLD_COMMAND]["kind"] == "station-hold"
+    assert by_type[HOLD_COMMAND]["holdSeconds"] == 12
+
+
 def test_original_compensation_cycle() -> None:
     runtime = FakeRuntimeManager()
     executor, _config = make_executor(runtime)
@@ -215,5 +360,7 @@ def test_original_compensation_cycle() -> None:
 if __name__ == "__main__":
     test_projector_contract()
     test_extension_gate_and_idempotency()
+    test_vehicle_commands_and_idempotency()
+    test_runtime_command_view_contract()
     test_original_compensation_cycle()
     print("station priority runtime adapter tests passed")

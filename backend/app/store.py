@@ -4397,18 +4397,30 @@ class PlatformStore:
             hold_seconds = int(duration_s) if command_type == "HOLD_COMMAND" else 0
             speed_mps = self._optional_float(raw.get("target_speed_mps"))
             if command_type == "SIGNAL_PRIORITY_REQUEST":
+                kind = "green-extension"
+                kind_label = "信号绿延"
                 command_text = "绿灯延长 +%ss" % requested
                 items = [{"label": "绿灯延长", "value": "+%ss" % requested, "tone": "good"}]
                 station_name = "J9信号路口"
             elif command_type == "SPEED_GUIDANCE_COMMAND":
+                kind = "speed-guidance"
+                kind_label = "速度引导"
                 speed_kph = round(float(speed_mps or 0) * 3.6, 1)
                 command_text = "速度引导 %.1fkm/h" % speed_kph
                 items = [{"label": "速度引导", "value": "%.1fkm/h" % speed_kph, "tone": "good"}]
                 station_name = "J9上游控制区"
-            else:
+            elif command_type == "HOLD_COMMAND":
+                kind = "station-hold"
+                kind_label = "驻站保持"
                 command_text = "驻站等待 %ss" % hold_seconds
                 items = [{"label": "驻站等待", "value": "%ss" % hold_seconds, "tone": "warn"}]
                 station_name = "J9上游虚拟站"
+            else:
+                kind = "command"
+                kind_label = "控制命令"
+                command_text = str(raw.get("actual_action") or command_type)
+                items = [{"label": "控制命令", "value": command_text, "tone": "normal"}]
+                station_name = "SUMO/TraCI"
             execution_status = str(raw.get("execution_status") or "pending")
             reject_reason = str(raw.get("reject_reason") or "")
             rows.append(
@@ -4427,6 +4439,9 @@ class PlatformStore:
                     "triggerTime": "仿真 %.1fs" % trigger,
                     "target": "SUMO/TraCI",
                     "targetPhase": 0,
+                    "commandType": command_type,
+                    "kind": kind,
+                    "kindLabel": kind_label,
                     "classification": case.get("status") or "",
                     "classificationLabel": case.get("statusLabel") or "",
                     "tone": case.get("tone") or "normal",

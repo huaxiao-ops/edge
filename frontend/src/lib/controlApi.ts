@@ -205,8 +205,9 @@ export interface SumoRuntimeFrame {
 
 export interface ControlVisualCue {
   commandId: string
+  relatedCommandIds?: string[]
   sourceDecisionId?: string
-  kind: 'green-extension' | 'speed-guidance' | 'lane-guidance' | 'command'
+  kind: 'green-extension' | 'speed-guidance' | 'lane-guidance' | 'station-hold' | 'command'
   label: string
   detail: string
   busId?: string
@@ -419,6 +420,7 @@ export interface ControlStagePoint {
 export interface StationControlCommandRow {
   commandId: string
   sourceDecisionId?: string
+  commandType?: string
   caseId?: string
   pairId?: string
   busId: string
