@@ -20,7 +20,7 @@ import type {
 } from '../lib/adapterApi'
 import { resolveMonitorAssetUrl } from '../lib/workspaceApi'
 
-type WorkMode = 'browse' | 'place' | 'select' | 'coverage'
+type WorkMode = 'browse' | 'rotate' | 'place' | 'select' | 'coverage'
 type CoverageType = 'Polygon' | 'Circle' | 'Sector'
 type MapCollection = FeatureCollection<Geometry, Record<string, unknown>>
 const props = defineProps<{
@@ -55,10 +55,16 @@ const layerVisibility = ref({
 const basemapFailed = ref(false)
 let renderVersion = 0
 let activeBaseStyleKey = 'offline'
+let rotationCanvas: HTMLCanvasElement | null = null
+let rotatePointerId: number | null = null
+let rotateStartX = 0
+let rotateStartBearing = 0
+let suppressNextMapClick = false
 
 const coordinateLabel = computed(() => props.mapConfig?.coordinateReference.label ?? '工程坐标')
 const pendingCount = computed(() => props.mapConfig?.status.unboundDeviceCount ?? 0)
 const interactionHint = computed(() => {
+  if (mode.value === 'rotate') return '旋转视图'
   if (mode.value === 'place') return '点击地图放置目标点位'
   if (mode.value === 'select') return '点击道路、车道或路口建立绑定'
   if (mode.value === 'coverage') {
@@ -120,7 +126,12 @@ function initMap() {
 function bindMapEvents(map: MaplibreMap) {
   map.on('click', handleMapClick)
   map.on('dblclick', handleMapDoubleClick)
+  bindRotationGesture(map)
   map.on('mousemove', (event) => {
+    if (mode.value === 'rotate') {
+      map.getCanvas().style.cursor = rotatePointerId === null ? 'grab' : 'grabbing'
+      return
+    }
     if (mode.value === 'select') {
       const features = map.queryRenderedFeatures(event.point, {
         layers: selectableLayers().filter((id) => !!map.getLayer(id)),
@@ -130,6 +141,57 @@ function bindMapEvents(map: MaplibreMap) {
     }
     map.getCanvas().style.cursor = mode.value === 'browse' ? '' : 'crosshair'
   })
+}
+
+function bindRotationGesture(map: MaplibreMap) {
+  rotationCanvas = map.getCanvas()
+  rotationCanvas.addEventListener('pointerdown', handleRotatePointerDown)
+  rotationCanvas.addEventListener('pointermove', handleRotatePointerMove)
+  rotationCanvas.addEventListener('pointerup', handleRotatePointerEnd)
+  rotationCanvas.addEventListener('pointercancel', handleRotatePointerEnd)
+}
+
+function unbindRotationGesture() {
+  if (!rotationCanvas) return
+  rotationCanvas.removeEventListener('pointerdown', handleRotatePointerDown)
+  rotationCanvas.removeEventListener('pointermove', handleRotatePointerMove)
+  rotationCanvas.removeEventListener('pointerup', handleRotatePointerEnd)
+  rotationCanvas.removeEventListener('pointercancel', handleRotatePointerEnd)
+  rotationCanvas = null
+}
+
+function handleRotatePointerDown(event: PointerEvent) {
+  const map = mapRef.value
+  if (!map || mode.value !== 'rotate' || event.button !== 0 || event.pointerType === 'touch') return
+  event.preventDefault()
+  rotatePointerId = event.pointerId
+  rotateStartX = event.clientX
+  rotateStartBearing = map.getBearing()
+  suppressNextMapClick = false
+  rotationCanvas?.setPointerCapture?.(event.pointerId)
+  map.getCanvas().style.cursor = 'grabbing'
+}
+
+function handleRotatePointerMove(event: PointerEvent) {
+  const map = mapRef.value
+  if (!map || rotatePointerId !== event.pointerId) return
+  event.preventDefault()
+  const deltaX = event.clientX - rotateStartX
+  if (Math.abs(deltaX) > 2) suppressNextMapClick = true
+  map.setBearing(rotateStartBearing + deltaX * 0.35)
+}
+
+function handleRotatePointerEnd(event: PointerEvent) {
+  if (rotatePointerId !== event.pointerId) return
+  if (rotationCanvas?.hasPointerCapture(event.pointerId)) {
+    rotationCanvas.releasePointerCapture(event.pointerId)
+  }
+  rotatePointerId = null
+  const map = mapRef.value
+  if (map) map.getCanvas().style.cursor = mode.value === 'rotate' ? 'grab' : ''
+  window.setTimeout(() => {
+    suppressNextMapClick = false
+  }, 0)
 }
 
 async function renderConfig() {
@@ -457,6 +519,7 @@ function handleMapClick(event: MapMouseEvent) {
   const map = mapRef.value
   const config = props.mapConfig
   if (!map || !config) return
+  if (mode.value === 'rotate' || suppressNextMapClick) return
   const displayPoint: [number, number] = [event.lngLat.lng, event.lngLat.lat]
   const sourcePoint = toSource(displayPoint)
 
@@ -733,8 +796,32 @@ function stageSafePadding() {
 }
 
 function setMode(nextMode: WorkMode) {
+  if (rotatePointerId !== null) {
+    if (rotationCanvas?.hasPointerCapture(rotatePointerId)) {
+      rotationCanvas.releasePointerCapture(rotatePointerId)
+    }
+    rotatePointerId = null
+  }
   mode.value = nextMode
+  syncMapInteractionMode()
   resetDrawing()
+}
+
+function syncMapInteractionMode() {
+  const map = mapRef.value
+  if (!map) return
+  if (mode.value === 'rotate') {
+    map.dragPan.disable()
+    map.touchZoomRotate.enableRotation()
+    map.keyboard.enableRotation()
+    map.getCanvas().style.cursor = 'grab'
+    return
+  }
+  map.dragPan.enable()
+  map.dragRotate.disable()
+  map.touchZoomRotate.disableRotation()
+  map.keyboard.disableRotation()
+  map.getCanvas().style.cursor = mode.value === 'browse' ? '' : 'crosshair'
 }
 
 function resetDrawing() {
@@ -790,6 +877,7 @@ onMounted(initMap)
 onBeforeUnmount(() => {
   renderVersion += 1
   popupRef.value?.remove()
+  unbindRotationGesture()
   mapRef.value?.remove()
 })
 </script>
@@ -801,6 +889,15 @@ onBeforeUnmount(() => {
     <div class="scene-map-toolbar" role="toolbar" aria-label="场景地图工具">
       <div class="scene-map-mode-group">
         <button type="button" :class="{ active: mode === 'browse' }" @click="setMode('browse')">浏览</button>
+        <button
+          type="button"
+          title="旋转地图（拖动地图或触屏双指旋转）"
+          :class="{ active: mode === 'rotate' }"
+          :aria-pressed="mode === 'rotate'"
+          @click="setMode('rotate')"
+        >
+          <span aria-hidden="true">↻</span> 旋转
+        </button>
         <button type="button" :disabled="!editing" :class="{ active: mode === 'place' }" @click="setMode('place')">放置点位</button>
         <button type="button" :disabled="!editing" :class="{ active: mode === 'select' }" @click="setMode('select')">选择路网</button>
         <button type="button" :disabled="!editing" :class="{ active: mode === 'coverage' }" @click="setMode('coverage')">覆盖区</button>
