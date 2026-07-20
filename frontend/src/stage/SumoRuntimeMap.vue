@@ -51,6 +51,8 @@ const signalCache = new Map<string, { signal: SumoRuntimeSignal; receivedAt: num
 let signalSourceFingerprint = ''
 let staleTimer: number | null = null
 let controlCueAnimationFrame: number | null = null
+let mapRenderRequestId = 0
+let lastMapRenderAttemptAt = 0
 
 const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl))
 const streamStale = computed(() => props.running && lastFrameAt.value > 0 && staleClock.value - lastFrameAt.value > 1500)
@@ -99,10 +101,14 @@ async function renderMap() {
   const map = mapRef.value
   const webMap = props.mapConfig?.webMap
   if (!map || !mapReady.value || !webMap) return
+  const requestId = ++mapRenderRequestId
+  lastMapRenderAttemptAt = Date.now()
   loading.value = true
   error.value = ''
   try {
     const lanes = await fetchJson<RuntimeCollection>(webMap.lanesUrl)
+    if (requestId !== mapRenderRequestId) return
+    if (!lanes.features.length) throw new Error('路网资源为空')
     clearLayers(map)
     addOrUpdateSource(map, 'runtime-lanes', lanes)
     addOrUpdateSource(map, 'runtime-junctions', junctionCollection())
@@ -113,12 +119,17 @@ async function renderMap() {
     addOrUpdateSource(map, 'runtime-control-cues', controlCueCollection(null))
     addRoadnetLayers(map)
     addRuntimeLayers(map)
-    fitBounds(map, corridorBounds(lanes) ?? webMap.bounds)
     updateRuntimeSources(latestFrame.value)
+    window.requestAnimationFrame(() => {
+      if (requestId !== mapRenderRequestId || mapRef.value !== map) return
+      map.resize()
+      fitBounds(map, corridorBounds(lanes) ?? webMap.bounds)
+    })
   } catch (reason) {
+    if (requestId !== mapRenderRequestId) return
     error.value = reason instanceof Error ? reason.message : '实时地图加载失败'
   } finally {
-    loading.value = false
+    if (requestId === mapRenderRequestId) loading.value = false
   }
 }
 
@@ -748,6 +759,14 @@ function stableVehiclePriority(vehicleId: string) {
 function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
   const map = mapRef.value
   if (!map || !mapReady.value) return
+  if (
+    !map.getLayer('runtime-lane-core')
+    && !loading.value
+    && Date.now() - lastMapRenderAttemptAt >= 1500
+  ) {
+    void renderMap()
+    return
+  }
   ;(map.getSource('runtime-stations') as GeoJSONSource | undefined)?.setData(stationCollection(frame))
   updateSignalSource(frame)
   ;(map.getSource('runtime-vehicles') as GeoJSONSource | undefined)?.setData(vehicleCollection(frame))

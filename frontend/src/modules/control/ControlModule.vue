@@ -48,7 +48,15 @@ const seenControlCommandIds = new Set<string>()
 let controlCueTimer: number | null = null
 let controlCueTaskId: number | null = null
 
+const activeControlKind = computed<'station' | 'section'>(() => {
+  const algorithmKey = String(activeControlTask.value?.algoKey || '')
+  const typeName = String(activeControlTask.value?.typeName || '')
+  return algorithmKey === 'section-priority-control' || typeName === '区段保障'
+    ? 'section'
+    : 'station'
+})
 const stationControl = computed(() => {
+  if (activeControlKind.value !== 'station') return null
   const control = activeControlTaskView.value?.stationControl ?? null
   const frame = runtimeMapFrame.value
   if (!control || !frame) return control
@@ -63,6 +71,7 @@ const stationControl = computed(() => {
   }
 })
 const sectionControl = computed(() => {
+  if (activeControlKind.value !== 'section') return null
   const control = activeControlTaskView.value?.sectionControl ?? null
   const frame = runtimeMapFrame.value
   if (!control || !frame) return control
@@ -88,13 +97,7 @@ const sectionControl = computed(() => {
   }
 })
 const priorityControl = computed(() => {
-  if (stationControl.value && Object.keys(stationControl.value).length > 0) {
-    return stationControl.value
-  }
-  if (sectionControl.value && Object.keys(sectionControl.value).length > 0) {
-    return sectionControl.value
-  }
-  return null
+  return activeControlKind.value === 'section' ? sectionControl.value : stationControl.value
 })
 const synchronizedControlCue = computed<ControlVisualCue | null>(() => {
   const cue = activeControlCue.value
