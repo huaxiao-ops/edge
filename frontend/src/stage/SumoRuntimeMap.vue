@@ -4,6 +4,7 @@ import type { FeatureCollection, Geometry, Point } from 'geojson'
 import maplibregl, { type GeoJSONSource, type Map as MaplibreMap, type MapMouseEvent } from 'maplibre-gl'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type {
+  ControlVisualCue,
   ControlRuntimeMapConfig,
   SumoRuntimeFrame,
   SumoRuntimeSignal,
@@ -25,6 +26,7 @@ const props = defineProps<{
   fallbackUrl?: string
   title: string
   subtitle: string
+  activeControlCue?: ControlVisualCue | null
 }>()
 
 const emit = defineEmits<{
@@ -47,6 +49,7 @@ const speedRateBusy = ref(false)
 const signalCache = new Map<string, { signal: SumoRuntimeSignal; receivedAt: number }>()
 let signalSourceFingerprint = ''
 let staleTimer: number | null = null
+let controlCueAnimationFrame: number | null = null
 
 const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl))
 const streamStale = computed(() => props.running && lastFrameAt.value > 0 && staleClock.value - lastFrameAt.value > 1500)
@@ -106,6 +109,7 @@ async function renderMap() {
     addOrUpdateSource(map, 'runtime-signal-leaders', signalLeaderCollection())
     addOrUpdateSource(map, 'runtime-signals', signalCollection(null))
     addOrUpdateSource(map, 'runtime-vehicles', vehicleCollection(null))
+    addOrUpdateSource(map, 'runtime-control-cues', controlCueCollection(null))
     addRoadnetLayers(map)
     addRuntimeLayers(map)
     fitBounds(map, corridorBounds(lanes) ?? webMap.bounds)
@@ -385,6 +389,52 @@ function addRuntimeLayers(map: MaplibreMap) {
       'text-halo-width': 1.5,
     },
   })
+  map.addLayer({
+    id: 'runtime-control-cue-pulse',
+    type: 'circle',
+    source: 'runtime-control-cues',
+    paint: {
+      'circle-radius': 16,
+      'circle-color': [
+        'match',
+        ['get', 'kind'],
+        'green-extension', 'rgba(53, 226, 139, .16)',
+        'speed-guidance', 'rgba(250, 204, 21, .16)',
+        'lane-guidance', 'rgba(38, 213, 255, .16)',
+        'rgba(232, 251, 255, .16)',
+      ],
+      'circle-stroke-color': [
+        'match',
+        ['get', 'kind'],
+        'green-extension', '#35e28b',
+        'speed-guidance', '#facc15',
+        'lane-guidance', '#26d5ff',
+        '#e8fbff',
+      ],
+      'circle-stroke-width': 3,
+      'circle-opacity': 0.9,
+      'circle-stroke-opacity': 1,
+    },
+  })
+  map.addLayer({
+    id: 'runtime-control-cue-label',
+    type: 'symbol',
+    source: 'runtime-control-cues',
+    layout: {
+      'text-field': ['get', 'cueLabel'],
+      'text-size': ['interpolate', ['linear'], ['zoom'], 12, 10, 18, 12, 21, 14],
+      'text-offset': [0, -1.8],
+      'text-anchor': 'bottom',
+      'text-allow-overlap': true,
+      'text-ignore-placement': true,
+    },
+    paint: {
+      'text-color': '#ffffff',
+      'text-halo-color': '#061324',
+      'text-halo-width': 2,
+      'text-halo-blur': 0.5,
+    },
+  })
   bindSignalPopup(map)
   bindVehiclePopup(map)
   bindStationPopup(map)
@@ -639,6 +689,53 @@ function vehicleCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
   }
 }
 
+function controlCueCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
+  const cue = props.activeControlCue
+  if (!cue) return emptyRuntimeCollection()
+  const features: RuntimeCollection['features'] = []
+  if (cue.busId) {
+    const vehicle = frame?.vehicles.find((row) => (row.vehicleId || row.id) === cue.busId)
+    if (vehicle) {
+      features.push({
+        type: 'Feature',
+        id: `${cue.commandId}-vehicle`,
+        geometry: { type: 'Point', coordinates: [vehicle.position.lng, vehicle.position.lat] },
+        properties: {
+          commandId: cue.commandId,
+          kind: cue.kind,
+          targetType: 'vehicle',
+          cueLabel: cue.kind === 'green-extension'
+            ? `${cue.busId} 触发绿延`
+            : cue.detail,
+        },
+      })
+    }
+  }
+  if (cue.junctionId) {
+    const junction = props.mapConfig?.junctions.find(
+      (row) => row.junctionId === cue.junctionId || row.tlLogicId === cue.junctionId,
+    )
+    if (junction) {
+      features.push({
+        type: 'Feature',
+        id: `${cue.commandId}-signal`,
+        geometry: { type: 'Point', coordinates: [junction.signalAnchor.lng, junction.signalAnchor.lat] },
+        properties: {
+          commandId: cue.commandId,
+          kind: cue.kind,
+          targetType: 'signal',
+          cueLabel: cue.detail,
+        },
+      })
+    }
+  }
+  return { type: 'FeatureCollection', features }
+}
+
+function emptyRuntimeCollection(): RuntimeCollection {
+  return { type: 'FeatureCollection', features: [] }
+}
+
 function stableVehiclePriority(vehicleId: string) {
   let hash = 0
   for (let index = 0; index < vehicleId.length; index += 1) {
@@ -653,6 +750,34 @@ function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
   ;(map.getSource('runtime-stations') as GeoJSONSource | undefined)?.setData(stationCollection(frame))
   updateSignalSource(frame)
   ;(map.getSource('runtime-vehicles') as GeoJSONSource | undefined)?.setData(vehicleCollection(frame))
+  ;(map.getSource('runtime-control-cues') as GeoJSONSource | undefined)?.setData(controlCueCollection(frame))
+}
+
+function startControlCueAnimation(cue: ControlVisualCue | null) {
+  if (controlCueAnimationFrame !== null) {
+    window.cancelAnimationFrame(controlCueAnimationFrame)
+    controlCueAnimationFrame = null
+  }
+  const map = mapRef.value
+  if (!cue || !map || !mapReady.value) return
+  const startedAt = performance.now()
+  const animate = (now: number) => {
+    if (props.activeControlCue?.commandId !== cue.commandId || !map.getLayer('runtime-control-cue-pulse')) {
+      controlCueAnimationFrame = null
+      return
+    }
+    const elapsed = now - startedAt
+    if (elapsed >= 2600) {
+      controlCueAnimationFrame = null
+      return
+    }
+    const wave = (elapsed % 650) / 650
+    map.setPaintProperty('runtime-control-cue-pulse', 'circle-radius', 14 + wave * 20)
+    map.setPaintProperty('runtime-control-cue-pulse', 'circle-opacity', 0.32 * (1 - wave))
+    map.setPaintProperty('runtime-control-cue-pulse', 'circle-stroke-opacity', 1 - wave)
+    controlCueAnimationFrame = window.requestAnimationFrame(animate)
+  }
+  controlCueAnimationFrame = window.requestAnimationFrame(animate)
 }
 
 function updateSignalSource(frame: SumoRuntimeFrame | null) {
@@ -686,6 +811,7 @@ function addOrUpdateSource(map: MaplibreMap, id: string, data: RuntimeCollection
 
 function clearLayers(map: MaplibreMap) {
   for (const id of [
+    'runtime-control-cue-label', 'runtime-control-cue-pulse',
     'runtime-signal-details', 'runtime-signal-labels', 'runtime-signal-heads', 'runtime-signal-extension', 'runtime-signal-leaders',
     'runtime-station-labels', 'runtime-station-markers', 'runtime-station-halos',
     'runtime-bus-labels', 'runtime-target-vehicles', 'runtime-target-bus-halo', 'runtime-vehicles',
@@ -953,6 +1079,17 @@ watch([() => props.running, () => props.controlTaskId], () => {
   openStream()
 })
 
+watch(
+  () => props.activeControlCue,
+  (cue, previous) => {
+    const map = mapRef.value
+    if (map && mapReady.value) {
+      ;(map.getSource('runtime-control-cues') as GeoJSONSource | undefined)?.setData(controlCueCollection(latestFrame.value))
+    }
+    if (cue?.commandId !== previous?.commandId) startControlCueAnimation(cue ?? null)
+  },
+)
+
 onMounted(async () => {
   await nextTick()
   initMap()
@@ -969,6 +1106,7 @@ onBeforeUnmount(() => {
   closeStream()
   document.removeEventListener('visibilitychange', handleVisibility)
   if (staleTimer !== null) window.clearInterval(staleTimer)
+  if (controlCueAnimationFrame !== null) window.cancelAnimationFrame(controlCueAnimationFrame)
   resizeObserverRef.value?.disconnect()
   popupRef.value?.remove()
   mapRef.value?.remove()

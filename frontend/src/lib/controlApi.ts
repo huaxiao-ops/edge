@@ -203,6 +203,23 @@ export interface SumoRuntimeFrame {
   control?: Record<string, unknown>
 }
 
+export interface ControlVisualCue {
+  commandId: string
+  sourceDecisionId?: string
+  kind: 'green-extension' | 'speed-guidance' | 'lane-guidance' | 'command'
+  label: string
+  detail: string
+  busId?: string
+  junctionId?: string
+  triggerSimTimeS: number
+  requestedSeconds?: number
+  remainingBeforeS?: number
+  remainingAfterS?: number
+  speedBeforeKph?: number
+  currentSpeedKph?: number
+  targetSpeedKph?: number
+}
+
 export interface SumoRuntimeSettings {
   sceneId: number
   speedRate: 1 | 2 | 4
@@ -401,6 +418,7 @@ export interface ControlStagePoint {
 
 export interface StationControlCommandRow {
   commandId: string
+  sourceDecisionId?: string
   caseId?: string
   pairId?: string
   busId: string
@@ -434,6 +452,10 @@ export interface StationControlCommandRow {
   targetSpeedMps?: number
   targetSpeedKph?: number
   signalRequest?: boolean
+  executionStatus?: string
+  previousNextSwitchSimTimeS?: number | null
+  nextSwitchSimTimeS?: number | null
+  platformAck?: Record<string, unknown>
   status: string
   statusLabel: string
   instruction: string

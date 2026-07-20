@@ -4,7 +4,11 @@ import { storeToRefs } from 'pinia'
 import MonitorShell from '../../components/MonitorShell.vue'
 import { useMonitorStore } from '../../stores/monitor'
 import { resolvePerceptionAssetUrl } from '../../lib/perceptionApi'
-import type { SumoRuntimeFrame } from '../../lib/controlApi'
+import type {
+  ControlVisualCue,
+  StationControlCommandRow,
+  SumoRuntimeFrame,
+} from '../../lib/controlApi'
 import SumoRuntimeMap from '../../stage/SumoRuntimeMap.vue'
 import ControlSignalPanel from './ControlSignalPanel.vue'
 import ControlTaskWorkbench from './ControlTaskWorkbench.vue'
@@ -38,6 +42,10 @@ const CONTROL_IDLE_REFRESH_MS = 2000
 const CONTROL_PAGE_REFRESH_MS = 3000
 const SECTION_APPROACH_EDGES = new Set(['259', '255', '201', '117'])
 const runtimeMapFrame = ref<SumoRuntimeFrame | null>(null)
+const activeControlCue = ref<ControlVisualCue | null>(null)
+const seenControlCommandIds = new Set<string>()
+let controlCueTimer: number | null = null
+let controlCueTaskId: number | null = null
 
 const stationControl = computed(() => {
   const control = activeControlTaskView.value?.stationControl ?? null
@@ -86,6 +94,19 @@ const priorityControl = computed(() => {
     return sectionControl.value
   }
   return null
+})
+const synchronizedControlCue = computed<ControlVisualCue | null>(() => {
+  const cue = activeControlCue.value
+  if (!cue) return null
+  if (cue.kind !== 'speed-guidance' || !cue.busId) return cue
+  const vehicle = runtimeMapFrame.value?.vehicles.find((row) => (row.vehicleId || row.id) === cue.busId)
+  const currentSpeedKph = finiteNumber(vehicle?.speedKph)
+  if (currentSpeedKph === undefined) return cue
+  return {
+    ...cue,
+    currentSpeedKph,
+    detail: `当前实速 ${currentSpeedKph.toFixed(1)} km/h → 引导目标 ${Number(cue.targetSpeedKph ?? 0).toFixed(1)} km/h`,
+  }
 })
 const simulationMedia = computed(() => priorityControl.value?.media ?? null)
 const controlPlaybackRunning = computed(
@@ -148,12 +169,173 @@ function deleteTask(taskId: number, name: string) {
 function handleRuntimeMapFrame(frame: SumoRuntimeFrame) {
   if (frame.sceneId !== activeControlTask.value?.sceneId) return
   runtimeMapFrame.value = frame
+  syncControlCue(frame)
+}
+
+function finiteNumber(...values: unknown[]) {
+  for (const value of values) {
+    if (value === null || value === undefined || value === '') continue
+    const number = Number(value)
+    if (Number.isFinite(number)) return number
+  }
+  return undefined
+}
+
+function controlCommandRows(frame: SumoRuntimeFrame) {
+  const control = frame.control as {
+    commands?: StationControlCommandRow[]
+    allCommands?: StationControlCommandRow[]
+  } | undefined
+  const rows = [...(control?.allCommands ?? []), ...(control?.commands ?? [])]
+  const unique = new Map<string, StationControlCommandRow>()
+  rows.forEach((row) => {
+    const commandId = String(row.commandId || row.sourceDecisionId || '')
+    if (commandId) unique.set(commandId, row)
+  })
+  return [...unique.values()]
+}
+
+function commandWasExecuted(row: StationControlCommandRow) {
+  const status = String(row.executionStatus || row.status || '').toLowerCase()
+  if (['rejected', 'error', 'failed', 'cancelled'].some((value) => status.includes(value))) return false
+  return !status || ['accepted', 'applied', 'done', 'issued', 'assumed_accepted'].includes(status)
+}
+
+function commandItemNumber(row: StationControlCommandRow, label: string) {
+  const item = row.commandItems?.find((candidate) => candidate.label.includes(label))
+  const match = String(item?.value ?? '').match(/-?\d+(?:\.\d+)?/)
+  return match ? Number(match[0]) : undefined
+}
+
+function controlJunctionId(row: StationControlCommandRow) {
+  const text = [row.target, row.stationName, row.command].filter(Boolean).join(' ')
+  return text.match(/J(?:9|10|11|12)/i)?.[0]?.toUpperCase()
+}
+
+function controlCueKind(row: StationControlCommandRow): ControlVisualCue['kind'] {
+  const kind = String(row.kind || row.actionType || '').toLowerCase()
+  if (kind.includes('green') || kind.includes('signal') || Number(row.requestedSeconds || 0) > 0 || row.signalRequest) {
+    return 'green-extension'
+  }
+  if (kind.includes('lane') || row.toLane) return 'lane-guidance'
+  if (kind.includes('speed') || finiteNumber(row.targetSpeedKph, row.targetSpeedMps) !== undefined) return 'speed-guidance'
+  return 'command'
+}
+
+function buildControlCue(row: StationControlCommandRow, frame: SumoRuntimeFrame): ControlVisualCue {
+  const kind = controlCueKind(row)
+  const triggerSimTimeS = finiteNumber(row.triggerSimTimeS, frame.simTimeS) ?? frame.simTimeS
+  const junctionId = controlJunctionId(row)
+  if (kind === 'green-extension') {
+    const ack = row.platformAck ?? {}
+    const previousSwitch = finiteNumber(row.previousNextSwitchSimTimeS, ack.previousNextSwitchSimTimeS)
+    const nextSwitch = finiteNumber(row.nextSwitchSimTimeS, ack.nextSwitchSimTimeS)
+    const remainingBeforeS = finiteNumber(
+      row.remainingBeforeS,
+      previousSwitch === undefined ? undefined : previousSwitch - triggerSimTimeS,
+      commandItemNumber(row, '剩余绿灯'),
+    )
+    const requestedSeconds = finiteNumber(
+      row.requestedSeconds,
+      ack.duration,
+      remainingBeforeS !== undefined && nextSwitch !== undefined ? nextSwitch - triggerSimTimeS - remainingBeforeS : undefined,
+    ) ?? 0
+    const remainingAfterS = finiteNumber(
+      nextSwitch === undefined ? undefined : nextSwitch - triggerSimTimeS,
+      remainingBeforeS === undefined ? undefined : remainingBeforeS + requestedSeconds,
+    )
+    const detail = remainingBeforeS !== undefined && remainingAfterS !== undefined
+      ? `剩余绿灯 ${remainingBeforeS.toFixed(1)}s → ${remainingAfterS.toFixed(1)}s`
+      : `绿灯延长 +${requestedSeconds.toFixed(1)}s`
+    return {
+      commandId: row.commandId,
+      sourceDecisionId: row.sourceDecisionId,
+      kind,
+      label: `${junctionId || '信号路口'} 绿延 +${requestedSeconds.toFixed(1)}s`,
+      detail,
+      busId: row.busId,
+      junctionId,
+      triggerSimTimeS,
+      requestedSeconds,
+      remainingBeforeS,
+      remainingAfterS,
+    }
+  }
+  if (kind === 'speed-guidance') {
+    const vehicle = frame.vehicles.find((item) => (item.vehicleId || item.id) === row.busId)
+    const speedBeforeKph = finiteNumber(vehicle?.speedKph)
+    const targetSpeedKph = finiteNumber(row.targetSpeedKph, Number(row.targetSpeedMps) * 3.6) ?? 0
+    return {
+      commandId: row.commandId,
+      sourceDecisionId: row.sourceDecisionId,
+      kind,
+      label: `${row.busId || '目标车辆'} 速度引导`,
+      detail: `当前实速 ${Number(speedBeforeKph ?? 0).toFixed(1)} km/h → 引导目标 ${targetSpeedKph.toFixed(1)} km/h`,
+      busId: row.busId,
+      triggerSimTimeS,
+      speedBeforeKph,
+      currentSpeedKph: speedBeforeKph,
+      targetSpeedKph,
+    }
+  }
+  if (kind === 'lane-guidance') {
+    return {
+      commandId: row.commandId,
+      sourceDecisionId: row.sourceDecisionId,
+      kind,
+      label: `${row.busId || '目标车辆'} 车道诱导`,
+      detail: `${row.fromLane || '原车道'} → ${row.toLane || '目标车道'}`,
+      busId: row.busId,
+      triggerSimTimeS,
+    }
+  }
+  return {
+    commandId: row.commandId,
+    sourceDecisionId: row.sourceDecisionId,
+    kind,
+    label: row.command || '控制指令已下发',
+    detail: row.instruction || row.reason || row.statusLabel,
+    busId: row.busId,
+    junctionId,
+    triggerSimTimeS,
+  }
+}
+
+function syncControlCue(frame: SumoRuntimeFrame) {
+  const taskId = activeControlTask.value?.id ?? null
+  const rows = controlCommandRows(frame)
+  if (controlCueTaskId !== taskId) {
+    controlCueTaskId = taskId
+    seenControlCommandIds.clear()
+    rows.forEach((row) => seenControlCommandIds.add(row.commandId))
+    activeControlCue.value = null
+    return
+  }
+  const newRows = rows
+    .filter((row) => !seenControlCommandIds.has(row.commandId))
+    .filter(commandWasExecuted)
+    .sort((left, right) => Number(left.triggerSimTimeS || 0) - Number(right.triggerSimTimeS || 0))
+  rows.forEach((row) => seenControlCommandIds.add(row.commandId))
+  if (!newRows.length) return
+  activeControlCue.value = buildControlCue(newRows[newRows.length - 1], frame)
+  if (controlCueTimer !== null) window.clearTimeout(controlCueTimer)
+  controlCueTimer = window.setTimeout(() => {
+    activeControlCue.value = null
+    controlCueTimer = null
+  }, 2600)
 }
 
 watch(
   () => activeControlTask.value?.id,
   () => {
     runtimeMapFrame.value = null
+    activeControlCue.value = null
+    controlCueTaskId = null
+    seenControlCommandIds.clear()
+    if (controlCueTimer !== null) {
+      window.clearTimeout(controlCueTimer)
+      controlCueTimer = null
+    }
   },
 )
 
@@ -200,6 +382,7 @@ onBeforeUnmount(() => {
   if (liveTimer !== null) {
     window.clearInterval(liveTimer)
   }
+  if (controlCueTimer !== null) window.clearTimeout(controlCueTimer)
 })
 </script>
 
@@ -226,6 +409,7 @@ onBeforeUnmount(() => {
                 :fallback-url="simulationUrl"
                 :title="simulationTitle"
                 :subtitle="simulationSubtitle"
+                :active-control-cue="synchronizedControlCue"
                 @frame="handleRuntimeMapFrame"
               />
 
@@ -245,6 +429,7 @@ onBeforeUnmount(() => {
                   :effect-rows="activeControlEffectRows"
                   :station-control="stationControl"
                   :section-control="sectionControl"
+                  :active-cue="synchronizedControlCue"
                   @set-frame="store.setLiveFrameIndex"
                 />
               </div>

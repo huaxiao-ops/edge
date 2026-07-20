@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type {
   ControlEffectCandidate,
   ControlTaskFeature,
+  ControlVisualCue,
   LiveSignalEvent,
   LiveSignalFrame,
   SectionControlSummary,
@@ -26,6 +27,7 @@ const props = defineProps<{
   effectRows: StationControlEffectRow[]
   stationControl?: StationControlSummary | null
   sectionControl?: SectionControlSummary | null
+  activeCue?: ControlVisualCue | null
 }>()
 
 defineEmits<{
@@ -108,6 +110,14 @@ const sectionStats = computed(() => [
 ])
 const sectionTotalCommandCount = computed(() => props.sectionControl?.totalCommandCount ?? sectionCommandRows.value.length)
 const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffectCount ?? sectionEffectRows.value.length)
+
+function isActiveCommand(row: StationControlCommandRow) {
+  return Boolean(props.activeCue && row.commandId === props.activeCue.commandId)
+}
+
+function isActiveBus(value?: string) {
+  return Boolean(props.activeCue?.busId && value === props.activeCue.busId)
+}
 
 </script>
 
@@ -213,6 +223,16 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
         </button>
       </div>
     </div>
+    <div
+      v-if="activeCue"
+      :key="activeCue.commandId"
+      class="control-sync-cue"
+      :class="activeCue.kind"
+    >
+      <span>地图联动 · 仿真 {{ activeCue.triggerSimTimeS.toFixed(1) }}s</span>
+      <strong>{{ activeCue.label }}</strong>
+      <small>{{ activeCue.detail }}</small>
+    </div>
     <div class="station-control-stack">
       <section class="station-control-block station-control-classification-block">
         <div class="station-control-block-head">
@@ -238,7 +258,12 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
             </div>
             <div class="station-control-class-policy">{{ group.policy }}</div>
             <div v-if="group.rows.length" class="station-control-class-list">
-              <div v-for="row in group.rows" :key="row.caseId" class="station-control-class-row">
+              <div
+                v-for="row in group.rows"
+                :key="row.caseId"
+                class="station-control-class-row"
+                :class="{ 'control-object-flash': isActiveBus(row.busId) }"
+              >
                 <div>
                   <strong>{{ row.busId }}</strong>
                   <span>{{ row.pairId || row.frontBusId || '-' }} · {{ row.headwayText }}</span>
@@ -271,7 +296,11 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in stationCommandRows" :key="row.commandId">
+              <tr
+                v-for="row in stationCommandRows"
+                :key="row.commandId"
+                :class="{ 'control-command-flash': isActiveCommand(row) }"
+              >
                 <td><span class="control-candidate-id">{{ row.busId }}</span></td>
                 <td>
                   <span class="control-candidate-tone" :class="row.tone || 'normal'">{{ row.classificationLabel || '-' }}</span>
@@ -366,6 +395,16 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
         </button>
       </div>
     </div>
+    <div
+      v-if="activeCue"
+      :key="activeCue.commandId"
+      class="control-sync-cue"
+      :class="activeCue.kind"
+    >
+      <span>地图联动 · 仿真 {{ activeCue.triggerSimTimeS.toFixed(1) }}s</span>
+      <strong>{{ activeCue.label }}</strong>
+      <small>{{ activeCue.detail }}</small>
+    </div>
     <div class="station-control-stack">
       <section class="station-control-block">
         <div class="station-control-block-head">
@@ -395,7 +434,11 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in sectionVehicleSpeedRows" :key="`${row.vehicleId}-${row.laneId}`">
+              <tr
+                v-for="row in sectionVehicleSpeedRows"
+                :key="`${row.vehicleId}-${row.laneId}`"
+                :class="{ 'control-object-flash': isActiveBus(row.vehicleId || row.busId) }"
+              >
                 <td><span class="control-candidate-id">{{ row.vehicleId || row.busId }}</span></td>
                 <td>
                   {{ row.edgeId || '-' }}
@@ -457,7 +500,11 @@ const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffect
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in sectionCommandRows" :key="row.commandId">
+              <tr
+                v-for="row in sectionCommandRows"
+                :key="row.commandId"
+                :class="{ 'control-command-flash': isActiveCommand(row) }"
+              >
                 <td><span class="control-candidate-id">{{ row.busId }}</span></td>
                 <td>
                   <span class="control-candidate-tone" :class="row.kind === 'green-extension' ? 'good' : 'normal'">
