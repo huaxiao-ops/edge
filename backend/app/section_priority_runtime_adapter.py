@@ -68,10 +68,13 @@ class _VehicleFacade:
         leader = self._row(vehicle_id).get("leader")
         if not isinstance(leader, dict):
             return None
+        leader_id = str(leader.get("vehicleId") or "")
+        if not leader_id or leader_id not in self.owner.vehicles:
+            return None
         gap = float(leader.get("gapM") or 0.0)
         if gap > float(distance_m or 0.0):
             return None
-        return str(leader.get("vehicleId") or ""), gap
+        return leader_id, gap
 
     def getNextTLS(self, vehicle_id: str) -> List[Tuple[str, int, float, str]]:
         rows = self._row(vehicle_id).get("nextTls") or []

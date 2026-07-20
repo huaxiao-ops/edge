@@ -150,6 +150,20 @@ def test_original_controller_on_shared_runtime() -> None:
     assert [row["action"] for row in runtime.calls].count("set-phase-duration") == 1
 
 
+def test_departed_leader_does_not_stop_control_session() -> None:
+    runtime = FakeRuntimeManager()
+    session = SectionPrioritySession(runtime, 5, 10, "section-run-missing-leader")
+    frame = snapshot(100.0, "259", 10.0)
+    frame["vehicles"][0]["leader"] = {
+        "vehicleId": "departed-background-vehicle",
+        "gapM": 3.0,
+    }
+    result = session.tick(frame)
+    assert result["summary"]["runStatus"] == "running"
+    assert any(row.get("kind") == "lane-guidance" for row in result["commands"])
+
+
 if __name__ == "__main__":
     test_original_controller_on_shared_runtime()
+    test_departed_leader_does_not_stop_control_session()
     print("section priority runtime adapter tests passed")
