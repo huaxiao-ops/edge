@@ -2280,6 +2280,13 @@ button.task-card-main {
   font-weight: 800;
 }
 
+.sense-event-time-note {
+  margin: -4px 0 0;
+  color: #789eaf;
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
 .sense-vehicle-table {
   display: grid;
   min-height: 0;
@@ -6948,7 +6955,7 @@ button.task-card-main {
 /* SUMO control runtime: one native map surface shared by station and section control. */
 .runtime-map-card .sense-visual-card-head {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   column-gap: 12px;
 }
@@ -6958,6 +6965,53 @@ button.task-card-main {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.runtime-map-toolbar,
+.runtime-speed-switch,
+.runtime-bearing-controls {
+  display: inline-flex;
+  align-items: center;
+}
+
+.runtime-map-toolbar {
+  gap: 7px;
+}
+
+.runtime-speed-switch,
+.runtime-bearing-controls {
+  overflow: hidden;
+  border: 1px solid rgba(34, 137, 182, 0.34);
+  border-radius: 4px;
+  background: rgba(4, 33, 52, 0.66);
+}
+
+.runtime-map-toolbar button {
+  width: 29px;
+  height: 25px;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid rgba(34, 137, 182, 0.25);
+  background: transparent;
+  color: #7daabd;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.runtime-map-toolbar button:last-child {
+  border-right: 0;
+}
+
+.runtime-map-toolbar button:hover:not(:disabled),
+.runtime-map-toolbar button.active {
+  background: #075579;
+  color: #eefcff;
+}
+
+.runtime-map-toolbar button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
 }
 
 .runtime-stream-state {
@@ -7096,6 +7150,11 @@ button.task-card-main {
 @media (max-width: 980px) {
   .runtime-map-card .sense-visual-card-head {
     grid-template-columns: auto 1fr;
+  }
+
+  .runtime-map-toolbar {
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 
   .runtime-stream-state {

@@ -151,6 +151,9 @@ class PlatformStore:
         self._cycle_accumulators: Dict[str, Dict[str, Any]] = {}
         self._station_priority_reference_cache: Optional[Dict[str, Any]] = None
         self._sumo_cycle_lock = threading.RLock()
+        self._sumo_station_presence: Dict[str, set[str]] = {}
+        self._sumo_control_zone_presence: Dict[str, set[str]] = {}
+        self._latest_sumo_station_events: Dict[int, List[Dict[str, Any]]] = {}
         self._control_task_locks_guard = threading.RLock()
         self._control_task_locks: Dict[int, threading.RLock] = {}
         self.perception_engine = PerceptionEngine(static_root)
@@ -2676,7 +2679,11 @@ class PlatformStore:
         vehicles = [dict(item) for item in frame.get("vehicles") or [] if isinstance(item, dict)]
         signals = [dict(item) for item in frame.get("signals") or [] if isinstance(item, dict)]
         lane_stats = [dict(item) for item in frame.get("laneStats") or [] if isinstance(item, dict)]
-        events = self._live_sumo_control_events(vehicles, sim_time)
+        station_events = self._live_sumo_station_events(run_id, scene_id, vehicles, sim_time)
+        control_events = self._transition_live_sumo_control_events(run_id, vehicles, sim_time)
+        events = station_events + control_events
+        if station_events:
+            self._latest_sumo_station_events[scene_id] = [dict(item) for item in station_events]
         if sim_time <= 1.01:
             events.append(
                 {
@@ -2686,6 +2693,7 @@ class PlatformStore:
                     "stationName": "SUMO持续感知流",
                     "simTimeS": sim_time,
                     "message": "SUMO TraCI 持续感知流已产生首帧。",
+                    "visibility": "internal",
                 }
             )
         running_tasks = self._running_sumo_sensor_tasks_for_scene(self.get_scene(scene_id) or {})
@@ -2779,9 +2787,14 @@ class PlatformStore:
                     "eventRowsWritten": len(events),
                 }
             )
+        target_buses = [
+            item
+            for item in vehicles
+            if bool(item.get("targetBus")) or bool(SUMO_BUS_ID_PATTERN.search(str(item.get("vehicleId") or item.get("id") or "")))
+        ]
         layers_by_key = {
-            "sumo-object-perception": [{"type": "objects", "items": vehicles}],
-            "sumo-event-perception": [{"type": "events", "items": events}],
+            "sumo-object-perception": [{"type": "objects", "items": target_buses}],
+            "sumo-event-perception": [{"type": "events", "items": station_events}],
             "sumo-state-perception": [{"type": "states", "items": lane_stats}],
         }
         for task in running_tasks:
@@ -2802,6 +2815,7 @@ class PlatformStore:
                     "simTimeS": sim_time,
                     "streamStatus": "running",
                     "vehicleCount": len(vehicles),
+                    "targetBusCount": len(target_buses),
                     "signalCount": len(signals),
                     "message": "SUMO TraCI 实时帧：%s 辆车，%s 个信号路口。" % (len(vehicles), len(signals)),
                 },
@@ -2976,6 +2990,9 @@ class PlatformStore:
                     "perceived_signal_state",
                 ):
                     conn.execute("DELETE FROM %s WHERE run_id = ?" % table, (run_id,))
+            self._sumo_station_presence.pop(run_id, None)
+            self._sumo_control_zone_presence.pop(run_id, None)
+            self._latest_sumo_station_events.pop(scene_id, None)
             for task in running_tasks:
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 runtime.update(
@@ -3208,8 +3225,111 @@ class PlatformStore:
                     "laneId": vehicle.get("laneId") or "",
                     "simTimeS": sim_time,
                     "message": "目标公交进入 J9 上游控制区",
+                    "visibility": "internal",
                 }
             )
+        return events
+
+    def _transition_live_sumo_control_events(
+        self,
+        run_id: str,
+        vehicles: List[Dict[str, Any]],
+        sim_time: float,
+    ) -> List[Dict[str, Any]]:
+        candidates = self._live_sumo_control_events(vehicles, sim_time)
+        current = {str(item.get("busId") or "") for item in candidates if item.get("busId")}
+        previous = self._sumo_control_zone_presence.get(run_id, set())
+        by_bus = {str(item.get("busId") or ""): item for item in candidates}
+        events = [by_bus[bus_id] for bus_id in sorted(current - previous)]
+        for bus_id in sorted(previous - current):
+            events.append(
+                {
+                    "id": "j9-upstream-leave-%s-%s" % (bus_id, int(sim_time * 10)),
+                    "eventKind": "leave",
+                    "eventType": "station_leave",
+                    "busId": bus_id,
+                    "stationId": "j9_upstream",
+                    "stationName": "J9上游虚拟站",
+                    "simTimeS": sim_time,
+                    "message": "目标公交离开 J9 上游控制区",
+                    "visibility": "internal",
+                }
+            )
+        self._sumo_control_zone_presence[run_id] = current
+        return events
+
+    def _live_sumo_station_events(
+        self,
+        run_id: str,
+        scene_id: int,
+        vehicles: List[Dict[str, Any]],
+        sim_time: float,
+    ) -> List[Dict[str, Any]]:
+        stations = [
+            dict(item)
+            for item in (self.get_sumo_runtime_map_config(scene_id).get("stations") or [])
+            if isinstance(item, dict) and item.get("stationId") and item.get("laneId")
+        ]
+        current: set[str] = set()
+        vehicle_by_key: Dict[str, Dict[str, Any]] = {}
+        station_by_key: Dict[str, Dict[str, Any]] = {}
+        for vehicle in vehicles:
+            vehicle_id = str(vehicle.get("vehicleId") or vehicle.get("id") or "").strip()
+            if not vehicle_id or not (bool(vehicle.get("targetBus")) or bool(SUMO_BUS_ID_PATTERN.search(vehicle_id))):
+                continue
+            lane_id = str(vehicle.get("laneId") or "")
+            try:
+                lane_position_m = float(vehicle.get("lanePositionM") or 0)
+            except (TypeError, ValueError):
+                continue
+            for station in stations:
+                if lane_id != str(station.get("laneId") or ""):
+                    continue
+                start_pos = float(station.get("startPosM") or 0) - 5.0
+                end_pos = float(station.get("endPosM") or start_pos) + 5.0
+                if start_pos <= lane_position_m <= end_pos:
+                    key = "%s|%s" % (vehicle_id, station.get("stationId"))
+                    current.add(key)
+                    vehicle_by_key[key] = vehicle
+                    station_by_key[key] = station
+        previous = self._sumo_station_presence.get(run_id, set())
+        events: List[Dict[str, Any]] = []
+        for event_kind, keys in (("enter", current - previous), ("leave", previous - current)):
+            for key in sorted(keys):
+                vehicle_id, station_id = key.split("|", 1)
+                station = station_by_key.get(key) or next(
+                    (item for item in stations if str(item.get("stationId") or "") == station_id),
+                    {},
+                )
+                vehicle = vehicle_by_key.get(key) or {}
+                arriving = event_kind == "enter"
+                events.append(
+                    {
+                        "id": "station-%s-%s-%s-%s" % (
+                            "arrival" if arriving else "departure",
+                            safe_id(run_id),
+                            safe_id(vehicle_id),
+                            safe_id(station_id),
+                        ),
+                        "eventKind": event_kind,
+                        "eventType": "station_arrival" if arriving else "station_departure",
+                        "fieldLabel": "到站" if arriving else "离站",
+                        "label": "公交到达虚拟站" if arriving else "公交离开虚拟站",
+                        "busId": vehicle_id,
+                        "stationId": station_id,
+                        "stationName": station.get("name") or station_id,
+                        "edgeId": vehicle.get("edgeId") or "",
+                        "laneId": station.get("laneId") or vehicle.get("laneId") or "",
+                        "simTimeS": sim_time,
+                        "message": "%s%s%s" % (
+                            vehicle_id,
+                            "到达" if arriving else "离开",
+                            station.get("name") or station_id,
+                        ),
+                        "visibility": "public",
+                    }
+                )
+        self._sumo_station_presence[run_id] = current
         return events
 
     def _update_live_sumo_status(self, scene_id: int, run_id: str, status: str, message: str) -> None:
@@ -3270,6 +3390,19 @@ class PlatformStore:
     def latest_sumo_runtime_frame(self, scene_id: int) -> Dict[str, Any]:
         return self.sumo_runtime.latest(scene_id)
 
+    def sumo_runtime_settings(self, scene_id: int) -> Dict[str, Any]:
+        return self.sumo_runtime.runtime_settings(scene_id)
+
+    def update_sumo_runtime_settings(self, scene_id: int, speed_rate: Any) -> Dict[str, Any]:
+        return self.sumo_runtime.set_speed_rate(scene_id, speed_rate)
+
+    def latest_sumo_station_events(self, scene_id: int, sim_time_s: float) -> List[Dict[str, Any]]:
+        return [
+            dict(item)
+            for item in self._latest_sumo_station_events.get(int(scene_id), [])
+            if float(sim_time_s or 0) - float(item.get("simTimeS") or 0) <= 5.0
+        ]
+
     def _perceived_payloads_at_time(self, table: str, run_id: str, sim_time: float) -> List[Dict[str, Any]]:
         canonical_vehicle = table in {"perceived_object_state", "perceived_motion_state"}
         source_table = "vehicle_state_history" if canonical_vehicle else table
@@ -3318,6 +3451,28 @@ class PlatformStore:
                 (run_id, lower, float(sim_time or 0)),
             ).fetchall()
         return [json_loads(row["payload_json"], {}) for row in rows]
+
+    def _public_perceived_event_payloads(self, run_id: str, sim_time: float, limit: int = 100) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM perceived_event
+                WHERE run_id = ? AND sim_time_s <= ?
+                ORDER BY sim_time_s DESC, id DESC
+                LIMIT 1000
+                """,
+                (run_id, float(sim_time or 0)),
+            ).fetchall()
+        events = [
+            json_loads(row["payload_json"], {})
+            for row in rows
+        ]
+        return [
+            item
+            for item in events
+            if str(item.get("visibility") or "") == "public"
+            and str(item.get("eventType") or "") in {"station_arrival", "station_departure"}
+        ][: max(1, int(limit))]
 
     def _sumo_control_context_from_perception_stream(self, scene: Dict[str, Any], stream: Dict[str, Any]) -> Dict[str, Any]:
         run_id = str(stream.get("runId") or "")
@@ -4208,7 +4363,8 @@ class PlatformStore:
             bus_id = str(raw.get("bus_id") or "")
             trigger = float(raw.get("timestamp") or raw.get("sim_time_s") or 0.0)
             requested = int(float(raw.get("requested_extension_s") or 0))
-            hold_seconds = int(float(raw.get("duration_s") or 0)) if command_type == "HOLD_COMMAND" else 0
+            duration_s = max(0.0, float(raw.get("duration_s") or 0))
+            hold_seconds = int(duration_s) if command_type == "HOLD_COMMAND" else 0
             speed_mps = self._optional_float(raw.get("target_speed_mps"))
             if command_type == "SIGNAL_PRIORITY_REQUEST":
                 command_text = "绿灯延长 +%ss" % requested
@@ -4249,6 +4405,7 @@ class PlatformStore:
                     "commandItems": items,
                     "requestedSeconds": requested,
                     "holdSeconds": hold_seconds,
+                    "durationS": round(duration_s, 1),
                     "targetSpeedMps": speed_mps,
                     "targetSpeedKph": round(float(speed_mps or 0) * 3.6, 1) if speed_mps is not None else None,
                     "signalRequest": command_type == "SIGNAL_PRIORITY_REQUEST",
@@ -6353,6 +6510,19 @@ class PlatformStore:
         selected["sceneId"] = task.get("sceneId")
         selected_summary = selected.get("summary") if isinstance(selected.get("summary"), dict) else {}
         selected["index"] = int(selected_summary.get("simTimeS") or selected.get("index") or runtime.get("cursor") or 0)
+        if str(task.get("algoKey") or "") == "sumo-event-perception":
+            run_id = str(stream.get("runId") or runtime.get("perceptionRunId") or "")
+            event_items = self._public_perceived_event_payloads(
+                run_id,
+                float(selected_summary.get("simTimeS") or runtime.get("simTimeS") or 0),
+            ) if run_id else []
+            selected["layers"] = [
+                {"type": "events", "items": event_items}
+                if str(layer.get("type") or "") == "events"
+                else layer
+                for layer in (selected.get("layers") or [])
+                if isinstance(layer, dict)
+            ]
         runtime.update(
             {
                 "status": runtime.get("status") or task.get("status") or "done",

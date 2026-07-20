@@ -6,6 +6,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import type {
   ControlRuntimeMapConfig,
   SumoRuntimeFrame,
+  SumoRuntimeSignal,
+} from '../lib/controlApi'
+import {
+  fetchSumoRuntimeSettings,
+  updateSumoRuntimeSettings,
 } from '../lib/controlApi'
 import { getMonitorApiBaseUrl, resolveMonitorAssetUrl } from '../lib/workspaceApi'
 
@@ -37,6 +42,10 @@ const error = ref('')
 const mapReady = ref(false)
 const lastFrameAt = ref(0)
 const staleClock = ref(Date.now())
+const speedRate = ref<1 | 2 | 4>(2)
+const speedRateBusy = ref(false)
+const signalCache = new Map<string, { signal: SumoRuntimeSignal; receivedAt: number }>()
+let signalSourceFingerprint = ''
 let staleTimer: number | null = null
 
 const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl))
@@ -68,6 +77,8 @@ function initMap() {
     pitch: 0,
     attributionControl: false,
   })
+  map.dragRotate.disable()
+  map.touchZoomRotate.disableRotation()
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
   map.on('load', () => {
     mapReady.value = true
@@ -91,6 +102,7 @@ async function renderMap() {
     clearLayers(map)
     addOrUpdateSource(map, 'runtime-lanes', lanes)
     addOrUpdateSource(map, 'runtime-junctions', junctionCollection())
+    addOrUpdateSource(map, 'runtime-stations', stationCollection(null))
     addOrUpdateSource(map, 'runtime-signal-leaders', signalLeaderCollection())
     addOrUpdateSource(map, 'runtime-signals', signalCollection(null))
     addOrUpdateSource(map, 'runtime-vehicles', vehicleCollection(null))
@@ -248,7 +260,7 @@ function addRuntimeLayers(map: MaplibreMap) {
     minzoom: 15,
     filter: ['==', ['get', 'targetBus'], true],
     layout: {
-      'text-field': ['concat', ['get', 'vehicleId'], '  ', ['get', 'speedLabel']],
+      'text-field': ['concat', ['get', 'vehicleId'], '  ', ['get', 'displaySpeedLabel']],
       'text-size': ['interpolate', ['linear'], ['zoom'], 13, 9, 18, 11, 21, 13],
       'text-offset': [0, 1.3],
       'text-anchor': 'top',
@@ -256,6 +268,48 @@ function addRuntimeLayers(map: MaplibreMap) {
       'text-ignore-placement': false,
     },
     paint: { 'text-color': '#fff5a6', 'text-halo-color': '#061324', 'text-halo-width': 1.5 },
+  })
+  map.addLayer({
+    id: 'runtime-station-halos',
+    type: 'circle',
+    source: 'runtime-stations',
+    filter: ['==', ['get', 'recent'], true],
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 9, 18, 17, 21, 22],
+      'circle-color': 'rgba(250, 204, 21, .12)',
+      'circle-stroke-color': '#facc15',
+      'circle-stroke-width': 2,
+      'circle-blur': 0.2,
+    },
+  })
+  map.addLayer({
+    id: 'runtime-station-markers',
+    type: 'circle',
+    source: 'runtime-stations',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 4, 16, 6, 21, 9],
+      'circle-color': ['case', ['==', ['get', 'recent'], true], '#facc15', '#26d5ff'],
+      'circle-stroke-color': '#e8fbff',
+      'circle-stroke-width': 1.4,
+    },
+  })
+  map.addLayer({
+    id: 'runtime-station-labels',
+    type: 'symbol',
+    source: 'runtime-stations',
+    minzoom: 13,
+    layout: {
+      'text-field': ['get', 'name'],
+      'text-size': ['interpolate', ['linear'], ['zoom'], 13, 9, 18, 11, 21, 13],
+      'text-offset': [0, 1.1],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': '#d8f7ff',
+      'text-halo-color': '#061324',
+      'text-halo-width': 1.5,
+    },
   })
   map.addLayer({
     id: 'runtime-signal-leaders',
@@ -290,6 +344,13 @@ function addRuntimeLayers(map: MaplibreMap) {
       'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.58, 15, 0.8, 19, 1.08],
       'icon-allow-overlap': true,
       'icon-ignore-placement': true,
+    },
+  })
+  map.addLayer({
+    id: 'runtime-signal-labels',
+    type: 'symbol',
+    source: 'runtime-signals',
+    layout: {
       'text-field': ['get', 'label'],
       'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 16, 12, 20, 14],
       'text-variable-anchor': ['top', 'right', 'bottom', 'left'],
@@ -324,6 +385,7 @@ function addRuntimeLayers(map: MaplibreMap) {
   })
   bindSignalPopup(map)
   bindVehiclePopup(map)
+  bindStationPopup(map)
 }
 
 function registerSignalImages(map: MaplibreMap) {
@@ -447,6 +509,31 @@ function junctionCollection(): RuntimeCollection {
   }
 }
 
+function stationCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
+  const recentEvents = new Map(
+    (frame?.events ?? []).map((item) => [String(item.stationId ?? ''), item]),
+  )
+  return {
+    type: 'FeatureCollection',
+    features: (props.mapConfig?.stations ?? []).map((station) => {
+      const event = recentEvents.get(station.stationId)
+      return {
+        type: 'Feature',
+        id: station.stationId,
+        geometry: { type: 'Point', coordinates: [station.position.lng, station.position.lat] },
+        properties: {
+          ...station,
+          position: undefined,
+          recent: Boolean(event),
+          eventLabel: event?.fieldLabel ?? '',
+          eventBusId: event?.busId ?? '',
+          eventSimTimeS: event?.simTimeS ?? -1,
+        },
+      }
+    }),
+  }
+}
+
 function closeCoordinateRing(points: number[][]) {
   if (!points.length) return points
   const first = points[0]
@@ -456,11 +543,15 @@ function closeCoordinateRing(points: number[][]) {
 }
 
 function signalCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
-  const dynamic = new Map((frame?.signals ?? []).map((item) => [item.tlLogicId, item]))
+  const receivedAt = frame?.timestamp ?? Date.now()
+  for (const signal of frame?.signals ?? []) {
+    signalCache.set(signal.tlLogicId, { signal, receivedAt })
+  }
   return {
     type: 'FeatureCollection',
     features: (props.mapConfig?.junctions ?? []).map((junction) => {
-      const signal = dynamic.get(junction.tlLogicId)
+      const cached = signalCache.get(junction.tlLogicId)
+      const signal = cached && Date.now() - cached.receivedAt <= 1500 ? cached.signal : undefined
       const aspect = signal?.corridorAspect ?? 'unknown'
       const countdown = signal ? `${signal.remainingS}s` : '--s'
       const extension = Number(signal?.extensionS ?? 0)
@@ -478,32 +569,66 @@ function signalCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
           phaseIndex: signal?.phaseIndex ?? -1,
           programId: signal?.programId ?? '-',
           rawState: signal?.rawState ?? '-',
+          movementLabel: junction.movementLabel ?? 'J9→J12 走廊方向灯态',
+          controlledLinks: JSON.stringify(junction.controlledLinks ?? []),
           nextSwitchSimTimeS: signal?.nextSwitchSimTimeS ?? -1,
           extensionS: extension,
           simTimeS: signal?.simTimeS ?? -1,
-          updatedAt: frame?.timestamp ?? 0,
+          updatedAt: cached?.receivedAt ?? 0,
         },
       }
     }),
   }
 }
 
+function activeSpeedGuidance(frame: SumoRuntimeFrame | null, vehicleId: string) {
+  const control = (frame?.control ?? {}) as {
+    commands?: Array<Record<string, unknown>>
+    allCommands?: Array<Record<string, unknown>>
+  }
+  const rows = [...(control.allCommands ?? []), ...(control.commands ?? [])]
+    .filter((item) => String(item.busId ?? '') === vehicleId && Number.isFinite(Number(item.targetSpeedKph)))
+    .filter((item) => ['accepted', 'applied', 'assumed_accepted', 'done'].includes(String(item.executionStatus ?? item.status ?? '')))
+    .filter((item) => Number(item.triggerSimTimeS ?? 0) <= Number(frame?.simTimeS ?? 0))
+    .sort((left, right) => Number(right.triggerSimTimeS ?? 0) - Number(left.triggerSimTimeS ?? 0))
+  const command = rows[0]
+  if (!command) return null
+  const triggerSimTimeS = Number(command.triggerSimTimeS ?? 0)
+  const durationS = Math.max(0, Number(command.durationS ?? 0))
+  if (durationS <= 0 || Number(frame?.simTimeS ?? 0) > triggerSimTimeS + durationS) return null
+  return {
+    targetSpeedKph: Number(command.targetSpeedKph),
+    status: String(command.statusLabel ?? '执行中'),
+    triggerSimTimeS,
+    durationS,
+  }
+}
+
 function vehicleCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
   return {
     type: 'FeatureCollection',
-    features: (frame?.vehicles ?? []).map((vehicle) => ({
-      type: 'Feature',
-      id: vehicle.id,
-      geometry: { type: 'Point', coordinates: [vehicle.position.lng, vehicle.position.lat] },
-      properties: {
-        ...vehicle,
-        position: undefined,
-        targetBus: Boolean(vehicle.targetBus),
-        speedLabel: `${Number(vehicle.speedKph ?? 0).toFixed(1)} km/h`,
-        simTimeS: frame?.simTimeS ?? -1,
-        displayPriority: stableVehiclePriority(vehicle.vehicleId || vehicle.id),
-      },
-    })),
+    features: (frame?.vehicles ?? []).map((vehicle) => {
+      const guidance = activeSpeedGuidance(frame, vehicle.vehicleId || vehicle.id)
+      const speedLabel = `${Number(vehicle.speedKph ?? 0).toFixed(1)} km/h`
+      return {
+        type: 'Feature',
+        id: vehicle.id,
+        geometry: { type: 'Point', coordinates: [vehicle.position.lng, vehicle.position.lat] },
+        properties: {
+          ...vehicle,
+          position: undefined,
+          targetBus: Boolean(vehicle.targetBus),
+          speedLabel,
+          displaySpeedLabel: guidance ? `${speedLabel} → ${guidance.targetSpeedKph.toFixed(1)} km/h` : speedLabel,
+          guidanceTargetKph: guidance?.targetSpeedKph ?? -1,
+          guidanceStatus: guidance?.status ?? '',
+          guidanceTriggerSimTimeS: guidance?.triggerSimTimeS ?? -1,
+          guidanceDurationS: guidance?.durationS ?? 0,
+          simTimeS: frame?.simTimeS ?? -1,
+          displayPriority: stableVehiclePriority(vehicle.vehicleId || vehicle.id),
+        },
+      }
+    }),
   }
 }
 
@@ -518,9 +643,32 @@ function stableVehiclePriority(vehicleId: string) {
 function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
   const map = mapRef.value
   if (!map || !mapReady.value) return
-  ;(map.getSource('runtime-signal-leaders') as GeoJSONSource | undefined)?.setData(signalLeaderCollection())
-  ;(map.getSource('runtime-signals') as GeoJSONSource | undefined)?.setData(signalCollection(frame))
+  ;(map.getSource('runtime-stations') as GeoJSONSource | undefined)?.setData(stationCollection(frame))
+  updateSignalSource(frame)
   ;(map.getSource('runtime-vehicles') as GeoJSONSource | undefined)?.setData(vehicleCollection(frame))
+}
+
+function updateSignalSource(frame: SumoRuntimeFrame | null) {
+  const map = mapRef.value
+  if (!map || !mapReady.value) return
+  const signals = signalCollection(frame)
+  const nextSignalFingerprint = signals.features
+    .map((feature) => {
+      const properties = feature.properties ?? {}
+      return [
+        properties.tlLogicId,
+        properties.aspect,
+        properties.remainingS,
+        properties.phaseIndex,
+        properties.rawState,
+        properties.extensionS,
+      ].join(':')
+    })
+    .join('|')
+  if (nextSignalFingerprint !== signalSourceFingerprint) {
+    signalSourceFingerprint = nextSignalFingerprint
+    ;(map.getSource('runtime-signals') as GeoJSONSource | undefined)?.setData(signals)
+  }
 }
 
 function addOrUpdateSource(map: MaplibreMap, id: string, data: RuntimeCollection) {
@@ -531,7 +679,8 @@ function addOrUpdateSource(map: MaplibreMap, id: string, data: RuntimeCollection
 
 function clearLayers(map: MaplibreMap) {
   for (const id of [
-    'runtime-signal-details', 'runtime-signal-heads', 'runtime-signal-extension', 'runtime-signal-leaders',
+    'runtime-signal-details', 'runtime-signal-labels', 'runtime-signal-heads', 'runtime-signal-extension', 'runtime-signal-leaders',
+    'runtime-station-labels', 'runtime-station-markers', 'runtime-station-halos',
     'runtime-bus-labels', 'runtime-target-vehicles', 'runtime-target-bus-halo', 'runtime-vehicles',
     'runtime-vehicle-density', 'runtime-junction-centers', 'runtime-junction-outlines', 'runtime-junction-areas',
     'runtime-lane-core', 'runtime-lane-glow',
@@ -558,6 +707,9 @@ function corridorBounds(lanes: RuntimeCollection): [number, number, number, numb
   ;(props.mapConfig?.junctions ?? []).forEach((junction) => {
     points.push([junction.position.lng, junction.position.lat])
     points.push([junction.signalAnchor.lng, junction.signalAnchor.lat])
+  })
+  ;(props.mapConfig?.stations ?? []).forEach((station) => {
+    points.push([station.position.lng, station.position.lat])
   })
   if (!points.length) return null
   const lngs = points.map((point) => point[0])
@@ -601,6 +753,15 @@ function bindVehiclePopup(map: MaplibreMap) {
   }
 }
 
+function bindStationPopup(map: MaplibreMap) {
+  map.off('click', 'runtime-station-markers', handleStationClick)
+  map.off('mouseenter', 'runtime-station-markers', handleInteractiveEnter)
+  map.off('mouseleave', 'runtime-station-markers', handleInteractiveLeave)
+  map.on('click', 'runtime-station-markers', handleStationClick)
+  map.on('mouseenter', 'runtime-station-markers', handleInteractiveEnter)
+  map.on('mouseleave', 'runtime-station-markers', handleInteractiveLeave)
+}
+
 function handleInteractiveEnter() {
   const map = mapRef.value
   if (map) map.getCanvas().style.cursor = 'pointer'
@@ -623,7 +784,8 @@ function handleSignalClick(event: FeatureClickEvent) {
     .setLngLat(coordinates)
     .setHTML(
       `<strong>${escapeHtml(String(properties.junctionId ?? '信号路口'))}</strong>` +
-      `<span>相位 ${escapeHtml(String(properties.phaseIndex ?? '-'))} · 剩余 ${escapeHtml(String(properties.remainingS ?? '-'))}s</span>` +
+      `<span>${escapeHtml(String(properties.movementLabel ?? 'J9→J12 走廊方向灯态'))}</span>` +
+      `<small>相位 ${escapeHtml(String(properties.phaseIndex ?? '-'))} · 剩余 ${escapeHtml(String(properties.remainingS ?? '-'))}s</small>` +
       `<small>Program ${escapeHtml(String(properties.programId ?? '-'))}</small>` +
       `<small>RYG ${escapeHtml(String(properties.rawState ?? '-'))}</small>` +
       `<small>下一切换 ${escapeHtml(String(properties.nextSwitchSimTimeS ?? '-'))}s${extension > 0 ? ` · 绿延 +${extension}s` : ''}</small>` +
@@ -640,13 +802,17 @@ function handleVehicleClick(event: FeatureClickEvent) {
   const coordinates = (feature.geometry as Point).coordinates as [number, number]
   const vehicleId = String(properties.vehicleId ?? properties.id ?? '车辆')
   const speed = Number(properties.speedKph ?? 0)
+  const guidanceTarget = Number(properties.guidanceTargetKph ?? -1)
+  const guidanceDuration = Number(properties.guidanceDurationS ?? 0)
   const targetLabel = properties.targetBus === true || properties.targetBus === 'true' ? '目标公交' : '仿真车辆'
   popupRef.value?.remove()
   popupRef.value = new maplibregl.Popup({ closeButton: true, className: 'runtime-signal-popup', offset: 14 })
     .setLngLat(coordinates)
     .setHTML(
       `<strong>${escapeHtml(vehicleId)}</strong>` +
-      `<span>${targetLabel} · ${Number.isFinite(speed) ? speed.toFixed(1) : '-'} km/h</span>` +
+      `<span>${targetLabel} · 当前 ${Number.isFinite(speed) ? speed.toFixed(1) : '-'} km/h</span>` +
+      `${guidanceTarget >= 0 ? `<small>引导目标 ${guidanceTarget.toFixed(1)} km/h · ${escapeHtml(String(properties.guidanceStatus ?? '执行中'))}</small>` : ''}` +
+      `${guidanceTarget >= 0 ? `<small>触发 仿真 ${escapeHtml(String(properties.guidanceTriggerSimTimeS ?? '-'))}s · 有效 ${guidanceDuration.toFixed(1)}s</small>` : ''}` +
       `<small>线路 ${escapeHtml(String(properties.routeId ?? '-'))}</small>` +
       `<small>边 ${escapeHtml(String(properties.edgeId ?? '-'))} · 车道 ${escapeHtml(String(properties.laneId ?? '-'))}</small>` +
       `<small>仿真 ${escapeHtml(String(properties.simTimeS ?? '-'))}s</small>`,
@@ -654,9 +820,61 @@ function handleVehicleClick(event: FeatureClickEvent) {
     .addTo(map)
 }
 
+function handleStationClick(event: FeatureClickEvent) {
+  const map = mapRef.value
+  const feature = event.features?.[0]
+  if (!map || !feature || feature.geometry.type !== 'Point') return
+  const properties = feature.properties ?? {}
+  const coordinates = (feature.geometry as Point).coordinates as [number, number]
+  const recent = properties.recent === true || properties.recent === 'true'
+  popupRef.value?.remove()
+  popupRef.value = new maplibregl.Popup({ closeButton: true, className: 'runtime-signal-popup', offset: 12 })
+    .setLngLat(coordinates)
+    .setHTML(
+      `<strong>${escapeHtml(String(properties.name ?? properties.stationId ?? '虚拟站'))}</strong>` +
+      `<span>车道 ${escapeHtml(String(properties.laneId ?? '-'))}</span>` +
+      `<small>范围 ${escapeHtml(String(properties.startPosM ?? '-'))}m - ${escapeHtml(String(properties.endPosM ?? '-'))}m</small>` +
+      `${recent ? `<small>${escapeHtml(String(properties.eventBusId ?? '公交'))} ${escapeHtml(String(properties.eventLabel ?? '站点事件'))} · 仿真 ${escapeHtml(String(properties.eventSimTimeS ?? '-'))}s</small>` : ''}`,
+    )
+    .addTo(map)
+}
+
 function formatTimestamp(value: number) {
   if (!Number.isFinite(value) || value <= 0) return '-'
   return new Date(value).toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+function rotateMap(delta: number | null) {
+  const map = mapRef.value
+  if (!map) return
+  map.easeTo({
+    bearing: delta === null ? 0 : map.getBearing() + delta,
+    duration: 220,
+  })
+}
+
+async function loadRuntimeSettings() {
+  if (!props.sceneId) return
+  try {
+    const settings = await fetchSumoRuntimeSettings(props.sceneId)
+    speedRate.value = settings.speedRate
+  } catch {
+    // The SSE frame remains authoritative when the settings endpoint is temporarily unavailable.
+  }
+}
+
+async function setSpeedRate(value: 1 | 2 | 4) {
+  if (!props.sceneId || !props.running || speedRateBusy.value || speedRate.value === value) return
+  speedRateBusy.value = true
+  try {
+    const settings = await updateSumoRuntimeSettings(props.sceneId, value)
+    speedRate.value = settings.speedRate
+    error.value = ''
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : 'SUMO 档位切换失败'
+  } finally {
+    speedRateBusy.value = false
+  }
 }
 
 function openStream() {
@@ -672,6 +890,9 @@ function openStream() {
       const frame = JSON.parse((event as MessageEvent).data) as SumoRuntimeFrame
       if (frame.sceneId !== props.sceneId) return
       latestFrame.value = frame
+      if ([1, 2, 4].includes(Number(frame.speedRate))) {
+        speedRate.value = Number(frame.speedRate) as 1 | 2 | 4
+      }
       lastFrameAt.value = Date.now()
       staleClock.value = lastFrameAt.value
       error.value = ''
@@ -706,6 +927,8 @@ watch(
   async () => {
     latestFrame.value = null
     lastFrameAt.value = 0
+    signalCache.clear()
+    signalSourceFingerprint = ''
     closeStream()
     if (!mapRef.value && hasMap.value) {
       await nextTick()
@@ -713,18 +936,26 @@ watch(
     } else {
       await renderMap()
     }
+    await loadRuntimeSettings()
     openStream()
   },
 )
 
-watch([() => props.running, () => props.controlTaskId], () => openStream())
+watch([() => props.running, () => props.controlTaskId], () => {
+  void loadRuntimeSettings()
+  openStream()
+})
 
 onMounted(async () => {
   await nextTick()
   initMap()
+  await loadRuntimeSettings()
   openStream()
   document.addEventListener('visibilitychange', handleVisibility)
-  staleTimer = window.setInterval(() => { staleClock.value = Date.now() }, 500)
+  staleTimer = window.setInterval(() => {
+    staleClock.value = Date.now()
+    updateSignalSource(null)
+  }, 500)
 })
 
 onBeforeUnmount(() => {
@@ -742,6 +973,26 @@ onBeforeUnmount(() => {
     <div class="sense-visual-card-head">
       <strong>{{ title }}</strong>
       <span>{{ subtitle }}</span>
+      <div class="runtime-map-toolbar">
+        <div class="runtime-speed-switch" aria-label="SUMO 仿真速度">
+          <button
+            v-for="rate in ([1, 2, 4] as const)"
+            :key="rate"
+            type="button"
+            :class="{ active: speedRate === rate }"
+            :disabled="!running || speedRateBusy"
+            :title="`切换到 ${rate} 倍仿真速度`"
+            @click="setSpeedRate(rate)"
+          >
+            {{ rate }}x
+          </button>
+        </div>
+        <div class="runtime-bearing-controls" aria-label="地图方向">
+          <button type="button" title="向左旋转 15 度" aria-label="向左旋转 15 度" @click="rotateMap(-15)">↶</button>
+          <button type="button" title="恢复北向" aria-label="恢复北向" @click="rotateMap(null)">N</button>
+          <button type="button" title="向右旋转 15 度" aria-label="向右旋转 15 度" @click="rotateMap(15)">↷</button>
+        </div>
+      </div>
       <i :class="['runtime-stream-state', { stale: streamStale }]">{{ streamLabel }}</i>
     </div>
     <div class="sense-visual-media control-simulation-media runtime-map-media">

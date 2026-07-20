@@ -16,6 +16,9 @@ from app.store import PlatformStore  # noqa: E402
 from app.sumo_runtime_stream import (  # noqa: E402
     SceneSumoRuntime,
     SUMO_RUNTIME_CYCLE_MAX_S,
+    SUMO_RUNTIME_DEFAULT_SPEED_RATE,
+    SUMO_RUNTIME_SPEED_RATES,
+    build_runtime_map_config,
     _runtime_target_vehicle_ids,
     _sumo_cycle_completion_reason,
 )
@@ -50,6 +53,60 @@ def test_cycle_completion_reason() -> None:
         == "max-sim-time"
     )
     assert _sumo_cycle_completion_reason(set(), set(), SUMO_RUNTIME_CYCLE_MAX_S) == ""
+
+
+def test_runtime_speed_settings_and_map_contract() -> None:
+    project_root = BACKEND_ROOT.parent
+    sumocfg = (
+        BACKEND_ROOT
+        / "app"
+        / "station_priority_assets"
+        / "v3_03"
+        / "examples"
+        / "sumo_scene"
+        / "03_8_5_12统一基础场景"
+        / "v3_base_8_5_to_12.sumocfg"
+    )
+    runtime_root = Path(tempfile.mkdtemp(prefix="clawtlc-sumo-settings-"))
+    scene = {
+        "id": 992,
+        "semanticObjects": {
+            "perceptionSumo": {
+                "enabled": True,
+                "sumocfgPath": str(sumocfg),
+            }
+        },
+    }
+    worker = SceneSumoRuntime(
+        scene,
+        "settings-test",
+        project_root,
+        runtime_root / "uploads",
+        lambda frame: None,
+        lambda scene_id, run_id, status, message: None,
+        lambda scene_id, run_id, proposed_run_id, reason, sim_time_s: True,
+    )
+    try:
+        settings = worker.runtime_settings()
+        assert settings["speedRate"] == SUMO_RUNTIME_DEFAULT_SPEED_RATE
+        assert tuple(settings["allowedSpeedRates"]) == SUMO_RUNTIME_SPEED_RATES
+        assert worker.set_speed_rate(4)["speedRate"] == 4
+        try:
+            worker.set_speed_rate(3)
+            raise AssertionError("unsupported speed rate should fail")
+        except ValueError:
+            pass
+        map_config = build_runtime_map_config(scene, project_root, runtime_root / "uploads")
+        assert {item["junctionId"] for item in map_config["junctions"]} == {"J9", "J10", "J11", "J12"}
+        assert all(item.get("movementLabel") for item in map_config["junctions"])
+        assert all(item.get("controlledLinks") for item in map_config["junctions"])
+        assert {item["stationId"] for item in map_config["stations"]} == {
+            "v3_bs_8_5_j9_upstream_virtual",
+            "v3_bs_j9_downstream_virtual",
+            "v3_eval_j12_downstream_virtual",
+        }
+    finally:
+        shutil.rmtree(runtime_root, ignore_errors=True)
 
 
 def test_live_worker_rolls_over_without_replacing_subscription() -> None:
@@ -276,6 +333,7 @@ def test_platform_rollover_keeps_perception_and_control_running() -> None:
 if __name__ == "__main__":
     test_target_bus_inventory()
     test_cycle_completion_reason()
+    test_runtime_speed_settings_and_map_contract()
     test_live_worker_rolls_over_without_replacing_subscription()
     test_platform_rollover_keeps_perception_and_control_running()
     print("sumo runtime cycle tests passed")

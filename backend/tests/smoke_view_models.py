@@ -411,9 +411,76 @@ def run_smoke() -> dict[str, Any]:
         assert_true(map_config.get("engine") == "maplibre", "SUMO perception should expose the shared runtime map config")
         assert_true((map_config.get("webMap") or {}).get("lanesUrl"), "SUMO perception map config should expose lanes")
         assert_true((map_config.get("webMap") or {}).get("nodesUrl"), "SUMO perception map config should expose nodes")
+        assert_true(len(map_config.get("stations") or []) == 3, "SUMO map config should expose three virtual stations")
+        assert_true(
+            all(item.get("movementLabel") and item.get("controlledLinks") for item in map_config.get("junctions") or []),
+            "SUMO map junctions should explain corridor signal movements",
+        )
+        if task.get("algoKey") == "sumo-object-perception":
+            assert_true((payload.get("view") or {}).get("panelTitle") == "当前在网公交", "object view should be bus-only")
+            assert_true(
+                all(item.get("targetBus") for item in (payload.get("view") or {}).get("objects") or []),
+                "object view should hide background vehicles",
+            )
+        if task.get("algoKey") == "sumo-state-perception":
+            assert_true(
+                all(
+                    item.get("queueVehicleCount") is not None
+                    and item.get("stoppedVehicleCount") is not None
+                    and item.get("queueLengthM") is not None
+                    and item.get("runState") in {"畅通", "缓行", "排队"}
+                    for item in (payload.get("view") or {}).get("states") or []
+                ),
+                "state view should expose canonical queue fields",
+            )
         result_payloads.append(payload)
     run_ids = {payload.get("task", {}).get("perceptionRunId") for payload in result_payloads}
     assert_true(len(run_ids) == 1, "three SUMO perception tasks should share one stream run")
+    settings_response = get_json(client, "/api/sensor/scenes/%s/runtime/settings" % sumo_scene_id)
+    assert_true((settings_response.get("settings") or {}).get("speedRate") == 2, "SUMO runtime should default to 2x")
+    patched_settings = client.patch(
+        "/api/sensor/scenes/%s/runtime/settings" % sumo_scene_id,
+        json={"speedRate": 4},
+    ).get_json()
+    assert_true(patched_settings and patched_settings.get("ok"), "SUMO runtime speed PATCH should succeed")
+    assert_true((patched_settings.get("settings") or {}).get("speedRate") == 4, "SUMO runtime should switch to 4x")
+    client.patch("/api/sensor/scenes/%s/runtime/settings" % sumo_scene_id, json={"speedRate": 2})
+
+    event_map_config = (result_payloads[1].get("view") or {}).get("mapConfig") or {}
+    virtual_station = (event_map_config.get("stations") or [])[0]
+    transition_run_id = "station-transition-smoke"
+    station_vehicle = {
+        "vehicleId": "v3_target_bus_transition",
+        "targetBus": True,
+        "laneId": virtual_station["laneId"],
+        "lanePositionM": virtual_station["startPosM"],
+    }
+    arrival = store._live_sumo_station_events(
+        transition_run_id,
+        sumo_scene_id,
+        [station_vehicle],
+        10.0,
+    )
+    repeated_arrival = store._live_sumo_station_events(
+        transition_run_id,
+        sumo_scene_id,
+        [station_vehicle],
+        11.0,
+    )
+    departure = store._live_sumo_station_events(
+        transition_run_id,
+        sumo_scene_id,
+        [],
+        12.0,
+    )
+    assert_true(
+        len(arrival) == 1
+        and arrival[0].get("eventType") == "station_arrival"
+        and not repeated_arrival
+        and len(departure) == 1
+        and departure[0].get("eventType") == "station_departure",
+        "virtual station events should only be emitted on arrival/departure transitions",
+    )
 
     upstream_events = store._live_sumo_control_events(
         [{"vehicleId": "v3_target_bus_02", "edgeId": "102", "laneId": "102_0", "targetBus": True}],

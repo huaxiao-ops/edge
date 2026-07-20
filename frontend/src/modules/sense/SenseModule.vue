@@ -275,10 +275,8 @@ function formatEventTime(value: unknown) {
 
 function formatEventMoment(item: { eventTime?: number; simTimeS?: number }) {
   const sim = formatSimTime(item.simTimeS)
-  const time = formatEventTime(item.eventTime)
-  if (sim !== '-' && time) return `${sim} / ${time}`
   if (sim !== '-') return sim
-  return time || '-'
+  return '-'
 }
 
 function formatObjectChip(item: { id: string; label?: string; speedKph?: number; headingDeg?: number; laneId?: string; distanceToJ9StopLineM?: number }) {
@@ -296,9 +294,7 @@ function formatObjectChip(item: { id: string; label?: string; speedKph?: number;
 function formatEventChip(item: { label: string; fieldLabel?: string; eventTime?: number; stationName?: string; stationId?: string; simTimeS?: number }) {
   const parts = [item.fieldLabel || item.label]
   const sim = formatSimTime(item.simTimeS)
-  const time = formatEventTime(item.eventTime)
   if (sim !== '-') parts.push(sim)
-  if (time) parts.push(time)
   if (item.stationName || item.stationId) parts.push(item.stationName || item.stationId || '')
   return parts.join(' · ')
 }
@@ -514,7 +510,7 @@ watch(
                     <div class="sense-visual-media bev" :class="{ table: showSumoTablePanel }">
                     <div v-if="showSumoVehicleTable" class="sense-vehicle-table-wrap">
                       <div class="sense-vehicle-table-title">
-                        <strong>当前仿真车辆</strong>
+                        <strong>当前在网公交</strong>
                         <span>{{ resultVehicleRows.length }} 辆</span>
                       </div>
                       <div v-if="resultVehicleRows.length" class="sense-vehicle-table">
@@ -532,7 +528,7 @@ watch(
                         </div>
                       </div>
                       <div v-else class="sense-result-empty">
-                        <strong>暂无车辆状态</strong>
+                        <strong>暂无在网目标公交</strong>
                         <span>{{ resultSummary }}</span>
                       </div>
                     </div>
@@ -569,12 +565,13 @@ watch(
                         <strong>当前虚拟站事件</strong>
                         <span>{{ resultEventRows.length }} 条</span>
                       </div>
+                      <p class="sense-event-time-note">本轮仿真时刻：当前 SUMO cycle 从 0s 开始计时。</p>
                       <div v-if="resultEventRows.length" class="sense-vehicle-table">
                         <div class="sense-vehicle-row sense-event-row head">
                           <span>事件</span>
                           <span>车辆</span>
                           <span>虚拟站</span>
-                          <span>时间</span>
+                          <span>本轮仿真时刻</span>
                         </div>
                         <div v-for="item in resultEventRows" :key="item.id" class="sense-vehicle-row sense-event-row">
                           <strong>{{ item.label }}</strong>

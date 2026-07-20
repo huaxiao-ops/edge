@@ -127,6 +127,7 @@ export interface SensorResultView {
     positionM?: number
     distanceToJ9StopLineM?: number
     stage?: string
+    targetBus?: boolean
   }>
   events: Array<{
     id: string

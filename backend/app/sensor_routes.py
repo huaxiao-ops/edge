@@ -46,6 +46,7 @@ def register_sensor_routes(
                         yield "event: heartbeat\ndata: {}\n\n"
                         continue
                     payload = dict(frame)
+                    payload["events"] = store.latest_sumo_station_events(scene_id, float(payload.get("simTimeS") or 0))
                     if control_task_id not in (None, ""):
                         try:
                             runtime = store.get_runtime(int(control_task_id))
@@ -71,6 +72,25 @@ def register_sensor_routes(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @bp.get("/api/sensor/scenes/<int:scene_id>/runtime/settings")
+    def sumo_scene_runtime_settings(scene_id: int):
+        scene = store.get_scene(scene_id)
+        if not scene:
+            return error("场景不存在。", 404)
+        return ok(settings=store.sumo_runtime_settings(scene_id))
+
+    @bp.patch("/api/sensor/scenes/<int:scene_id>/runtime/settings")
+    def update_sumo_scene_runtime_settings(scene_id: int):
+        scene = store.get_scene(scene_id)
+        if not scene:
+            return error("场景不存在。", 404)
+        payload = request.get_json(silent=True) or {}
+        try:
+            settings = store.update_sumo_runtime_settings(scene_id, payload.get("speedRate"))
+        except ValueError as exc:
+            return error(str(exc), 409)
+        return ok(settings=settings)
 
     @bp.get("/api/sensor/tasks")
     def list_sensor_tasks():

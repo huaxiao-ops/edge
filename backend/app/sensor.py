@@ -733,7 +733,17 @@ def build_sensor_result_view(
     frame_summary = frame.get("summary") if isinstance((frame or {}).get("summary"), dict) else {}
     is_sumo_result = frame_summary.get("source") == "sumo-perception" or is_sumo_perception_algorithm((task or {}).get("algoKey"))
     if is_sumo_result and result_mode == "object":
-        panel_title = "车辆状态"
+        objects = [item for item in objects if bool(item.get("targetBus"))]
+        object_stats = []
+        for item in objects[:6]:
+            parts = [str(item.get("id") or item.get("vehicleId") or item.get("label") or "目标公交")]
+            if item.get("speedKph") not in (None, ""):
+                parts.append("%.1fkm/h" % float(item.get("speedKph")))
+            if item.get("laneId"):
+                parts.append(str(item.get("laneId")))
+            object_stats.append(" · ".join(parts))
+    if is_sumo_result and result_mode == "object":
+        panel_title = "当前在网公交"
     elif is_sumo_result and result_mode == "state":
         panel_title = "车道状态"
     elif is_sumo_result and result_mode == "event":

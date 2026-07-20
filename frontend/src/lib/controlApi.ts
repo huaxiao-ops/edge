@@ -112,7 +112,24 @@ export interface ControlRuntimeMapJunction {
   signalAnchor: { lng: number; lat: number }
   polygon: number[][]
   corridorLinkIndices: number[]
+  movementLabel?: string
+  controlledLinks?: Array<{
+    linkIndex: number
+    fromEdge: string
+    toEdge: string
+    fromLane: string
+    toLane: string
+  }>
   phases: Array<{ index: number; durationS: number; state: string }>
+}
+
+export interface ControlRuntimeMapStation {
+  stationId: string
+  name: string
+  laneId: string
+  startPosM: number
+  endPosM: number
+  position: { lng: number; lat: number }
 }
 
 export interface ControlRuntimeMapConfig {
@@ -125,6 +142,7 @@ export interface ControlRuntimeMapConfig {
     bounds: [number, number, number, number]
   }
   junctions: ControlRuntimeMapJunction[]
+  stations?: ControlRuntimeMapStation[]
   corridor: {
     startEdge?: string
     endEdge?: string
@@ -168,11 +186,28 @@ export interface SumoRuntimeFrame {
   eventId: string
   simTimeS: number
   streamStatus: string
+  speedRate?: number
   timestamp: number
   vehicles: SumoRuntimeVehicle[]
   signals: SumoRuntimeSignal[]
   laneStats: SectionControlLaneSpeed[]
+  events?: Array<{
+    id: string
+    eventType?: string
+    fieldLabel?: string
+    busId?: string
+    stationId?: string
+    stationName?: string
+    simTimeS?: number
+  }>
   control?: Record<string, unknown>
+}
+
+export interface SumoRuntimeSettings {
+  sceneId: number
+  speedRate: 1 | 2 | 4
+  allowedSpeedRates: Array<1 | 2 | 4>
+  running: boolean
 }
 
 export interface ControlPageFooterStat {
@@ -395,6 +430,7 @@ export interface StationControlCommandRow {
   commandItems?: StationControlCommandItem[]
   requestedSeconds: number
   holdSeconds?: number
+  durationS?: number
   targetSpeedMps?: number
   targetSpeedKph?: number
   signalRequest?: boolean
@@ -699,6 +735,12 @@ interface ControlSceneRuntimeEnvelope {
   error?: string
 }
 
+interface SumoRuntimeSettingsEnvelope {
+  ok: boolean
+  settings?: SumoRuntimeSettings
+  error?: string
+}
+
 export function createEmptySignalReplay(): LiveSignalReplay {
   return {
     run: {
@@ -860,6 +902,31 @@ export async function fetchControlSceneRuntime(sceneId: number) {
     throw new Error(payload?.error || `控制运行上下文接口请求失败: ${response.status}`)
   }
   return payload.runtime
+}
+
+export async function fetchSumoRuntimeSettings(sceneId: number) {
+  const response = await apiFetch(`/api/sensor/scenes/${sceneId}/runtime/settings`, {
+    dedupeKey: `GET /api/sensor/scenes/${sceneId}/runtime/settings`,
+  })
+  const payload = (await response.json().catch(() => null)) as SumoRuntimeSettingsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.settings) {
+    throw new Error(payload?.error || `SUMO 档位读取失败: ${response.status}`)
+  }
+  return payload.settings
+}
+
+export async function updateSumoRuntimeSettings(sceneId: number, speedRate: 1 | 2 | 4) {
+  const response = await apiFetch(`/api/sensor/scenes/${sceneId}/runtime/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ speedRate }),
+    dedupeKey: `PATCH /api/sensor/scenes/${sceneId}/runtime/settings`,
+  })
+  const payload = (await response.json().catch(() => null)) as SumoRuntimeSettingsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.settings) {
+    throw new Error(payload?.error || `SUMO 档位切换失败: ${response.status}`)
+  }
+  return payload.settings
 }
 
 export async function fetchControlTasks() {
