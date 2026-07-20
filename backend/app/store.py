@@ -3403,20 +3403,32 @@ class PlatformStore:
             if float(sim_time_s or 0) - float(item.get("simTimeS") or 0) <= 5.0
         ]
 
-    def _perceived_payloads_at_time(self, table: str, run_id: str, sim_time: float) -> List[Dict[str, Any]]:
+    def _perceived_payloads_at_time(
+        self,
+        table: str,
+        run_id: str,
+        sim_time: float,
+        *,
+        target_only: bool = False,
+    ) -> List[Dict[str, Any]]:
         canonical_vehicle = table in {"perceived_object_state", "perceived_motion_state"}
         source_table = "vehicle_state_history" if canonical_vehicle else table
         order_column = "object_id" if canonical_vehicle else "id"
+        target_filter = " AND target_bus = ?" if canonical_vehicle and target_only else ""
+        query_params: List[Any] = [run_id]
+        if target_filter:
+            query_params.append(True)
+        query_params.extend([run_id, float(sim_time or 0)])
         with self.connect() as conn:
             rows = conn.execute(
                 """
                 SELECT payload_json FROM %s
-                WHERE run_id = ? AND sim_time_s = (
+                WHERE run_id = ?%s AND sim_time_s = (
                     SELECT MAX(sim_time_s) FROM %s WHERE run_id = ? AND sim_time_s <= ?
                 )
                 ORDER BY %s
-                """ % (source_table, source_table, order_column),
-                (run_id, run_id, float(sim_time or 0)),
+                """ % (source_table, target_filter, source_table, order_column),
+                tuple(query_params),
             ).fetchall()
             if canonical_vehicle and not rows:
                 rows = conn.execute(
@@ -3429,7 +3441,15 @@ class PlatformStore:
                     """ % (table, table),
                     (run_id, run_id, float(sim_time or 0)),
                 ).fetchall()
-        return [json_loads(row["payload_json"], {}) for row in rows]
+        payloads = [json_loads(row["payload_json"], {}) for row in rows]
+        if canonical_vehicle and target_only:
+            payloads = [
+                item
+                for item in payloads
+                if bool(item.get("targetBus"))
+                or bool(SUMO_BUS_ID_PATTERN.search(str(item.get("vehicleId") or item.get("id") or "")))
+            ]
+        return payloads
 
     def _perceived_event_payloads_until(self, run_id: str, sim_time: float, window_s: float = 240.0) -> List[Dict[str, Any]]:
         lower = max(0.0, float(sim_time or 0) - window_s)
@@ -3479,7 +3499,12 @@ class PlatformStore:
         sim_time = float(stream.get("simTimeS") or 0)
         if not run_id:
             return {}
-        vehicles = self._perceived_payloads_at_time("perceived_object_state", run_id, sim_time)
+        vehicles = self._perceived_payloads_at_time(
+            "perceived_object_state",
+            run_id,
+            sim_time,
+            target_only=True,
+        )
         states = self._perceived_payloads_at_time("perceived_lane_state", run_id, sim_time)
         events = self._perceived_event_payloads_until(run_id, sim_time)
         signals = self._perceived_payloads_at_time("perceived_signal_state", run_id, sim_time)
@@ -4315,7 +4340,12 @@ class PlatformStore:
             "simTimeS": sim_time,
             "perceptionRunId": run_id,
             "controlRunId": control_run_id,
-            "vehicles": self._perceived_payloads_at_time("perceived_motion_state", run_id, sim_time),
+            "vehicles": self._perceived_payloads_at_time(
+                "perceived_motion_state",
+                run_id,
+                sim_time,
+                target_only=True,
+            ),
             "lanes": self._perceived_payloads_at_time("perceived_lane_state", run_id, sim_time),
             "signals": self._perceived_payloads_at_time("perceived_signal_state", run_id, sim_time),
         }

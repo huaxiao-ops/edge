@@ -98,6 +98,13 @@ def run_tests() -> None:
         assert ordinary_history == 1
         assert legacy_objects == 0 and legacy_motion == 0
         assert stream_events == 1
+        target_snapshot = store._perceived_payloads_at_time(
+            "perceived_motion_state",
+            run_id,
+            5.0,
+            target_only=True,
+        )
+        assert [item.get("vehicleId") for item in target_snapshot] == ["v3_target_bus_01"]
 
         with store.connect() as conn:
             store._save_perception_run_summary(
