@@ -357,7 +357,7 @@ def run_smoke() -> dict[str, Any]:
         "/api/scenes",
         {
             "scene": {
-                "name": "smoke-sumo-v303",
+                "name": "进出站保障",
                 "roadnetSourceType": "builtin",
                 "builtinRoadnetId": "station-priority-v303",
                 "roadnetId": "station-priority-v303",

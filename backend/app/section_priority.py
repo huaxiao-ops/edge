@@ -32,15 +32,15 @@ SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S = 1708.0
 
 
 def is_section_priority_control_task(task: Dict[str, Any], scene: Optional[Dict[str, Any]] = None) -> bool:
-    text = " ".join(
-        [
-            str(task.get("algoKey") or ""),
-            str(task.get("algoName") or ""),
-            str(task.get("typeName") or ""),
-            str((scene or {}).get("name") or ""),
-        ]
-    )
-    return task.get("algoKey") == SECTION_PRIORITY_CONTROL_ALGO_KEY or "区段保障" in text
+    algorithm_key = str(task.get("algoKey") or "").strip()
+    if algorithm_key:
+        return algorithm_key == SECTION_PRIORITY_CONTROL_ALGO_KEY
+    task_text = " ".join([str(task.get("algoName") or ""), str(task.get("typeName") or "")])
+    if "区段保障" in task_text:
+        return True
+    if "进出站保障" in task_text:
+        return False
+    return "区段保障" in str((scene or {}).get("name") or "")
 
 
 def section_priority_algorithm_entry() -> Dict[str, Any]:

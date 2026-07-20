@@ -4024,15 +4024,15 @@ class PlatformStore:
         return str(runtime.get("status") or "").lower() == "running"
 
     def _is_station_priority_control_task(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> bool:
-        text = " ".join(
-            [
-                str(task.get("algoKey") or ""),
-                str(task.get("algoName") or ""),
-                str(task.get("typeName") or ""),
-                str((scene or {}).get("name") or ""),
-            ]
-        )
-        return task.get("algoKey") == STATION_PRIORITY_CONTROL_ALGO_KEY or "进出站保障" in text
+        algorithm_key = str(task.get("algoKey") or "").strip()
+        if algorithm_key:
+            return algorithm_key == STATION_PRIORITY_CONTROL_ALGO_KEY
+        task_text = " ".join([str(task.get("algoName") or ""), str(task.get("typeName") or "")])
+        if "进出站保障" in task_text:
+            return True
+        if "区段保障" in task_text:
+            return False
+        return "进出站保障" in str((scene or {}).get("name") or "")
 
     def _is_section_priority_control_task(self, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> bool:
         return is_section_priority_control_task(task, scene)
