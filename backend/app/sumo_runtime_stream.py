@@ -865,26 +865,40 @@ class SceneSumoRuntime:
         sim_time = round(float(connection.simulation.getTime()), 3)
         vehicles = []
         vehicle_ids = [str(item) for item in connection.vehicle.getIDList()]
-        subscription_vars = tuple(
+        basic_subscription_vars = tuple(
             value
             for value in (
                 getattr(tc, "VAR_POSITION", None),
-                getattr(tc, "VAR_ROUTE_ID", None),
                 getattr(tc, "VAR_ROAD_ID", None),
                 getattr(tc, "VAR_LANE_ID", None),
-                getattr(tc, "VAR_LANE_INDEX", None),
-                getattr(tc, "VAR_LANEPOSITION", None),
-                getattr(tc, "VAR_ROUTE_INDEX", None),
                 getattr(tc, "VAR_SPEED", None),
-                getattr(tc, "VAR_ACCELERATION", None),
                 getattr(tc, "VAR_ANGLE", None),
-                getattr(tc, "VAR_LENGTH", None),
-                getattr(tc, "VAR_MINGAP", None),
             )
             if value is not None
         )
+        target_subscription_vars = tuple(
+            dict.fromkeys(
+                value
+                for value in (
+                    *basic_subscription_vars,
+                    getattr(tc, "VAR_ROUTE_ID", None),
+                    getattr(tc, "VAR_LANE_INDEX", None),
+                    getattr(tc, "VAR_LANEPOSITION", None),
+                    getattr(tc, "VAR_ROUTE_INDEX", None),
+                    getattr(tc, "VAR_ACCELERATION", None),
+                    getattr(tc, "VAR_LENGTH", None),
+                    getattr(tc, "VAR_MINGAP", None),
+                )
+                if value is not None
+            )
+        )
         for vehicle_id in set(vehicle_ids) - self.subscribed_vehicle_ids:
             try:
+                subscription_vars = (
+                    target_subscription_vars
+                    if "target_bus" in vehicle_id.lower()
+                    else basic_subscription_vars
+                )
                 connection.vehicle.subscribe(vehicle_id, subscription_vars)
                 self.subscribed_vehicle_ids.add(vehicle_id)
             except Exception:
@@ -892,27 +906,34 @@ class SceneSumoRuntime:
         self.subscribed_vehicle_ids.intersection_update(vehicle_ids)
         subscription_results = connection.vehicle.getAllSubscriptionResults() or {}
 
-        def value(result: Dict[Any, Any], variable: Any, fallback: Callable[[], Any]) -> Any:
+        def value(result: Dict[Any, Any], variable: Any, fallback: Any = None) -> Any:
             if variable is not None and variable in result and result[variable] is not None:
                 return result[variable]
-            return fallback()
+            return fallback
 
         speed_by_vehicle: Dict[str, float] = {}
         for vehicle_id in vehicle_ids:
             try:
                 result = subscription_results.get(vehicle_id) or {}
-                position = value(result, getattr(tc, "VAR_POSITION", None), lambda: connection.vehicle.getPosition(vehicle_id))
+                target_bus = "target_bus" in vehicle_id.lower()
+                position = value(result, getattr(tc, "VAR_POSITION", None))
+                if not position:
+                    continue
                 x, y = position
                 lng, lat = self.map_config["coordinateMapper"]((float(x), float(y)))
-                route_id = str(value(result, getattr(tc, "VAR_ROUTE_ID", None), lambda: connection.vehicle.getRouteID(vehicle_id)) or "")
-                edge_id = str(value(result, getattr(tc, "VAR_ROAD_ID", None), lambda: connection.vehicle.getRoadID(vehicle_id)) or "")
-                lane_id = str(value(result, getattr(tc, "VAR_LANE_ID", None), lambda: connection.vehicle.getLaneID(vehicle_id)) or "")
-                lane_index = int(value(result, getattr(tc, "VAR_LANE_INDEX", None), lambda: connection.vehicle.getLaneIndex(vehicle_id)))
-                speed_mps = max(0.0, float(value(result, getattr(tc, "VAR_SPEED", None), lambda: connection.vehicle.getSpeed(vehicle_id))))
+                route_id = str(value(result, getattr(tc, "VAR_ROUTE_ID", None), "") or "")
+                edge_id = str(value(result, getattr(tc, "VAR_ROAD_ID", None), "") or "")
+                lane_id = str(value(result, getattr(tc, "VAR_LANE_ID", None), "") or "")
+                lane_index_value = value(result, getattr(tc, "VAR_LANE_INDEX", None))
+                if lane_index_value is None:
+                    lane_suffix = lane_id.rsplit("_", 1)[-1]
+                    lane_index_value = int(lane_suffix) if lane_suffix.isdigit() else 0
+                lane_index = int(lane_index_value)
+                speed_mps = max(0.0, float(value(result, getattr(tc, "VAR_SPEED", None), 0.0) or 0.0))
                 speed_by_vehicle[vehicle_id] = speed_mps
                 leader = None
                 next_tls = []
-                if route_id in SECTION_TARGET_ROUTES:
+                if target_bus or route_id in SECTION_TARGET_ROUTES:
                     raw_leader = connection.vehicle.getLeader(vehicle_id, 200.0)
                     if raw_leader:
                         leader_id, gap = raw_leader
@@ -942,21 +963,21 @@ class SceneSumoRuntime:
                         "laneId": lane_id,
                         "laneIndex": lane_index,
                         "lanePositionM": round(
-                            float(value(result, getattr(tc, "VAR_LANEPOSITION", None), lambda: connection.vehicle.getLanePosition(vehicle_id))),
+                            float(value(result, getattr(tc, "VAR_LANEPOSITION", None), 0.0) or 0.0),
                             2,
                         ),
-                        "routeIndex": int(value(result, getattr(tc, "VAR_ROUTE_INDEX", None), lambda: connection.vehicle.getRouteIndex(vehicle_id))),
+                        "routeIndex": int(value(result, getattr(tc, "VAR_ROUTE_INDEX", None), 0) or 0),
                         "speedMps": round(speed_mps, 3),
                         "speedKph": round(speed_mps * 3.6, 2),
                         "accelerationMps2": round(
-                            float(value(result, getattr(tc, "VAR_ACCELERATION", None), lambda: connection.vehicle.getAcceleration(vehicle_id))),
+                            float(value(result, getattr(tc, "VAR_ACCELERATION", None), 0.0) or 0.0),
                             3,
                         ),
-                        "angle": round(float(value(result, getattr(tc, "VAR_ANGLE", None), lambda: connection.vehicle.getAngle(vehicle_id))), 2),
-                        "lengthM": round(float(value(result, getattr(tc, "VAR_LENGTH", None), lambda: connection.vehicle.getLength(vehicle_id))), 2),
-                        "minGapM": round(float(value(result, getattr(tc, "VAR_MINGAP", None), lambda: connection.vehicle.getMinGap(vehicle_id))), 2),
+                        "angle": round(float(value(result, getattr(tc, "VAR_ANGLE", None), 0.0) or 0.0), 2),
+                        "lengthM": round(float(value(result, getattr(tc, "VAR_LENGTH", None), 5.0) or 5.0), 2),
+                        "minGapM": round(float(value(result, getattr(tc, "VAR_MINGAP", None), 2.5) or 2.5), 2),
                         "position": {"lng": lng, "lat": lat},
-                        "targetBus": "target_bus" in str(vehicle_id).lower() or "target" in route_id.lower(),
+                        "targetBus": target_bus or "target" in route_id.lower(),
                         "leader": leader,
                         "nextTls": next_tls,
                         "simTimeS": sim_time,
