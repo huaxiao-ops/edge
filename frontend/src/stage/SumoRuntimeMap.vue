@@ -767,15 +767,16 @@ function startControlCueAnimation(cue: ControlVisualCue | null) {
       controlCueAnimationFrame = null
       return
     }
-    const elapsed = now - startedAt
+    const elapsed = Math.max(0, now - startedAt)
     if (elapsed >= CONTROL_CUE_DURATION_MS) {
       controlCueAnimationFrame = null
       return
     }
-    const wave = (elapsed % 600) / 600
+    const wave = Math.min(1, Math.max(0, (elapsed % 600) / 600))
+    const fade = Math.min(1, Math.max(0, 1 - wave))
     map.setPaintProperty('runtime-control-cue-pulse', 'circle-radius', 14 + wave * 20)
-    map.setPaintProperty('runtime-control-cue-pulse', 'circle-opacity', 0.32 * (1 - wave))
-    map.setPaintProperty('runtime-control-cue-pulse', 'circle-stroke-opacity', 1 - wave)
+    map.setPaintProperty('runtime-control-cue-pulse', 'circle-opacity', 0.32 * fade)
+    map.setPaintProperty('runtime-control-cue-pulse', 'circle-stroke-opacity', fade)
     controlCueAnimationFrame = window.requestAnimationFrame(animate)
   }
   controlCueAnimationFrame = window.requestAnimationFrame(animate)
