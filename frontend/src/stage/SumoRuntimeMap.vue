@@ -353,10 +353,11 @@ function addRuntimeLayers(map: MaplibreMap) {
     layout: {
       'text-field': ['get', 'label'],
       'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 16, 12, 20, 14],
-      'text-variable-anchor': ['top', 'right', 'bottom', 'left'],
-      'text-radial-offset': 1.45,
-      'text-justify': 'auto',
-      'text-allow-overlap': false,
+      'text-anchor': 'top',
+      'text-offset': [0, 1.8],
+      'text-justify': 'center',
+      'text-allow-overlap': true,
+      'text-ignore-placement': true,
     },
     paint: {
       'text-color': '#e8fbff',
@@ -375,7 +376,8 @@ function addRuntimeLayers(map: MaplibreMap) {
       'text-size': 10,
       'text-offset': [0, 3.1],
       'text-anchor': 'top',
-      'text-allow-overlap': false,
+      'text-allow-overlap': true,
+      'text-ignore-placement': true,
     },
     paint: {
       'text-color': '#8fdcf5',
@@ -553,7 +555,10 @@ function signalCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
     type: 'FeatureCollection',
     features: (props.mapConfig?.junctions ?? []).map((junction) => {
       const cached = signalCache.get(junction.tlLogicId)
-      const signal = cached && Date.now() - cached.receivedAt <= 1500 ? cached.signal : undefined
+      // Keep the last authoritative TraCI value visible during a short stream
+      // gap. The stream status reports staleness; the countdown freezes instead
+      // of flashing between a valid value and "--s".
+      const signal = cached?.signal
       const aspect = signal?.corridorAspect ?? 'unknown'
       const countdown = signal ? `${signal.remainingS}s` : '--s'
       const extension = Number(signal?.extensionS ?? 0)
