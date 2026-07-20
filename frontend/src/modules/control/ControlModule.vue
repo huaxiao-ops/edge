@@ -208,6 +208,10 @@ function commandItemNumber(row: StationControlCommandRow, label: string) {
   return match ? Number(match[0]) : undefined
 }
 
+function commandItemValue(row: StationControlCommandRow, label: string) {
+  return String(row.commandItems?.find((candidate) => candidate.label.includes(label))?.value ?? '').trim()
+}
+
 function controlJunctionId(row: StationControlCommandRow) {
   const text = [row.target, row.stationName, row.command].filter(Boolean).join(' ')
   return text.match(/J(?:9|10|11|12)/i)?.[0]?.toUpperCase()
@@ -280,12 +284,14 @@ function buildControlCue(row: StationControlCommandRow, frame: SumoRuntimeFrame)
     }
   }
   if (kind === 'lane-guidance') {
+    const laneValue = commandItemValue(row, '车道').replace(/\s*->\s*/g, ' → ')
+    const commandLaneValue = String(row.command || '').match(/车道\s+(.+)$/)?.[1]?.replace(/\s*->\s*/g, ' → ')
     return {
       commandId: row.commandId,
       sourceDecisionId: row.sourceDecisionId,
       kind,
       label: `${row.busId || '目标车辆'} 车道诱导`,
-      detail: `${row.fromLane || '原车道'} → ${row.toLane || '目标车道'}`,
+      detail: laneValue || commandLaneValue || `${row.fromLane || '原车道'} → ${row.toLane || '目标车道'}`,
       busId: row.busId,
       triggerSimTimeS,
     }
