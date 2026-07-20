@@ -98,7 +98,10 @@ function initMap() {
     maxZoom: 22,
     attributionControl: false,
   })
-  map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right')
+  map.dragRotate.disable()
+  map.touchZoomRotate.disableRotation()
+  map.keyboard.disableRotation()
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
   map.on('load', () => {
     mapReady.value = true
     bindMapEvents(map)
@@ -688,11 +691,31 @@ function fitConfiguredBounds() {
   if (!map || !bounds?.every(Number.isFinite)) return
   const padding = stageSafePadding()
   if (bounds[0] === bounds[2] || bounds[1] === bounds[3]) {
-    map.setCenter([bounds[0], bounds[1]])
-    map.setZoom(17)
+    map.easeTo({
+      center: [bounds[0], bounds[1]],
+      zoom: 17,
+      bearing: 0,
+      pitch: 0,
+      duration: 300,
+    })
     return
   }
-  map.fitBounds(bounds as LngLatBoundsLike, { padding, maxZoom: 18, duration: 450 })
+  map.fitBounds(bounds as LngLatBoundsLike, {
+    padding,
+    maxZoom: 18,
+    bearing: 0,
+    pitch: 0,
+    duration: 450,
+  })
+}
+
+function rotateMap(delta: number | null) {
+  const map = mapRef.value
+  if (!map) return
+  map.easeTo({
+    bearing: delta === null ? 0 : map.getBearing() + delta,
+    duration: 220,
+  })
 }
 
 function stageSafePadding() {
@@ -787,6 +810,11 @@ onBeforeUnmount(() => {
         <option value="Sector">扇形</option>
         <option value="Polygon">多边形</option>
       </select>
+      <div class="scene-map-bearing-controls" aria-label="地图方向">
+        <button type="button" title="向左旋转 15 度" aria-label="向左旋转 15 度" @click="rotateMap(-15)">↶</button>
+        <button type="button" title="恢复北向" aria-label="恢复北向" @click="rotateMap(null)">N</button>
+        <button type="button" title="向右旋转 15 度" aria-label="向右旋转 15 度" @click="rotateMap(15)">↷</button>
+      </div>
       <button class="scene-map-reset" type="button" title="复位视图" @click="fitConfiguredBounds">复位</button>
     </div>
 

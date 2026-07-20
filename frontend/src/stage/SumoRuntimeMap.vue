@@ -543,7 +543,9 @@ function closeCoordinateRing(points: number[][]) {
 }
 
 function signalCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
-  const receivedAt = frame?.timestamp ?? Date.now()
+  // Staleness is a transport health concern, so measure it from local receipt
+  // instead of comparing clocks between the browser and the SUMO host.
+  const receivedAt = Date.now()
   for (const signal of frame?.signals ?? []) {
     signalCache.set(signal.tlLogicId, { signal, receivedAt })
   }

@@ -7228,6 +7228,26 @@ button.task-card-main {
   gap: 2px;
 }
 
+.scene-map-bearing-controls {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid rgba(75, 184, 226, 0.26);
+  border-radius: 3px;
+  background: rgba(3, 20, 34, 0.72);
+}
+
+.scene-map-bearing-controls button {
+  width: 27px;
+  padding: 0 !important;
+  border: 0;
+  border-right: 1px solid rgba(75, 184, 226, 0.2);
+  font-weight: 700;
+}
+
+.scene-map-bearing-controls button:last-child {
+  border-right: 0;
+}
+
 .scene-map-toolbar button,
 .scene-map-toolbar select,
 .scene-map-layer-switches button {
