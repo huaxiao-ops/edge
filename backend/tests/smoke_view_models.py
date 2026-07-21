@@ -57,6 +57,7 @@ def run_smoke() -> dict[str, Any]:
     configure_temp_instance()
 
     from app.main import create_app
+    from app.section_cycle_metrics import SectionCycleMetricTracker
 
     app = create_app()
     client = app.test_client()
@@ -699,6 +700,22 @@ def run_smoke() -> dict[str, Any]:
     post_json(client, "/api/controller/tasks/%s/stop" % stale_station_task["id"], {})
     section_started = post_json(client, "/api/controller/tasks/%s/start" % live_section_task["id"], {})["task"]
     assert_true(section_started.get("status") == "running", "section priority should run on the shared SUMO stream")
+    baseline_status = get_json(client, "/api/controller/tasks/%s/baseline" % live_section_task["id"])["baseline"]
+    assert_true(baseline_status.get("status") == "pending", "missing live baseline should schedule the next natural cycle")
+    assert_true(not baseline_status.get("averageSpeedKph"), "new section runs must not expose the legacy CSV baseline")
+    recalibration = post_json(
+        client,
+        "/api/controller/tasks/%s/baseline/calibrate" % live_section_task["id"],
+        {"cycleCount": 3},
+    )["baseline"]
+    assert_true(recalibration.get("requestedCycles") == 3, "pending automatic calibration should accept a three-cycle override")
+    assert_true(
+        store._next_section_cycle_mode(live_section_task, "smoke-next-section-run") == "baseline",
+        "the next natural cycle should enter no-control baseline mode",
+    )
+    calibrating = get_json(client, "/api/controller/tasks/%s/baseline" % live_section_task["id"])["baseline"]
+    assert_true(calibrating.get("status") == "calibrating", "persisted calibration state should remain authoritative")
+    assert_true(calibrating.get("requestedCycles") == 3, "calibration transition should retain the requested cycle count")
     section_view = get_json(client, "/api/controller/tasks/%s/view" % live_section_task["id"])["view"]
     section_control = section_view.get("sectionControl") or {}
     assert_true(
@@ -725,6 +742,51 @@ def run_smoke() -> dict[str, Any]:
             (live_section_task["id"],),
         ).fetchone()["count"]
     assert_true(section_log_count > 0, "live section algorithm should persist controlled runtime logs")
+    metric_config = store._section_metric_config(sumo_scene_id)
+    for cycle_index in range(1, 4):
+        completed_tracker = SectionCycleMetricTracker(
+            run_id="smoke-baseline-complete-%s" % cycle_index,
+            scene_id=sumo_scene_id,
+            task_id=int(live_section_task["id"]),
+            mode="baseline",
+            config=metric_config,
+            started_at=int(time.time() * 1000),
+        )
+        completed_tracker.completed = {
+            vehicle_id: {"vehicleId": vehicle_id, "averageSpeedKph": 18.0, "travelTimeS": 100.0}
+            for vehicle_id in metric_config.get("expectedVehicleIds") or []
+        }
+        store._section_cycle_trackers[completed_tracker.run_id] = completed_tracker
+        store._finalize_section_cycle(
+            sumo_scene_id,
+            completed_tracker.run_id,
+            "target-buses-completed",
+            int(time.time() * 1000),
+        )
+    completed_baseline = store.section_baseline_status(int(live_section_task["id"]))
+    assert_true(completed_baseline.get("status") == "completed", "a complete no-control cycle should publish a baseline")
+    assert_true(completed_baseline.get("averageSpeedKph") == 18.0, "baseline should use measured J11-J12 vehicle results")
+    post_json(client, "/api/controller/tasks/%s/baseline/calibrate" % live_section_task["id"], {"cycleCount": 1})
+    store._next_section_cycle_mode(live_section_task, "smoke-baseline-invalid")
+    invalid_tracker = SectionCycleMetricTracker(
+        run_id="smoke-baseline-invalid",
+        scene_id=sumo_scene_id,
+        task_id=int(live_section_task["id"]),
+        mode="baseline",
+        config=metric_config,
+        started_at=int(time.time() * 1000),
+    )
+    store._section_cycle_trackers[invalid_tracker.run_id] = invalid_tracker
+    store._finalize_section_cycle(
+        sumo_scene_id,
+        invalid_tracker.run_id,
+        "max-sim-time",
+        int(time.time() * 1000),
+    )
+    retained_baseline = store.section_baseline_status(int(live_section_task["id"]))
+    assert_true(retained_baseline.get("status") == "completed", "an invalid recalibration must retain the last valid baseline")
+    assert_true(retained_baseline.get("calibrationStatus") == "invalid", "the failed recalibration should remain auditable")
+    assert_true(retained_baseline.get("averageSpeedKph") == 18.0, "invalid calibration must not overwrite baseline metrics")
     post_json(client, "/api/controller/tasks/%s/stop" % live_section_task["id"], {})
     for task in refreshed_tasks:
         post_json(client, "/api/perception/tasks/%s/stop" % task["id"], {})

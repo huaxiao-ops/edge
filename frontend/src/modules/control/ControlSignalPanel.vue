@@ -30,10 +30,12 @@ const props = defineProps<{
   sectionControl?: SectionControlSummary | null
   activeCue?: ControlVisualCue | null
   taskId?: number | null
+  baselineBusy?: boolean
 }>()
 
 defineEmits<{
   setFrame: [index: number]
+  calibrateBaseline: [cycleCount: 1 | 3]
 }>()
 
 const stationResultScope = ref<'current' | 'all'>('current')
@@ -188,35 +190,61 @@ const sectionStats = computed(() => [
 ])
 const sectionBaselineStats = computed(() => {
   const metrics = sectionMetrics.value
-  const hasCompleted = Boolean(metrics?.priorityCompleted)
-  const improvement = hasCompleted ? metrics?.improvementPct ?? 0 : null
+  const lastCycle = metrics?.lastCompletedCycle
+  const baseline = Number(metrics?.baselineAvgKph)
+  const control = Number(lastCycle?.controlAverageSpeedKph)
+  const improvement = Number(lastCycle?.improvementPct)
+  const hasBaseline = Number.isFinite(baseline) && baseline > 0
+  const hasCompleted = lastCycle?.status === 'completed' && Number.isFinite(control) && control > 0
+  const hasImprovement = hasCompleted && Number.isFinite(improvement)
   return [
     {
       key: 'baseline',
-      label: '算法基线均速',
-      value: metrics ? `${metrics.baselineAvgKph.toFixed(2)} km/h` : '-',
+      label: '实测基线均速',
+      value: hasBaseline ? `${baseline.toFixed(2)} km/h` : '待校准',
       tone: 'baseline',
     },
     {
       key: 'priority',
-      label: '本轮完成均速',
-      value: metrics && hasCompleted ? `${metrics.priorityAvgKph.toFixed(2)} km/h` : '-',
+      label: '最近完整控制轮',
+      value: hasCompleted ? `${control.toFixed(2)} km/h` : '-',
       tone: 'priority',
     },
     {
       key: 'improvement',
-      label: '较基线',
-      value: improvement === null ? '-' : `${improvement >= 0 ? '+' : ''}${improvement.toFixed(2)}%`,
-      tone: improvement === null ? 'neutral' : improvement >= 0 ? 'positive' : 'negative',
+      label: '完整轮较基线',
+      value: hasImprovement ? `${improvement >= 0 ? '+' : ''}${improvement.toFixed(2)}%` : '-',
+      tone: !hasImprovement ? 'neutral' : improvement >= 0 ? 'positive' : 'negative',
     },
     {
       key: 'samples',
-      label: '完成 / 基线样本',
-      value: metrics ? `${metrics.priorityCompleted} / ${metrics.baselineCompleted}` : '-',
+      label: metrics?.cycleResultStatus === 'calibrating' ? '校准轮进度' : '当前控制轮进度',
+      value: metrics ? `${metrics.completedBusCount ?? 0} / ${metrics.expectedBusCount ?? 0} 辆` : '-',
       tone: 'samples',
     },
   ]
 })
+const sectionBaselineStatus = computed(() => {
+  const metrics = sectionMetrics.value
+  const status = metrics?.baselineStatus || 'missing'
+  const labels: Record<string, string> = {
+    missing: '尚无实测基线',
+    stale: '基线已过期',
+    pending: `已安排下一轮校准 · ${Math.max(1, Number(metrics?.baselineRequestedCycles || 1))}轮`,
+    calibrating: `基线校准中 ${metrics?.baselineCompletedCycles ?? 0}/${metrics?.baselineRequestedCycles || 1} 轮`,
+    invalid: '最近校准轮不完整',
+    completed: `已用 ${metrics?.baselineCycleCount || 1} 个完整无控制轮校准`,
+  }
+  return labels[status] || status
+})
+const sectionBaselineTime = computed(() => {
+  const value = Number(sectionMetrics.value?.baselineCalibratedAt)
+  if (!Number.isFinite(value) || value <= 0) return ''
+  return new Date(value).toLocaleString('zh-CN', { hour12: false })
+})
+const sectionCompletedCycleRows = computed(
+  () => props.sectionControl?.completedCycleVehicles ?? sectionMetrics.value?.lastCompletedCycle?.vehicleResults ?? [],
+)
 const sectionTotalCommandCount = computed(() => props.sectionControl?.totalCommandCount ?? sectionCommandRows.value.length)
 const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffectCount ?? sectionEffectRows.value.length)
 const collapsedSections = ref<Record<string, boolean>>(loadCollapsedSections())
@@ -670,8 +698,25 @@ function isActiveBus(value?: string) {
         </div>
         <div class="section-baseline-compare">
           <div class="section-baseline-compare-head">
-            <strong>累计基线对比</strong>
-            <span>算法完整行程口径</span>
+            <div>
+              <strong>完整轮次效果评估</strong>
+              <span>J11-J12 同车辆、同区段实测口径</span>
+            </div>
+            <div class="section-baseline-actions">
+              <span class="section-baseline-status">{{ sectionBaselineStatus }}</span>
+              <button
+                type="button"
+                :disabled="baselineBusy || !taskId"
+                title="从下一轮 SUMO 开始执行一个无控制校准轮"
+                @click="$emit('calibrateBaseline', 1)"
+              >校准 1 轮</button>
+              <button
+                type="button"
+                :disabled="baselineBusy || !taskId"
+                title="连续执行三个无控制校准轮，并按车辆取均值"
+                @click="$emit('calibrateBaseline', 3)"
+              >校准 3 轮</button>
+            </div>
           </div>
           <div class="section-baseline-compare-grid">
             <article v-for="stat in sectionBaselineStats" :key="stat.key" :class="stat.tone">
@@ -679,9 +724,36 @@ function isActiveBus(value?: string) {
               <strong>{{ stat.value }}</strong>
             </article>
           </div>
+          <div class="section-baseline-note">
+            <span v-if="sectionMetrics?.cycleResultStatus === 'calibrating'">当前为无控制校准轮，区段算法和控制命令均已暂停。</span>
+            <span v-else>当前 cycle 未完成前仅显示进度，不计算阶段性提升率。</span>
+            <small v-if="sectionBaselineTime">最近校准 {{ sectionBaselineTime }}</small>
+          </div>
+          <div v-if="sectionCompletedCycleRows.length" class="table-wrap station-control-table section-cycle-comparison-table">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>目标公交</th>
+                  <th>实测基线</th>
+                  <th>控制轮均速</th>
+                  <th>较基线</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in sectionCompletedCycleRows" :key="row.vehicleId">
+                  <td><span class="control-candidate-id">{{ row.vehicleId }}</span></td>
+                  <td>{{ row.baselineAverageSpeedKph?.toFixed?.(2) ?? '-' }} km/h</td>
+                  <td>{{ row.averageSpeedKph?.toFixed?.(2) ?? '-' }} km/h</td>
+                  <td :class="Number(row.improvementPct) >= 0 ? 'good' : 'warn'">
+                    {{ typeof row.improvementPct === 'number' ? `${row.improvementPct >= 0 ? '+' : ''}${row.improvementPct.toFixed(2)}%` : '-' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
         <div class="section-cumulative-summary">
-          <span>累计完成公交 <strong>{{ sectionMetrics?.priorityCompleted ?? sectionEffectRows.length }}</strong> 辆</span>
+          <span>当前轮完成 <strong>{{ sectionMetrics?.completedBusCount ?? 0 }}/{{ sectionMetrics?.expectedBusCount ?? 0 }}</strong> 辆</span>
           <span>实际控制指令 <strong>{{ sectionTotalCommandCount }}</strong> 条</span>
           <span>优化结果 <strong>{{ sectionTotalEffectCount }}</strong> 条</span>
         </div>

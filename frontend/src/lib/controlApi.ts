@@ -656,15 +656,72 @@ export interface SectionControlMetricSummary {
   approach: string
   selectedStrategy: string
   fixedExtensionS: number
-  baselineAvgKph: number
-  priorityAvgKph: number
-  improvementPct: number
-  baselineCompleted: number
-  priorityCompleted: number
+  baselineAvgKph?: number
+  priorityAvgKph?: number
+  improvementPct?: number
+  baselineCompleted?: number
+  priorityCompleted?: number
   currentAverageSpeedKph?: number
   currentVehicleCount?: number
   currentQueueVehicleCount?: number
   currentStoppedVehicleCount?: number
+  baselineStatus?: 'missing' | 'stale' | 'pending' | 'calibrating' | 'completed' | 'invalid' | string
+  baselineCalibrationStatus?: string
+  baselineSource?: string
+  baselineCalibratedAt?: number | null
+  baselineCycleCount?: number
+  baselineRequestedCycles?: number
+  baselineCompletedCycles?: number
+  baselineMessage?: string
+  expectedBusCount?: number
+  completedBusCount?: number
+  cycleResultStatus?: 'calculating' | 'calibrating' | 'completed' | 'invalid' | string
+  lastCompletedCycle?: SectionCompletedCycle | null
+}
+
+export interface SectionCycleVehicleResult {
+  vehicleId: string
+  startSimTimeS?: number
+  endSimTimeS?: number
+  distanceM?: number
+  travelTimeS?: number
+  averageSpeedKph?: number
+  stoppedTimeS?: number
+  queueTimeS?: number
+  baselineAverageSpeedKph?: number
+  improvementPct?: number | null
+}
+
+export interface SectionCompletedCycle {
+  runId?: string
+  status?: string
+  completedAt?: number
+  expectedBusCount?: number
+  completedBusCount?: number
+  pairedSampleCount?: number
+  baselineAverageSpeedKph?: number | null
+  controlAverageSpeedKph?: number | null
+  improvementPct?: number | null
+  vehicleResults?: SectionCycleVehicleResult[]
+}
+
+export interface SectionBaselineStatus {
+  taskId: number
+  sceneId: number
+  status: string
+  calibrationStatus?: string
+  source?: string
+  fingerprint?: string
+  metricVersion?: string
+  segmentLabel?: string
+  averageSpeedKph?: number | null
+  sampleCount: number
+  cycleCount: number
+  calibratedAt?: number | null
+  vehicleResults?: SectionCycleVehicleResult[]
+  requestedCycles?: number
+  completedCycles?: number
+  message?: string
 }
 
 export interface SectionControlVehicleSpeed {
@@ -716,6 +773,7 @@ export interface SectionControlSummary {
   totalCommandCount?: number
   totalEffectCount?: number
   simulationSummary?: Record<string, unknown>
+  completedCycleVehicles?: SectionCycleVehicleResult[]
 }
 
 export interface ControlEffects {
@@ -828,6 +886,12 @@ interface ControlSceneRuntimeEnvelope {
 interface SumoRuntimeSettingsEnvelope {
   ok: boolean
   settings?: SumoRuntimeSettings
+  error?: string
+}
+
+interface SectionBaselineEnvelope {
+  ok: boolean
+  baseline?: SectionBaselineStatus
   error?: string
 }
 
@@ -1156,6 +1220,30 @@ export async function fetchControlTaskView(taskId: number, featureKey: string) {
     throw new Error(payload?.error || `控制任务视图接口请求失败: ${response.status}`)
   }
   return payload.view
+}
+
+export async function fetchSectionBaseline(taskId: number) {
+  const response = await apiFetch(`/api/controller/tasks/${taskId}/baseline`, {
+    dedupeKey: `GET /api/controller/tasks/${taskId}/baseline`,
+  })
+  const payload = (await response.json().catch(() => null)) as SectionBaselineEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.baseline) {
+    throw new Error(payload?.error || `区段实测基线读取失败: ${response.status}`)
+  }
+  return payload.baseline
+}
+
+export async function calibrateSectionBaseline(taskId: number, cycleCount: 1 | 3) {
+  const response = await apiFetch(`/api/controller/tasks/${taskId}/baseline/calibrate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cycleCount }),
+  })
+  const payload = (await response.json().catch(() => null)) as SectionBaselineEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.baseline) {
+    throw new Error(payload?.error || `区段实测基线校准失败: ${response.status}`)
+  }
+  return payload.baseline
 }
 
 export async function fetchControlPageView(input: { sceneId?: number | null; activeTaskId?: number | null; query?: string } = {}) {

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import csv
 import importlib.util
 import re
 import statistics
@@ -13,7 +12,6 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 ASSET_ROOT = Path(__file__).resolve().parent / "section_priority_assets"
 ALGORITHM_PATH = ASSET_ROOT / "run_j12_approach_joint_control.py"
-BASELINE_PATH = ASSET_ROOT / "analysis_outputs" / "j12_approach_bus_stats_baseline_current.csv"
 SECTION_DETECTION_EDGES = {"255", "201", "117"}
 
 
@@ -242,6 +240,7 @@ class SectionPrioritySession:
         task_id: int,
         control_run_id: str,
         parameter_values: Optional[Mapping[str, Any]] = None,
+        baseline_profile: Optional[Mapping[str, Any]] = None,
     ) -> None:
         self.scene_id = int(scene_id)
         self.task_id = int(task_id)
@@ -257,7 +256,11 @@ class SectionPrioritySession:
         self.effects: List[Dict[str, Any]] = []
         self.commands: List[Dict[str, Any]] = []
         self.command_ids: set[str] = set()
-        self.baseline_records = self._baseline_records()
+        self.baseline_records = [
+            dict(row)
+            for row in (baseline_profile or {}).get("vehicleResults") or []
+            if isinstance(row, dict)
+        ]
         self.lock = threading.RLock()
 
     def close(self) -> None:
@@ -523,7 +526,7 @@ class SectionPrioritySession:
             max(0, int(row.get("stoppedVehicleCount") if row.get("stoppedVehicleCount") is not None else row.get("stoppedCount") or 0))
             for row in metric_rows
         )
-        baseline_avg = statistics.mean(float(row.get("avg_speed_kph") or 0.0) for row in self.baseline_records) if self.baseline_records else 0.0
+        baseline_avg = statistics.mean(float(row.get("averageSpeedKph") or 0.0) for row in self.baseline_records) if self.baseline_records else 0.0
         completed_speeds = [self._speed_from_effect(row) for row in self.effects]
         priority_avg = statistics.mean(completed_speeds) if completed_speeds else 0.0
         improvement = (priority_avg - baseline_avg) / baseline_avg * 100.0 if baseline_avg and completed_speeds else 0.0
@@ -578,16 +581,10 @@ class SectionPrioritySession:
             },
         }
 
-    def _baseline_records(self) -> List[Dict[str, Any]]:
-        if not BASELINE_PATH.is_file():
-            return []
-        with BASELINE_PATH.open("r", encoding="utf-8-sig", newline="") as handle:
-            return [dict(row) for row in csv.DictReader(handle)]
-
     def _baseline_speed(self, vehicle_id: str) -> float:
-        row = next((item for item in self.baseline_records if str(item.get("vehicle_id") or "") == vehicle_id), None)
+        row = next((item for item in self.baseline_records if str(item.get("vehicleId") or "") == vehicle_id), None)
         try:
-            return float((row or {}).get("avg_speed_kph") or 0.0)
+            return float((row or {}).get("averageSpeedKph") or 0.0)
         except (TypeError, ValueError):
             return 0.0
 
@@ -611,6 +608,7 @@ class SectionPriorityRuntimeManager:
         task_id: int,
         control_run_id: str,
         parameter_values: Optional[Mapping[str, Any]] = None,
+        baseline_profile: Optional[Mapping[str, Any]] = None,
     ) -> SectionPrioritySession:
         session = SectionPrioritySession(
             self.runtime_manager,
@@ -618,6 +616,7 @@ class SectionPriorityRuntimeManager:
             task_id,
             control_run_id,
             parameter_values,
+            baseline_profile,
         )
         with self.lock:
             self.sessions[control_run_id] = session

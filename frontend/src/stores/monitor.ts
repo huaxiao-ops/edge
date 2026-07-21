@@ -58,6 +58,7 @@ import {
 } from '../lib/adapterApi'
 import { fetchPlatformConfig, type PlatformConfig } from '../lib/configApi'
 import {
+  calibrateSectionBaseline as calibrateSectionBaselineRuntime,
   completeControlTask as completeControlTaskRuntime,
   createEmptySignalView,
   createControlTask,
@@ -2793,6 +2794,28 @@ export const useMonitorStore = defineStore('monitor', () => {
     return runControlTaskAction(taskId, 'stop', '控制任务已停止')
   }
 
+  async function calibrateSectionBaseline(taskId: number, cycleCount: 1 | 3) {
+    const task = controlTasks.value.find((item) => item.id === taskId)
+    if (!task) return false
+    setControlTaskBusy(taskId, true)
+    try {
+      const baseline = await calibrateSectionBaselineRuntime(taskId, cycleCount)
+      await refreshControlTaskView(task)
+      showNotice(
+        baseline.status === 'calibrating'
+          ? `正在进行 ${cycleCount} 轮无控制基线校准`
+          : `已安排 ${cycleCount} 轮无控制基线校准，将从下一轮 SUMO 开始`,
+        'info',
+      )
+      return true
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '区段实测基线校准失败。', 'error')
+      return false
+    } finally {
+      setControlTaskBusy(taskId, false)
+    }
+  }
+
   function clearPerceptionTaskState(taskId: number) {
     const nextSnapshots = { ...perceptionSnapshots.value }
     const nextFrames = { ...perceptionFrames.value }
@@ -3577,6 +3600,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     startControlTask,
     completeControlTask,
     stopControlTask,
+    calibrateSectionBaseline,
     advancePhase,
     startClock,
     stopClock,

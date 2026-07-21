@@ -32,6 +32,12 @@ from .section_priority import (
     section_priority_algorithm_entry,
 )
 from .section_priority_runtime_adapter import SectionPriorityRuntimeManager
+from .section_cycle_metrics import (
+    SectionCycleMetricTracker,
+    aggregate_baseline_cycles,
+    build_section_metric_config,
+    compare_control_cycle,
+)
 from .sensor import (
     build_sensor_result_view,
     infer_device_capabilities,
@@ -132,6 +138,7 @@ class PlatformStore:
         self.db_path = db_path
         self.static_root = static_root
         self.upload_root = upload_root
+        self.repo_root = _repo_root(static_root)
         self.database = PlatformDatabase(
             db_path,
             database_url or os.getenv("CLAWTLC_DATABASE_URL", ""),
@@ -149,6 +156,8 @@ class PlatformStore:
             "eventRowsWritten": 0,
         }
         self._cycle_accumulators: Dict[str, Dict[str, Any]] = {}
+        self._section_cycle_trackers: Dict[str, SectionCycleMetricTracker] = {}
+        self._section_metric_configs: Dict[int, Dict[str, Any]] = {}
         self._station_priority_reference_cache: Optional[Dict[str, Any]] = None
         self._sumo_cycle_lock = threading.RLock()
         self._sumo_station_presence: Dict[str, set[str]] = {}
@@ -158,7 +167,7 @@ class PlatformStore:
         self._control_task_locks: Dict[int, threading.RLock] = {}
         self.perception_engine = PerceptionEngine(static_root)
         self.sumo_runtime = SumoRuntimeManager(
-            repo_root=_repo_root(static_root),
+            repo_root=self.repo_root,
             upload_root=upload_root,
             on_persist=self._persist_live_sumo_frame,
             on_status=self._update_live_sumo_status,
@@ -2913,6 +2922,7 @@ class PlatformStore:
             )
         self._maintain_perception_storage(timestamp)
         self._update_cycle_accumulator(run_id, scene_id, vehicles, lane_stats, signals, events, sim_time, timestamp)
+        self._update_section_cycle_tracker(run_id, scene_id, vehicles, sim_time, timestamp)
         with self._storage_metrics_lock:
             self._storage_metrics.update(
                 {
@@ -2976,6 +2986,11 @@ class PlatformStore:
                 continue
             try:
                 runtime = self.get_runtime(int(task.get("id") or 0))
+                if self._is_section_priority_control_task(task, self.get_scene(scene_id)) and str(
+                    runtime.get("sectionCycleMode") or "control"
+                ) == "baseline":
+                    self._update_section_calibration_runtime(task, runtime, frame)
+                    continue
                 self._tick_control_plugin(task, self.get_scene(scene_id) or {}, runtime, frame)
             except Exception as exc:
                 message = "控制任务消费 SUMO 实时帧失败：%s" % exc
@@ -3068,6 +3083,437 @@ class PlatformStore:
         )
         return result if isinstance(result, dict) else {}
 
+    @staticmethod
+    def _section_baseline_profile_id(scene_id: int) -> str:
+        return "section-baseline-scene-%s" % int(scene_id)
+
+    @staticmethod
+    def _section_baseline_request_id(task_id: int) -> str:
+        return "section-baseline-calibration-task-%s" % int(task_id)
+
+    def _section_metric_config(self, scene_id: int, refresh: bool = False) -> Dict[str, Any]:
+        scene_id = int(scene_id)
+        if not refresh and scene_id in self._section_metric_configs:
+            return dict(self._section_metric_configs[scene_id])
+        scene = self.get_scene(scene_id)
+        if not scene:
+            raise ValueError("区段保障任务绑定场景不存在。")
+        config = build_section_metric_config(scene, self.repo_root)
+        self._section_metric_configs[scene_id] = dict(config)
+        return config
+
+    def _section_baseline_profile(self, scene_id: int, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        config = config or self._section_metric_config(scene_id)
+        record = self.get_result_record(self._section_baseline_profile_id(scene_id)) or {}
+        metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
+        if not record:
+            return {"status": "missing", "fingerprint": config.get("fingerprint") or ""}
+        if str(metadata.get("fingerprint") or "") != str(config.get("fingerprint") or ""):
+            return {
+                **metadata,
+                "status": "stale",
+                "fingerprint": config.get("fingerprint") or "",
+                "previousFingerprint": metadata.get("fingerprint") or "",
+                "record": record,
+            }
+        return {**metadata, "status": str(record.get("status") or "completed"), "record": record}
+
+    def _section_baseline_request(self, task_id: int) -> Dict[str, Any]:
+        record = self.get_result_record(self._section_baseline_request_id(task_id)) or {}
+        metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
+        return {**metadata, "record": record, "status": str(record.get("status") or "")} if record else {}
+
+    def section_baseline_status(self, task_id: int) -> Dict[str, Any]:
+        task = self.get_control_task(task_id)
+        if not task:
+            raise ValueError("控制任务不存在。")
+        scene = self.get_scene(int(task.get("sceneId") or 0))
+        if not scene or not self._is_section_priority_control_task(task, scene):
+            raise ValueError("仅区段保障控制任务支持实测基线。")
+        config = self._section_metric_config(int(scene["id"]), refresh=True)
+        profile = self._section_baseline_profile(int(scene["id"]), config)
+        request = self._section_baseline_request(task_id)
+        calibration_status = ""
+        if request and str(request.get("fingerprint") or "") == str(config.get("fingerprint") or ""):
+            request_status = str(request.get("status") or "")
+            calibration_status = request_status
+            if request_status in {"pending", "calibrating"}:
+                status = request_status
+            elif request_status == "invalid" and str(profile.get("status") or "") != "completed":
+                status = "invalid"
+            else:
+                status = str(profile.get("status") or "missing")
+        else:
+            request = {}
+            status = str(profile.get("status") or "missing")
+        return {
+            "taskId": int(task_id),
+            "sceneId": int(scene["id"]),
+            "status": status,
+            "calibrationStatus": calibration_status,
+            "source": "live-no-control" if profile.get("status") == "completed" else "",
+            "fingerprint": config.get("fingerprint") or "",
+            "metricVersion": config.get("metricVersion") or "",
+            "segmentLabel": config.get("segmentLabel") or "J11-J12",
+            "averageSpeedKph": profile.get("averageSpeedKph"),
+            "sampleCount": int(profile.get("sampleCount") or 0),
+            "cycleCount": int(profile.get("cycleCount") or 0),
+            "calibratedAt": profile.get("calibratedAt"),
+            "vehicleResults": profile.get("vehicleResults") or [],
+            "requestedCycles": int(request.get("requestedCycles") or 0),
+            "completedCycles": int(request.get("completedCycles") or 0),
+            "message": request.get("message") or profile.get("message") or "",
+        }
+
+    def request_section_baseline_calibration(
+        self,
+        task_id: int,
+        cycle_count: int = 1,
+        *,
+        automatic: bool = False,
+    ) -> Dict[str, Any]:
+        task = self.get_control_task(task_id)
+        if not task:
+            raise ValueError("控制任务不存在。")
+        scene = self.get_scene(int(task.get("sceneId") or 0))
+        if not scene or not self._is_section_priority_control_task(task, scene):
+            raise ValueError("仅区段保障控制任务支持实测基线校准。")
+        if int(cycle_count) not in {1, 3}:
+            raise ValueError("基线校准仅支持 1 轮或 3 轮。")
+        runtime = self.get_runtime(task_id)
+        if not self._control_task_is_running(task, runtime):
+            raise ValueError("请先启动区段保障控制任务，再安排下一轮基线校准。")
+        current = self._section_baseline_request(task_id)
+        if str(current.get("status") or "") == "calibrating":
+            return self.section_baseline_status(task_id)
+        config = self._section_metric_config(int(scene["id"]), refresh=True)
+        record = self.upsert_result_record(
+            {
+                "resultId": self._section_baseline_request_id(task_id),
+                "kind": "section-baseline-calibration",
+                "sceneId": int(scene["id"]),
+                "taskId": int(task_id),
+                "status": "pending",
+                "summary": "区段实测基线已安排在下一轮完整 SUMO cycle。",
+                "metadata": {
+                    "fingerprint": config.get("fingerprint") or "",
+                    "metricVersion": config.get("metricVersion") or "",
+                    "requestedCycles": int(cycle_count),
+                    "completedCycles": 0,
+                    "cycleRunIds": [],
+                    "automatic": bool(automatic),
+                    "requestedAt": now_ms(),
+                    "message": "等待当前 cycle 完成，下一轮将关闭区段控制并校准基线。",
+                },
+            }
+        )
+        runtime["baselineStatus"] = "pending"
+        runtime["runMessage"] = "实测基线已排队，将在下一轮 SUMO 开始校准。"
+        self._save_runtime(runtime)
+        return self.section_baseline_status(task_id)
+
+    def _ensure_section_baseline_request(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        status = self.section_baseline_status(int(task.get("id") or 0))
+        if status.get("status") in {"missing", "stale", "invalid"}:
+            return self.request_section_baseline_calibration(int(task.get("id") or 0), 1, automatic=True)
+        return status
+
+    def _running_section_task_for_scene(self, scene_id: int) -> Optional[Dict[str, Any]]:
+        scene = self.get_scene(scene_id)
+        for task in self.list_control_tasks(scene_id):
+            if str(task.get("status") or "") == "running" and self._is_section_priority_control_task(task, scene):
+                return task
+        return None
+
+    def _update_section_cycle_tracker(
+        self,
+        run_id: str,
+        scene_id: int,
+        vehicles: List[Dict[str, Any]],
+        sim_time_s: float,
+        timestamp: int,
+    ) -> None:
+        task = self._running_section_task_for_scene(scene_id)
+        if not task:
+            return
+        runtime = self.get_runtime(int(task.get("id") or 0))
+        mode = str(runtime.get("sectionCycleMode") or "control")
+        tracker = self._section_cycle_trackers.get(run_id)
+        if tracker is None:
+            tracker = SectionCycleMetricTracker(
+                run_id=run_id,
+                scene_id=scene_id,
+                task_id=int(task.get("id") or 0),
+                mode=mode,
+                config=self._section_metric_config(scene_id),
+                started_at=timestamp,
+            )
+            self._section_cycle_trackers[run_id] = tracker
+        tracker.update(vehicles, sim_time_s)
+
+    def _latest_section_control_cycle(self, task_id: int, fingerprint: str) -> Dict[str, Any]:
+        for record in self.list_result_records(task_id=task_id, kind="section-control-cycle", limit=20):
+            metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
+            if record.get("status") == "completed" and str(metadata.get("fingerprint") or "") == fingerprint:
+                return {"record": record, **metadata}
+        return {}
+
+    def _finalize_section_cycle(
+        self,
+        scene_id: int,
+        run_id: str,
+        reason: str,
+        stopped_at: int,
+    ) -> Dict[str, Any]:
+        tracker = self._section_cycle_trackers.pop(run_id, None)
+        if not tracker:
+            return {}
+        cycle = tracker.finalize(reason, stopped_at)
+        kind = "section-baseline-cycle" if tracker.mode == "baseline" else "section-control-cycle"
+        result_id = "%s:%s" % (kind, run_id)
+        if tracker.mode == "baseline":
+            request = self._section_baseline_request(tracker.task_id)
+            request_status = str(request.get("status") or "")
+            if request_status != "calibrating":
+                return cycle
+            self.upsert_result_record(
+                {
+                    "resultId": result_id,
+                    "kind": kind,
+                    "sceneId": scene_id,
+                    "taskId": tracker.task_id,
+                    "status": cycle["status"],
+                    "summary": "J11-J12 无控制基线 cycle：%s" % cycle["status"],
+                    "metadata": cycle,
+                }
+            )
+            if cycle["status"] != "completed":
+                self.upsert_result_record(
+                    {
+                        "resultId": self._section_baseline_request_id(tracker.task_id),
+                        "kind": "section-baseline-calibration",
+                        "sceneId": scene_id,
+                        "taskId": tracker.task_id,
+                        "status": "invalid",
+                        "summary": "基线校准轮不完整，未覆盖已有基线。",
+                        "metadata": {
+                            **request,
+                            "status": None,
+                            "record": None,
+                            "message": "目标公交未全部完成，基线校准无效。",
+                            "invalidRunId": run_id,
+                        },
+                    }
+                )
+                return cycle
+            cycle_run_ids = [str(item) for item in request.get("cycleRunIds") or []]
+            if run_id not in cycle_run_ids:
+                cycle_run_ids.append(run_id)
+            completed_cycles = len(cycle_run_ids)
+            requested_cycles = max(1, int(request.get("requestedCycles") or 1))
+            if completed_cycles < requested_cycles:
+                self.upsert_result_record(
+                    {
+                        "resultId": self._section_baseline_request_id(tracker.task_id),
+                        "kind": "section-baseline-calibration",
+                        "sceneId": scene_id,
+                        "taskId": tracker.task_id,
+                        "status": "calibrating",
+                        "summary": "区段实测基线校准中。",
+                        "metadata": {
+                            **request,
+                            "status": None,
+                            "record": None,
+                            "cycleRunIds": cycle_run_ids,
+                            "completedCycles": completed_cycles,
+                            "message": "已完成 %s/%s 个无控制 cycle。" % (completed_cycles, requested_cycles),
+                        },
+                    }
+                )
+                return cycle
+            baseline_cycles = []
+            for cycle_run_id in cycle_run_ids:
+                record = self.get_result_record("section-baseline-cycle:%s" % cycle_run_id) or {}
+                metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
+                if record.get("status") == "completed":
+                    baseline_cycles.append(metadata)
+            aggregate = aggregate_baseline_cycles(baseline_cycles)
+            profile_metadata = {
+                **aggregate,
+                "fingerprint": cycle.get("fingerprint") or "",
+                "metricVersion": cycle.get("metricVersion") or "",
+                "calibratedAt": stopped_at,
+                "cycleRunIds": cycle_run_ids,
+                "message": "基线来自 %s 个完整无控制 SUMO cycle。" % len(baseline_cycles),
+            }
+            self.upsert_result_record(
+                {
+                    "resultId": self._section_baseline_profile_id(scene_id),
+                    "kind": "section-baseline",
+                    "sceneId": scene_id,
+                    "taskId": tracker.task_id,
+                    "status": "completed",
+                    "summary": "J11-J12 实测基线 %.3f km/h" % float(aggregate.get("averageSpeedKph") or 0.0),
+                    "metadata": profile_metadata,
+                }
+            )
+            self.upsert_result_record(
+                {
+                    "resultId": self._section_baseline_request_id(tracker.task_id),
+                    "kind": "section-baseline-calibration",
+                    "sceneId": scene_id,
+                    "taskId": tracker.task_id,
+                    "status": "completed",
+                    "summary": "区段实测基线校准完成。",
+                    "metadata": {**request, **profile_metadata, "status": None, "record": None, "completedCycles": completed_cycles},
+                }
+            )
+            return cycle
+        profile = self._section_baseline_profile(scene_id, dict(tracker.config))
+        comparison = compare_control_cycle(cycle, profile) if profile.get("status") == "completed" else {}
+        expected = int(cycle.get("expectedBusCount") or 0)
+        paired = int(comparison.get("pairedSampleCount") or 0)
+        valid = cycle.get("status") == "completed" and expected > 0 and paired == expected
+        cycle = {**cycle, **comparison, "status": "completed" if valid else "invalid"}
+        self.upsert_result_record(
+            {
+                "resultId": result_id,
+                "kind": kind,
+                "sceneId": scene_id,
+                "taskId": tracker.task_id,
+                "status": cycle["status"],
+                "summary": "J11-J12 控制 cycle：%s" % cycle["status"],
+                "metadata": cycle,
+            }
+        )
+        return cycle
+
+    def _next_section_cycle_mode(self, task: Dict[str, Any], next_run_id: str) -> str:
+        request = self._section_baseline_request(int(task.get("id") or 0))
+        if str(request.get("status") or "") not in {"pending", "calibrating"}:
+            return "control"
+        self.upsert_result_record(
+            {
+                "resultId": self._section_baseline_request_id(int(task.get("id") or 0)),
+                "kind": "section-baseline-calibration",
+                "sceneId": int(task.get("sceneId") or 0),
+                "taskId": int(task.get("id") or 0),
+                "status": "calibrating",
+                "summary": "区段实测基线校准中。",
+                "metadata": {
+                    **request,
+                    "status": None,
+                    "record": None,
+                    "currentRunId": next_run_id,
+                    "message": "当前 cycle 不下发区段控制命令，仅采集 J11-J12 基线。",
+                },
+            }
+        )
+        return "baseline"
+
+    def _decorate_section_summary(
+        self,
+        task: Dict[str, Any],
+        runtime: Dict[str, Any],
+        summary: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        scene_id = int(task.get("sceneId") or 0)
+        config = self._section_metric_config(scene_id)
+        baseline = self.section_baseline_status(int(task.get("id") or 0))
+        tracker = self._section_cycle_trackers.get(str(runtime.get("perceptionRunId") or ""))
+        progress = tracker.progress() if tracker else {"expectedBusCount": 0, "completedBusCount": 0}
+        last_cycle = self._latest_section_control_cycle(int(task.get("id") or 0), str(config.get("fingerprint") or ""))
+        last_cycle_view = {key: value for key, value in last_cycle.items() if key != "record"}
+        metrics = summary.get("metrics") if isinstance(summary.get("metrics"), dict) else {}
+        cycle_mode = str(runtime.get("sectionCycleMode") or "control")
+        metrics.update(
+            {
+                "baselineStatus": baseline.get("status") or "missing",
+                "baselineCalibrationStatus": baseline.get("calibrationStatus") or "",
+                "baselineSource": baseline.get("source") or "",
+                "baselineCalibratedAt": baseline.get("calibratedAt"),
+                "baselineCycleCount": int(baseline.get("cycleCount") or 0),
+                "baselineRequestedCycles": int(baseline.get("requestedCycles") or 0),
+                "baselineCompletedCycles": int(baseline.get("completedCycles") or 0),
+                "baselineMessage": baseline.get("message") or "",
+                "baselineAvgKph": float(baseline.get("averageSpeedKph") or 0.0),
+                "baselineCompleted": int(baseline.get("sampleCount") or 0),
+                "priorityAvgKph": float(last_cycle_view.get("controlAverageSpeedKph") or 0.0),
+                "improvementPct": float(last_cycle_view.get("improvementPct") or 0.0),
+                "priorityCompleted": int(progress.get("completedBusCount") or 0),
+                "expectedBusCount": int(progress.get("expectedBusCount") or 0),
+                "completedBusCount": int(progress.get("completedBusCount") or 0),
+                "cycleResultStatus": "calibrating" if cycle_mode == "baseline" else "calculating",
+                "lastCompletedCycle": last_cycle_view or None,
+            }
+        )
+        summary["metrics"] = metrics
+        summary["completedCycleVehicles"] = last_cycle_view.get("vehicleResults") or []
+        summary["runStatus"] = "calibrating-baseline" if cycle_mode == "baseline" else summary.get("runStatus") or "running"
+        return summary
+
+    def _update_section_calibration_runtime(
+        self,
+        task: Dict[str, Any],
+        runtime: Dict[str, Any],
+        frame: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        lane_rows = [dict(row) for row in frame.get("laneStats") or [] if isinstance(row, dict)]
+        segment_rows = [row for row in lane_rows if str(row.get("segment") or "") == "J11-J12"]
+        metric_rows = segment_rows or [
+            row for row in lane_rows if str(row.get("laneId") or "").split("_", 1)[0] in {"255", "201", "117"}
+        ]
+        vehicle_count = sum(int(row.get("vehicleCount") or 0) for row in metric_rows)
+        weighted_speed = sum(
+            int(row.get("vehicleCount") or 0) * float(row.get("averageSpeedKph") or 0.0) for row in metric_rows
+        )
+        summary = {
+            "taskId": task.get("id"),
+            "sceneId": task.get("sceneId"),
+            "currentSimTimeS": float(frame.get("simTimeS") or 0.0),
+            "simTimeS": float(frame.get("simTimeS") or 0.0),
+            "source": "platform-section-baseline-calibration",
+            "sourceLabel": "平台持续感知 · J11-J12 无控制基线校准",
+            "scope": "J11-J12 实测区段（255 -> 117）",
+            "strategy": "无控制基线",
+            "runStatus": "calibrating-baseline",
+            "commands": [],
+            "effects": [],
+            "allCommands": [],
+            "allEffects": [],
+            "currentVehicleSpeeds": [],
+            "currentLaneSpeeds": lane_rows,
+            "metrics": {
+                "segment": "J11_to_J12",
+                "segmentLabel": "J11-J12",
+                "approach": "J12 approach",
+                "selectedStrategy": "无控制基线",
+                "fixedExtensionS": 0,
+                "currentAverageSpeedKph": round(weighted_speed / vehicle_count, 3) if vehicle_count else 0.0,
+                "currentVehicleCount": vehicle_count,
+                "currentQueueVehicleCount": sum(int(row.get("queueVehicleCount", row.get("queueCount", 0)) or 0) for row in metric_rows),
+                "currentStoppedVehicleCount": sum(int(row.get("stoppedVehicleCount", row.get("stoppedCount", 0)) or 0) for row in metric_rows),
+            },
+        }
+        summary = self._decorate_section_summary(task, runtime, summary)
+        timestamp = int(frame.get("timestamp") or now_ms())
+        runtime.update(
+            {
+                "status": "running",
+                "updatedAt": timestamp,
+                "cursor": int(frame.get("sequence") or 0),
+                "latestFrame": {"timestamp": timestamp, "simTimeS": frame.get("simTimeS") or 0, "summary": {"sectionControl": summary}},
+                "source": "section-baseline-calibration",
+                "error": "",
+                "controlCommand": {},
+                "currentSimTimeS": float(frame.get("simTimeS") or 0.0),
+                "runStatus": "calibrating-baseline",
+                "runMessage": "当前 SUMO cycle 正在采集无控制基线，不下发控制命令。",
+            }
+        )
+        self._save_runtime(runtime)
+        return runtime
+
     def _rollover_live_sumo_cycle(
         self,
         scene_id: int,
@@ -3088,6 +3534,17 @@ class PlatformStore:
                 return False
             now = now_ms()
             task_ids = sorted(int(task.get("id") or 0) for task in running_tasks if task.get("id"))
+            self._finalize_section_cycle(scene_id, run_id, reason, now)
+            running_control_tasks = [
+                task
+                for task in self.list_control_tasks(scene_id)
+                if str(task.get("status") or "") == "running"
+            ]
+            next_section_modes = {
+                int(task.get("id") or 0): self._next_section_cycle_mode(task, next_run_id)
+                for task in running_control_tasks
+                if self._is_section_priority_control_task(task, scene)
+            }
             message = (
                 "目标公交已全部完成，自动开始下一轮 SUMO。"
                 if reason == "target-buses-completed"
@@ -3159,22 +3616,27 @@ class PlatformStore:
                     }
                 )
                 self._save_runtime(runtime)
-            for task in self.list_control_tasks():
-                if int(task.get("sceneId") or 0) != scene_id or str(task.get("status") or "") != "running":
-                    continue
+            for task in running_control_tasks:
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 old_control_run_id = str(runtime.get("controlRunId") or "")
                 self.station_priority_runtime.stop(old_control_run_id)
                 self.section_priority_runtime.stop(old_control_run_id)
-                control_key = "sectionControl" if self._is_section_priority_control_task(task, scene) else "stationControl"
+                is_section = self._is_section_priority_control_task(task, scene)
+                next_mode = next_section_modes.get(int(task.get("id") or 0), "control")
+                next_message = (
+                    "下一轮正在采集 J11-J12 无控制实测基线，不下发区段控制命令。"
+                    if is_section and next_mode == "baseline"
+                    else message
+                )
+                control_key = "sectionControl" if is_section else "stationControl"
                 latest_frame = dict(runtime.get("latestFrame") or {})
                 summary = dict(latest_frame.get("summary") or {})
                 control_summary = dict(summary.get(control_key) or {})
                 control_summary.update(
                     {
-                        "runStatus": "waiting",
+                        "runStatus": "calibrating-baseline" if is_section and next_mode == "baseline" else "waiting",
                         "perceptionRunId": next_run_id,
-                        "message": message,
+                        "message": next_message,
                     }
                 )
                 summary[control_key] = control_summary
@@ -3194,8 +3656,10 @@ class PlatformStore:
                         "perceptionAgeMs": 0,
                         "lastPerceptionFrameAt": now,
                         "waitingSince": now,
-                        "runStatus": "waiting",
-                        "runMessage": message,
+                        "runStatus": "calibrating-baseline" if is_section and next_mode == "baseline" else "waiting",
+                        "runMessage": next_message,
+                        "sectionCycleMode": next_mode if is_section else runtime.get("sectionCycleMode"),
+                        "baselineStatus": "calibrating" if is_section and next_mode == "baseline" else runtime.get("baselineStatus"),
                     }
                 )
                 self._save_runtime(runtime)
@@ -3509,6 +3973,7 @@ class PlatformStore:
             )
             self._save_runtime(runtime)
         if status in {"done", "error", "stopped"}:
+            self._finalize_section_cycle(scene_id, run_id, status, now)
             self.station_priority_runtime.stop_scene(scene_id)
             self.section_priority_runtime.stop_scene(scene_id)
 
@@ -4189,6 +4654,7 @@ class PlatformStore:
         stream = self._refresh_sumo_perception_stream(scene, stream)
         control_run_id = "section-control-%s-%s" % (task.get("id"), now)
         parameter_values = self._station_priority_parameter_values(task, binding)
+        baseline_profile = self._section_baseline_profile(int(scene.get("id") or 0))
         runtime = {
             "taskId": task.get("id"),
             "status": "running",
@@ -4209,6 +4675,8 @@ class PlatformStore:
             "perceptionRunId": stream.get("runId"),
             "currentSimTimeS": float(stream.get("simTimeS") or 0),
             "runStatus": "running",
+            "sectionCycleMode": "control",
+            "baselineStatus": baseline_profile.get("status") or "missing",
         }
         try:
             self.section_priority_runtime.start(
@@ -4216,7 +4684,11 @@ class PlatformStore:
                 int(task.get("id") or 0),
                 control_run_id,
                 parameter_values,
+                {},
             )
+            self._save_runtime(runtime)
+            baseline_status = self._ensure_section_baseline_request(task)
+            runtime["baselineStatus"] = baseline_status.get("status") or runtime.get("baselineStatus")
             self._save_runtime(runtime)
             return self._tick_section_priority_control_task(task, scene, runtime)
         except Exception as exc:
@@ -4260,6 +4732,7 @@ class PlatformStore:
                 int(task.get("id") or 0),
                 control_run_id,
                 self._station_priority_parameter_values(task, binding),
+                {},
             )
             runtime.update(
                 {
@@ -4279,6 +4752,8 @@ class PlatformStore:
         summary = dict(result.get("summary") or {})
         summary["perceptionRunId"] = stream.get("runId")
         summary["controlRunId"] = control_run_id
+        runtime["perceptionRunId"] = stream.get("runId")
+        summary = self._decorate_section_summary(task, runtime, summary)
         primary = self._mirror_section_algorithm_signal_commands(task, runtime.get("binding") or {}, result.get("commands") or [])
         current_sim_time = float(snapshot.get("simTimeS") or 0.0)
         latest_frame = {

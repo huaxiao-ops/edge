@@ -160,6 +160,23 @@ def register_control_routes(
             return error(str(exc), 400)
         return ok(**result)
 
+    @bp.get("/api/controller/tasks/<int:task_id>/baseline")
+    def section_control_baseline(task_id: int):
+        try:
+            baseline = store.section_baseline_status(task_id)
+        except ValueError as exc:
+            return error(str(exc), 400)
+        return ok(baseline=baseline)
+
+    @bp.post("/api/controller/tasks/<int:task_id>/baseline/calibrate")
+    def calibrate_section_control_baseline(task_id: int):
+        payload = request.get_json(silent=True) or {}
+        try:
+            baseline = store.request_section_baseline_calibration(task_id, int(payload.get("cycleCount") or 1))
+        except ValueError as exc:
+            return error(str(exc), 400)
+        return ok(baseline=baseline)
+
     @bp.get("/api/control/tasks/<int:task_id>/view")
     @bp.get("/api/controller/tasks/<int:task_id>/view")
     def control_task_runtime_view(task_id: int):

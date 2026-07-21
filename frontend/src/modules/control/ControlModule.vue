@@ -160,6 +160,12 @@ function deleteTask(taskId: number, name: string) {
   void store.removeTask('control', taskId)
 }
 
+function calibrateSectionBaseline(cycleCount: 1 | 3) {
+  const taskId = activeControlTask.value?.id
+  if (!taskId) return
+  void store.calibrateSectionBaseline(taskId, cycleCount)
+}
+
 function handleRuntimeMapFrame(frame: SumoRuntimeFrame) {
   if (frame.sceneId !== activeControlTask.value?.sceneId) return
   runtimeMapFrame.value = frame
@@ -485,7 +491,9 @@ onBeforeUnmount(() => {
                   :section-control="sectionControl"
                   :active-cue="synchronizedControlCue"
                   :task-id="activeControlTask?.id"
+                  :baseline-busy="Boolean(activeControlTask?.id && controlTaskBusy[activeControlTask.id])"
                   @set-frame="store.setLiveFrameIndex"
+                  @calibrate-baseline="calibrateSectionBaseline"
                 />
               </div>
             </div>

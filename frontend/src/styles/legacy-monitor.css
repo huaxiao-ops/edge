@@ -7134,9 +7134,15 @@ button.task-card-main {
 
 .section-baseline-compare-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.section-baseline-compare-head > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .section-baseline-compare-head strong {
@@ -7148,6 +7154,40 @@ button.task-card-main {
   color: #496b79;
   font-size: 0.64rem;
   font-weight: 700;
+}
+
+.section-baseline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.section-baseline-actions .section-baseline-status {
+  color: #16556d;
+  font-size: 0.62rem;
+}
+
+.section-baseline-actions button {
+  min-height: 25px;
+  padding: 3px 7px;
+  border: 1px solid #2a7897;
+  border-radius: 4px;
+  color: #effcff;
+  background: #11627f;
+  font-size: 0.62rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.section-baseline-actions button:hover:not(:disabled) {
+  background: #087ba2;
+}
+
+.section-baseline-actions button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 .section-baseline-compare-grid {
@@ -7197,6 +7237,32 @@ button.task-card-main {
 
 .section-baseline-compare-grid article.negative strong {
   color: #8a3f1e;
+}
+
+.section-baseline-note {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #274f61;
+  font-size: 0.63rem;
+}
+
+.section-baseline-note small {
+  color: #587583;
+  white-space: nowrap;
+}
+
+.section-cycle-comparison-table {
+  max-height: 180px;
+  border: 1px solid #aac3ce;
+}
+
+.section-cycle-comparison-table td.good {
+  color: #79e3af;
+}
+
+.section-cycle-comparison-table td.warn {
+  color: #ffc18a;
 }
 
 .section-cumulative-summary {
@@ -7553,6 +7619,15 @@ button.task-card-main {
   .bus-priority-kpis.flow.section-live-kpis,
   .section-baseline-compare-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .section-baseline-compare-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .section-baseline-actions {
+    justify-content: flex-start;
   }
 
   .runtime-map-card .sense-visual-card-head {
