@@ -53,6 +53,33 @@ const stationEffectRows = computed(() => {
   if (stationResultScope.value === 'all' && allEffectRows.value.length) return allEffectRows.value
   return props.stationControl?.effects ?? props.effectRows
 })
+const stationEffectsUseHeadway = computed(() =>
+  stationEffectRows.value.some(
+    (row) => typeof row.expectedHeadwayS === 'number' || typeof row.actualHeadwayS === 'number',
+  ),
+)
+
+function stationEffectStatus(row: StationControlEffectRow) {
+  const hasFinalResult =
+    typeof row.actualHeadwayS === 'number' ||
+    typeof row.actualDownstreamArrivalSimTimeS === 'number' ||
+    Boolean(row.actualDownstreamArrivalTime)
+  const result = String(row.result || '').trim()
+  if (result && result !== '待复核') return result
+  if (!hasFinalResult) return '评估中'
+  return row.effective ? '有效' : '未恢复'
+}
+
+function stationEffectTone(row: StationControlEffectRow) {
+  const status = stationEffectStatus(row)
+  if (status === '有效') return 'good'
+  if (status === '评估中') return 'normal'
+  return 'warn'
+}
+
+function headwayText(value: number | null | undefined, pendingText: string) {
+  return typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(1)}s` : pendingText
+}
 const currentClassificationCount = computed(
   () => props.stationControl?.currentClassificationCount ?? props.stationControl?.classifications?.length ?? 0,
 )
@@ -434,28 +461,28 @@ function isActiveBus(value?: string) {
             <thead>
               <tr>
                 <th>车辆ID</th>
-                <th>预计到达下游站时间</th>
-                <th>实际到达时间</th>
-                <th>优化时间</th>
-                <th>优化有效</th>
+                <th>{{ stationEffectsUseHeadway ? '预计控制后时距' : '预计到达下游站时间' }}</th>
+                <th>{{ stationEffectsUseHeadway ? '实际控制后时距' : '实际到达时间' }}</th>
+                <th>{{ stationEffectsUseHeadway ? '预测偏差' : '优化时间' }}</th>
+                <th>评估状态</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="row in stationEffectRows" :key="`${row.commandId}-${row.busId}`">
                 <td><span class="control-candidate-id">{{ row.busId }}</span></td>
                 <td>
-                  {{ row.expectedDownstreamArrivalTime ?? '-' }}
-                  <small>{{ row.downstreamStationName || 'J9下游虚拟站' }}</small>
+                  {{ stationEffectsUseHeadway ? headwayText(row.expectedHeadwayS, '算法未提供') : (row.expectedDownstreamArrivalTime ?? '-') }}
+                  <small>{{ stationEffectsUseHeadway ? '算法预测值' : (row.downstreamStationName || 'J9下游虚拟站') }}</small>
                 </td>
                 <td>
-                  {{ row.actualDownstreamArrivalTime ?? '-' }}
-                  <small>车辆到达后生成</small>
+                  {{ stationEffectsUseHeadway ? headwayText(row.actualHeadwayS, '评估中') : (row.actualDownstreamArrivalTime ?? '-') }}
+                  <small>{{ stationEffectsUseHeadway ? '目标区间 150-210s' : '车辆到达后生成' }}</small>
                 </td>
                 <td>
                   {{ row.optimizationTime ?? '-' }}
                 </td>
                 <td>
-                  <span class="control-candidate-tone" :class="row.effective ? 'good' : 'warn'">{{ row.effective ? '有效' : '待复核' }}</span>
+                  <span class="control-candidate-tone" :class="stationEffectTone(row)">{{ stationEffectStatus(row) }}</span>
                   <small>{{ row.evidence }}</small>
                 </td>
               </tr>
@@ -730,28 +757,28 @@ function isActiveBus(value?: string) {
         <thead>
           <tr>
             <th>车辆ID</th>
-            <th>预计到达下游站时间</th>
-            <th>实际到达时间</th>
-            <th>优化时间</th>
-            <th>优化有效</th>
+            <th>{{ stationEffectsUseHeadway ? '预计控制后时距' : '预计到达下游站时间' }}</th>
+            <th>{{ stationEffectsUseHeadway ? '实际控制后时距' : '实际到达时间' }}</th>
+            <th>{{ stationEffectsUseHeadway ? '预测偏差' : '优化时间' }}</th>
+            <th>评估状态</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="row in effectRows" :key="`${row.commandId}-${row.busId}`">
             <td><span class="control-candidate-id">{{ row.busId }}</span></td>
             <td>
-              {{ row.expectedDownstreamArrivalTime ?? '-' }}
-              <small>{{ row.downstreamStationName || 'J9下游虚拟站' }}</small>
+              {{ stationEffectsUseHeadway ? headwayText(row.expectedHeadwayS, '算法未提供') : (row.expectedDownstreamArrivalTime ?? '-') }}
+              <small>{{ stationEffectsUseHeadway ? '算法预测值' : (row.downstreamStationName || 'J9下游虚拟站') }}</small>
             </td>
             <td>
-              {{ row.actualDownstreamArrivalTime ?? '-' }}
-              <small>车辆到达后生成</small>
+              {{ stationEffectsUseHeadway ? headwayText(row.actualHeadwayS, '评估中') : (row.actualDownstreamArrivalTime ?? '-') }}
+              <small>{{ stationEffectsUseHeadway ? '目标区间 150-210s' : '车辆到达后生成' }}</small>
             </td>
             <td>
               {{ row.optimizationTime ?? '-' }}
             </td>
             <td>
-              <span class="control-candidate-tone" :class="row.effective ? 'good' : 'warn'">{{ row.effective ? '有效' : '待复核' }}</span>
+              <span class="control-candidate-tone" :class="stationEffectTone(row)">{{ stationEffectStatus(row) }}</span>
               <small>{{ row.evidence }}</small>
             </td>
           </tr>

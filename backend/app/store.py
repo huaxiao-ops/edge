@@ -4486,6 +4486,7 @@ class PlatformStore:
             command = command_by_pair.get(pair_id) or {}
             expected = self._optional_float(record.get("expected_headway_after_control_s"))
             recovered = 150.0 <= actual <= 210.0
+            prediction_delta = abs(actual - expected) if expected is not None else None
             effects.append(
                 {
                     "commandId": command.get("commandId") or "",
@@ -4498,8 +4499,8 @@ class PlatformStore:
                     "commandSummary": command.get("command") or "仅监测",
                     "expectedHeadwayS": expected,
                     "actualHeadwayS": actual,
-                    "optimizationSeconds": round(abs(actual - expected), 1) if expected is not None else 0.0,
-                    "optimizationTime": "时距 %.1fs" % actual,
+                    "optimizationSeconds": round(prediction_delta, 1) if prediction_delta is not None else None,
+                    "optimizationTime": "偏差 %.1fs" % prediction_delta if prediction_delta is not None else "无预测基准",
                     "effective": recovered,
                     "result": "有效" if recovered else "未恢复",
                     "evidence": "两车均到达下游站，实际时距 %.1fs%s。" % (
@@ -5457,7 +5458,7 @@ class PlatformStore:
             if classification == "early":
                 queue_after = queue_before
                 speed_after = "0.0km/h 驻站"
-                result_text = "有效" if effective else "待复核"
+                result_text = "有效" if effective else "未恢复"
                 evidence = "车辆已到达J9下游虚拟站，驻站等待%s，预计到达%s，实际到达%s，优化%s。" % (
                     "%ss" % int(command.get("holdSeconds") or 0),
                     self._sim_time_text(expected_downstream_arrival),
@@ -5466,7 +5467,7 @@ class PlatformStore:
                 )
             elif classification == "late":
                 speed_after = "%.1fkm/h 引导" % float(command.get("targetSpeedKph") or max(base_speed + requested_seconds * 0.55, base_speed))
-                result_text = "有效" if effective else "待复核"
+                result_text = "有效" if effective else "未恢复"
                 evidence = "车辆已到达J9下游虚拟站，绿延%s并速度引导至%s，预计到达%s，实际到达%s，优化%s。" % (
                     "+%ss" % requested_seconds,
                     speed_after,

@@ -477,11 +477,13 @@ export interface StationControlEffectRow {
   classification?: 'on_time' | 'early' | 'late'
   classificationLabel?: string
   commandSummary?: string
+  expectedHeadwayS?: number | null
+  actualHeadwayS?: number | null
   expectedDownstreamArrivalSimTimeS?: number
   actualDownstreamArrivalSimTimeS?: number
   expectedDownstreamArrivalTime?: string
   actualDownstreamArrivalTime?: string
-  optimizationSeconds?: number
+  optimizationSeconds?: number | null
   optimizationTime?: string
   enterSimTimeS?: number
   leaveSimTimeS?: number

@@ -417,6 +417,34 @@ def test_original_compensation_cycle() -> None:
     assert executor.pending_recovery_s == 0.0
 
 
+def test_station_effect_status_uses_completed_headway() -> None:
+    store = PlatformStore.__new__(PlatformStore)
+    effects = store._station_priority_algorithm_effects(
+        {
+            "pairRecords": [
+                {
+                    "pair_id": "pair_04",
+                    "rear_bus_id": "v3_target_bus_05",
+                    "expected_headway_after_control_s": 172.0,
+                    "actual_headway_after_control_s": 180.0,
+                },
+                {
+                    "pair_id": "pair_05",
+                    "rear_bus_id": "v3_target_bus_06",
+                    "actual_headway_after_control_s": 140.0,
+                },
+            ]
+        },
+        [],
+        [],
+    )
+    assert effects[0]["result"] == "有效"
+    assert effects[0]["optimizationTime"] == "偏差 8.0s"
+    assert effects[1]["result"] == "未恢复"
+    assert effects[1]["optimizationSeconds"] is None
+    assert effects[1]["optimizationTime"] == "无预测基准"
+
+
 if __name__ == "__main__":
     test_projector_contract()
     test_extension_gate_and_idempotency()
@@ -424,4 +452,5 @@ if __name__ == "__main__":
     test_runtime_command_view_contract()
     test_current_classification_only_keeps_active_rear_bus()
     test_original_compensation_cycle()
+    test_station_effect_status_uses_completed_headway()
     print("station priority runtime adapter tests passed")
