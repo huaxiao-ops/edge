@@ -10,9 +10,9 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.adapter import AdapterService
 from app.roadnet_asset import build_uploaded_roadnet_asset
 from app.scene_map import build_scene_map_config, validate_spatial_binding
-from app.adapter import AdapterService
 
 
 class SceneMapContractTest(unittest.TestCase):
@@ -23,7 +23,11 @@ class SceneMapContractTest(unittest.TestCase):
             @staticmethod
             def get_sumo_runtime_map_config(scene_id: int) -> dict:
                 outer.assertEqual(scene_id, 9)
-                return {"webMap": {"lanesUrl": "/runtime/lanes.geojson", "bounds": [-1, -1, 1, 1]}}
+                return {
+                    "webMap": {"lanesUrl": "/runtime/lanes.geojson", "bounds": [-1, -1, 1, 1]},
+                    "junctions": [{"junctionId": "J9", "position": {"lng": 0, "lat": 0}}],
+                    "stations": [{"stationId": "stop-1", "position": {"lng": 0.5, "lat": 0}}],
+                }
 
         asset = {"key": "legacy-sumo", "laneLines": []}
         service = AdapterService.__new__(AdapterService)
@@ -31,6 +35,8 @@ class SceneMapContractTest(unittest.TestCase):
         merged = service._scene_map_roadnet_asset(9, asset)
 
         self.assertEqual(merged["webMap"]["lanesUrl"], "/runtime/lanes.geojson")
+        self.assertEqual(merged["runtimeJunctions"][0]["junctionId"], "J9")
+        self.assertEqual(merged["runtimeStations"][0]["stationId"], "stop-1")
         self.assertNotIn("webMap", asset)
 
     def test_wgs84_geojson_keeps_source_coordinates(self) -> None:
@@ -80,6 +86,7 @@ class SceneMapContractTest(unittest.TestCase):
         self.assertEqual(config["coordinateReference"]["kind"], "local")
         self.assertEqual(config["displayTransform"]["type"], "affine")
         self.assertTrue(config["sources"]["roads"]["features"])
+        self.assertEqual(config["capabilities"]["nodeDisplayMode"], "always")
 
     def test_legacy_asset_is_wrapped_without_fake_devices(self) -> None:
         asset = {
@@ -161,12 +168,26 @@ class SceneMapContractTest(unittest.TestCase):
                     "worldPosition": {"x": 75, "y": 25},
                 }
             ],
+            "runtimeJunctions": [
+                {
+                    "junctionId": "J9",
+                    "tlLogicId": "J9",
+                    "movementLabel": "J9→J12 走廊方向",
+                    "position": {"lng": 0.0, "lat": 0.0},
+                }
+            ],
         }
         config = build_scene_map_config(_scene("sumo-local"), asset, [], [], [], {})
         self.assertEqual(config["displayTransform"]["sourceBounds"], [0.0, 0.0, 100.0, 50.0])
         self.assertEqual(config["displayTransform"]["displayBounds"], [-0.04, -0.02, 0.04, 0.02])
         self.assertEqual(config["sources"]["roads"]["url"], "/roadnets/lanes.geojson")
-        station = config["features"]["semanticObjects"]["features"][0]
+        self.assertEqual(config["capabilities"]["nodeDisplayMode"], "selection-only")
+        semantic_features = config["features"]["semanticObjects"]["features"]
+        junction = next(item for item in semantic_features if item["properties"]["sourceId"] == "J9")
+        station = next(item for item in semantic_features if item["properties"]["sourceId"] == "upstream")
+        self.assertEqual(junction["properties"]["semanticRole"], "signal-junction")
+        self.assertEqual(station["properties"]["elementType"], "stop")
+        self.assertEqual(station["properties"]["semanticRole"], "virtual-bus-stop")
         self.assertEqual(station["properties"]["sourceId"], "upstream")
         self.assertAlmostEqual(station["geometry"]["coordinates"][0], 0.02)
         self.assertAlmostEqual(station["geometry"]["coordinates"][1], 0.0)

@@ -86,7 +86,12 @@ class AdapterService:
         web_map = runtime_map.get("webMap") if isinstance(runtime_map, dict) else None
         if not isinstance(web_map, dict) or not web_map.get("lanesUrl"):
             return roadnet_asset
-        return {**roadnet_asset, "webMap": web_map}
+        return {
+            **roadnet_asset,
+            "webMap": web_map,
+            "runtimeJunctions": list(runtime_map.get("junctions") or []),
+            "runtimeStations": list(runtime_map.get("stations") or []),
+        }
 
     def build_scene_draft(self, config: Dict[str, Any]) -> Dict[str, Any]:
         roadnet_options = config.get("sceneRoadnetOptions") or []

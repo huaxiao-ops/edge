@@ -4242,14 +4242,14 @@ button.task-card-main {
 }
 
 .modal-card-head,
-.scene-pop-title {
+.scene-pop-head {
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
 
 .modal-card-head.dragging,
-.scene-pop-title.dragging {
+.scene-pop-head.dragging {
   cursor: grabbing;
 }
 
@@ -4806,6 +4806,22 @@ button.task-card-main {
   box-shadow: 0 22px 42px rgba(0, 0, 0, 0.22);
 }
 
+.scene-pop-head {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.scene-pop-head .scene-pop-title {
+  min-width: 0;
+  pointer-events: none;
+}
+
 .scene-submodal {
   position: absolute;
   z-index: 34;
@@ -4816,11 +4832,10 @@ button.task-card-main {
 }
 
 .scene-submodal-close {
-  position: absolute;
-  top: 8px;
-  right: 10px;
+  position: static;
   width: 26px;
   height: 26px;
+  flex: 0 0 26px;
   border-radius: 999px;
   background: rgba(0, 180, 255, 0.12);
   color: #d8eef8;
@@ -4844,7 +4859,7 @@ button.task-card-main {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.scene-data-pop .scene-pop-title {
+.scene-data-pop .scene-pop-head {
   grid-column: 1 / -1;
 }
 

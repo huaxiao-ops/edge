@@ -1326,13 +1326,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'scene' && scenePopups.data"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal scene-data-pop"
       role="dialog"
       aria-label="数据设置弹窗"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭数据设置" @click="closeScenePopup('data')">×</button>
-      <div class="scene-pop-title">数据设置弹窗</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">数据设置弹窗</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭数据设置" @click="closeScenePopup('data')">×</button>
+      </header>
       <div class="scene-data-mode-tabs" role="radiogroup" aria-label="设备数据类型">
         <button
           class="scene-mini-btn"
@@ -1376,14 +1378,16 @@ async function save() {
 
     <section
       v-if="activeModal === 'scene' && scenePopups.deviceList"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal scene-device-list-pop"
       :class="{ 'scene-device-list-pop-stacked': scenePopups.data }"
       role="dialog"
       aria-label="设备列表"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭设备列表" @click="closeScenePopup('deviceList')">×</button>
-      <div class="scene-pop-title">设备列表</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">设备列表</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭设备列表" @click="closeScenePopup('deviceList')">×</button>
+      </header>
       <div class="scene-device-rows">
         <article
           v-for="(device, index) in tempDevices"
@@ -1457,13 +1461,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'scene' && scenePopups.deviceDetail && selectedTempDevice"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal scene-device-detail"
       role="dialog"
       aria-label="设备详情"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭设备详情" @click="closeScenePopup('deviceDetail')">×</button>
-      <div class="scene-pop-title">{{ selectedTempDevice.name }}</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">{{ selectedTempDevice.name }}</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭设备详情" @click="closeScenePopup('deviceDetail')">×</button>
+      </header>
       <div class="scene-detail-row"><span>设备类型</span><strong>{{ selectedTempDevice.type }}</strong></div>
       <div class="scene-detail-row"><span>设备名称</span><strong>{{ selectedTempDevice.name }}</strong></div>
       <div class="scene-detail-row"><span>设备IP</span><strong>{{ selectedTempDevice.endpoint || '-' }}</strong></div>
@@ -1486,13 +1492,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseAlgo"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-primary"
       role="dialog"
       aria-label="感知算法配置"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭感知算法配置" @click="closeTaskPopup('senseAlgo')">×</button>
-      <div class="scene-pop-title">感知算法配置</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">感知算法配置</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭感知算法配置" @click="closeTaskPopup('senseAlgo')">×</button>
+      </header>
       <label class="scene-pop-row">
         <span>算法选择</span>
         <select v-model="senseDraft.algoKey" class="scene-form-control">
@@ -1513,13 +1521,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseParam"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-secondary"
       role="dialog"
       aria-label="感知参数配置"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭感知参数配置" @click="closeTaskPopup('senseParam')">×</button>
-      <div class="scene-pop-title">感知参数配置</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">感知参数配置</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭感知参数配置" @click="closeTaskPopup('senseParam')">×</button>
+      </header>
       <label class="scene-pop-row">
         <span>参数模板</span>
         <select v-model="senseDraft.paramPreset" class="scene-form-control">
@@ -1549,13 +1559,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseScene"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-tertiary"
       role="dialog"
       aria-label="感知场景选择"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭感知场景选择" @click="closeTaskPopup('senseScene')">×</button>
-      <div class="scene-pop-title">感知场景选择</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">感知场景选择</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭感知场景选择" @click="closeTaskPopup('senseScene')">×</button>
+      </header>
       <label class="scene-pop-row">
         <span>感知场景</span>
         <select v-model.number="senseDraft.sceneId" class="scene-form-control" @change="senseDraft.sceneBinding = 'select'">
@@ -1573,13 +1585,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseData"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-quaternary"
       role="dialog"
       aria-label="感知数据配置"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭感知数据配置" @click="closeTaskPopup('senseData')">×</button>
-      <div class="scene-pop-title">感知数据配置</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">感知数据配置</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭感知数据配置" @click="closeTaskPopup('senseData')">×</button>
+      </header>
       <label class="scene-pop-row">
         <span>数据来源</span>
         <select v-model="senseDraft.dataSource" class="scene-form-control">
@@ -1598,13 +1612,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseDevice"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-device"
       role="dialog"
       aria-label="感知设备配置"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭感知设备配置" @click="closeTaskPopup('senseDevice')">×</button>
-      <div class="scene-pop-title">感知设备配置</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">感知设备配置</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭感知设备配置" @click="closeTaskPopup('senseDevice')">×</button>
+      </header>
       <div class="sense-device-scene-line">
         <span>绑定场景</span>
         <strong>{{ selectedSenseScene?.name ?? '未绑定场景' }}</strong>
@@ -1635,13 +1651,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'control' && taskPopups.controlAlgo"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-primary"
       role="dialog"
       aria-label="控制算法配置"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭控制算法配置" @click="closeTaskPopup('controlAlgo')">×</button>
-      <div class="scene-pop-title">控制算法配置</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">控制算法配置</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭控制算法配置" @click="closeTaskPopup('controlAlgo')">×</button>
+      </header>
       <label class="scene-pop-row">
         <span>算法选择</span>
         <select v-model="controlDraft.algoKey" class="scene-form-control">
@@ -1662,13 +1680,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'control' && taskPopups.controlParam"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-secondary"
       role="dialog"
       aria-label="控制参数配置"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭控制参数配置" @click="closeTaskPopup('controlParam')">×</button>
-      <div class="scene-pop-title">控制参数配置</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">控制参数配置</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭控制参数配置" @click="closeTaskPopup('controlParam')">×</button>
+      </header>
       <label class="scene-pop-row">
         <span>参数模板</span>
         <select v-model="controlDraft.paramPreset" class="scene-form-control">
@@ -1700,13 +1720,15 @@ async function save() {
 
     <section
       v-if="activeModal === 'control' && taskPopups.controlScene"
-      v-draggable-dialog="'.scene-pop-title'"
+      v-draggable-dialog="'.scene-pop-head'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-tertiary"
       role="dialog"
       aria-label="控制场景选择"
     >
-      <button class="scene-submodal-close" type="button" aria-label="关闭控制场景选择" @click="closeTaskPopup('controlScene')">×</button>
-      <div class="scene-pop-title">控制场景选择</div>
+      <header class="scene-pop-head">
+        <div class="scene-pop-title">控制场景选择</div>
+        <button class="scene-submodal-close" data-no-dialog-drag type="button" aria-label="关闭控制场景选择" @click="closeTaskPopup('controlScene')">×</button>
+      </header>
       <label class="scene-pop-row">
         <span>控制场景</span>
         <select v-model.number="controlDraft.sceneId" class="scene-form-control" @change="controlDraft.sceneBinding = 'select'">

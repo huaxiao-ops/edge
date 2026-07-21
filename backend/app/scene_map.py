@@ -79,6 +79,7 @@ def build_scene_map_config(
             "drawCoverage": True,
             "coverageTypes": ["Polygon", "Circle", "Sector"],
             "basemap": bool(basemap["available"]),
+            "nodeDisplayMode": "selection-only" if _is_sumo_asset(asset) else "always",
         },
         "basemap": basemap,
         "status": {
@@ -282,28 +283,81 @@ def _semantic_features(
 
 def _asset_semantic_features(asset: Dict[str, Any], transform: Dict[str, Any]) -> List[Dict[str, Any]]:
     result: List[Dict[str, Any]] = []
+    seen = set()
+    for junction in asset.get("runtimeJunctions") or []:
+        if not isinstance(junction, dict):
+            continue
+        source_id = str(junction.get("junctionId") or junction.get("tlLogicId") or "").strip()
+        point = _position_pair(junction.get("position") or {})
+        if not source_id or point is None:
+            continue
+        seen.add(source_id)
+        result.append(
+            _point_feature(
+                source_id,
+                point,
+                _properties(
+                    "junction",
+                    source_id,
+                    source_id,
+                    semanticRole="signal-junction",
+                    tlLogicId=str(junction.get("tlLogicId") or source_id),
+                    movementLabel=str(junction.get("movementLabel") or ""),
+                    status="ready",
+                ),
+            )
+        )
+    for station in asset.get("runtimeStations") or []:
+        if not isinstance(station, dict):
+            continue
+        source_id = str(station.get("stationId") or station.get("id") or "").strip()
+        point = _position_pair(station.get("position") or {})
+        if not source_id or point is None:
+            continue
+        seen.add(source_id)
+        result.append(
+            _point_feature(
+                source_id,
+                point,
+                _properties(
+                    "stop",
+                    source_id,
+                    str(station.get("name") or station.get("label") or source_id),
+                    semanticRole="virtual-bus-stop",
+                    laneId=str(station.get("laneId") or ""),
+                    status="ready",
+                ),
+            )
+        )
     for station in asset.get("virtualStations") or []:
         if not isinstance(station, dict):
             continue
         source_id = str(station.get("sourceId") or station.get("id") or "").strip()
         world_position = station.get("worldPosition") if isinstance(station.get("worldPosition"), dict) else {}
         point = _position_pair(world_position)
-        if not source_id or point is None:
+        if not source_id or source_id in seen or point is None:
             continue
         result.append(
             _point_feature(
                 source_id,
                 _to_display(point, transform),
                 _properties(
-                    "busStop",
+                    "stop",
                     source_id,
                     str(station.get("label") or station.get("name") or source_id),
                     laneId=str(station.get("laneId") or ""),
-                    kind="virtual-station",
+                    semanticRole="virtual-bus-stop",
+                    status="ready",
                 ),
             )
         )
     return result
+
+
+def _is_sumo_asset(asset: Dict[str, Any]) -> bool:
+    source_format = str(asset.get("sourceFormat") or "").lower()
+    source_kind = str(asset.get("sourceKind") or "").lower()
+    return source_format == "sumo" or source_kind.startswith("sumo") or bool(asset.get("runtimeJunctions"))
 
 
 def _binding_point(binding: Dict[str, Any], element_index: Dict[str, Point]) -> Tuple[Optional[Point], bool]:

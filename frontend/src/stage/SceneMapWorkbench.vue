@@ -224,7 +224,7 @@ async function renderConfig() {
     addOrUpdateSource(map, 'scene-semantic', asCollection(config.features.semanticObjects))
     addOrUpdateSource(map, 'scene-draft', emptyCollection())
     addBasemapLayer(map, config)
-    addWorkbenchLayers(map)
+    addWorkbenchLayers(map, config)
     applyLayerVisibility()
     fitConfiguredBounds()
     updateDraftLayer()
@@ -340,7 +340,8 @@ function addBasemapLayer(map: MaplibreMap, config: SceneMapConfig) {
   }
 }
 
-function addWorkbenchLayers(map: MaplibreMap) {
+function addWorkbenchLayers(map: MaplibreMap, config: SceneMapConfig) {
+  const selectionOnlyNodes = config.capabilities.nodeDisplayMode === 'selection-only'
   map.addLayer({
     id: 'scene-area-fill',
     type: 'fill',
@@ -373,26 +374,31 @@ function addWorkbenchLayers(map: MaplibreMap) {
     type: 'circle',
     source: 'scene-nodes',
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 3, 17, 6],
-      'circle-color': '#25d2ff',
-      'circle-stroke-color': '#dffaff',
-      'circle-stroke-width': 1,
+      'circle-radius': selectionOnlyNodes ? ['interpolate', ['linear'], ['zoom'], 11, 2, 17, 4] : ['interpolate', ['linear'], ['zoom'], 11, 3, 17, 6],
+      'circle-color': selectionOnlyNodes ? '#6f8795' : '#25d2ff',
+      'circle-opacity': selectionOnlyNodes ? 0.58 : 1,
+      'circle-stroke-color': selectionOnlyNodes ? '#9eb5c0' : '#dffaff',
+      'circle-stroke-width': selectionOnlyNodes ? 0.6 : 1,
     },
   })
   map.addLayer({
     id: 'scene-node-labels',
     type: 'symbol',
     source: 'scene-nodes',
-    minzoom: 13,
+    minzoom: selectionOnlyNodes ? 16 : 13,
     layout: {
       'text-field': ['get', 'label'],
-      'text-size': 11,
+      'text-size': selectionOnlyNodes ? 9 : 11,
       'text-anchor': 'top',
       'text-offset': [0, 1],
       'text-allow-overlap': false,
       'text-letter-spacing': 0,
     },
-    paint: { 'text-color': '#dffaff', 'text-halo-color': '#061324', 'text-halo-width': 1.5 },
+    paint: {
+      'text-color': selectionOnlyNodes ? '#9eb5c0' : '#dffaff',
+      'text-halo-color': '#061324',
+      'text-halo-width': 1.5,
+    },
   })
   map.addLayer({
     id: 'scene-coverage-fill',
@@ -420,7 +426,38 @@ function addWorkbenchLayers(map: MaplibreMap) {
   })
   addObjectLayer(map, 'scene-device-points', 'scene-devices', '#4fe39a')
   addObjectLayer(map, 'scene-data-source-points', 'scene-data-sources', '#b6c7ff')
-  addObjectLayer(map, 'scene-semantic-points', 'scene-semantic', '#f6b84b')
+  map.addLayer({
+    id: 'scene-semantic-points',
+    type: 'circle',
+    source: 'scene-semantic',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 6, 17, 10],
+      'circle-color': [
+        'match',
+        ['get', 'semanticRole'],
+        'signal-junction', '#26d5ff',
+        'virtual-bus-stop', '#f6b84b',
+        '#d9b7ff',
+      ],
+      'circle-stroke-color': '#e8fbff',
+      'circle-stroke-width': 1.8,
+    },
+  })
+  map.addLayer({
+    id: 'scene-semantic-labels',
+    type: 'symbol',
+    source: 'scene-semantic',
+    minzoom: 12,
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-size': 11,
+      'text-anchor': 'top',
+      'text-offset': [0, 1.25],
+      'text-allow-overlap': false,
+      'text-letter-spacing': 0,
+    },
+    paint: { 'text-color': '#f2fbff', 'text-halo-color': '#061324', 'text-halo-width': 1.5 },
+  })
   map.addLayer({
     id: 'scene-object-labels',
     type: 'symbol',
@@ -485,6 +522,7 @@ function clearWorkbenchLayers(map: MaplibreMap) {
     'scene-draft-point',
     'scene-draft-fill',
     'scene-object-labels',
+    'scene-semantic-labels',
     'scene-semantic-points',
     'scene-data-source-points',
     'scene-device-points',
@@ -805,6 +843,7 @@ function setMode(nextMode: WorkMode) {
   mode.value = nextMode
   syncMapInteractionMode()
   resetDrawing()
+  applyLayerVisibility()
 }
 
 function syncMapInteractionMode() {
@@ -834,10 +873,10 @@ function applyLayerVisibility() {
   const map = mapRef.value
   if (!map) return
   const groups: Record<keyof typeof layerVisibility.value, string[]> = {
-    roadnet: ['scene-area-fill', 'scene-road-glow', 'scene-road-core', 'scene-node-points', 'scene-node-labels'],
+    roadnet: ['scene-area-fill', 'scene-road-glow', 'scene-road-core'],
     coverage: ['scene-coverage-fill'],
     bindings: ['scene-binding-points'],
-    objects: ['scene-device-points', 'scene-data-source-points', 'scene-semantic-points', 'scene-object-labels'],
+    objects: ['scene-device-points', 'scene-data-source-points', 'scene-semantic-points', 'scene-semantic-labels', 'scene-object-labels'],
   }
   Object.entries(groups).forEach(([key, ids]) => {
     const visibility = layerVisibility.value[key as keyof typeof layerVisibility.value] ? 'visible' : 'none'
@@ -845,6 +884,14 @@ function applyLayerVisibility() {
       if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visibility)
     })
   })
+  const rawNodeVisibility =
+    layerVisibility.value.roadnet &&
+    (props.mapConfig?.capabilities.nodeDisplayMode !== 'selection-only' || mode.value === 'select')
+      ? 'visible'
+      : 'none'
+  for (const id of ['scene-node-points', 'scene-node-labels']) {
+    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', rawNodeVisibility)
+  }
 }
 
 function toggleLayer(key: keyof typeof layerVisibility.value) {

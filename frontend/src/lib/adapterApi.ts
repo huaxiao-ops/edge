@@ -75,6 +75,7 @@ export interface SceneMapConfig {
     drawCoverage: boolean
     coverageTypes: Array<'Polygon' | 'Circle' | 'Sector'>
     basemap: boolean
+    nodeDisplayMode: 'always' | 'selection-only'
   }
   basemap: {
     available: boolean
