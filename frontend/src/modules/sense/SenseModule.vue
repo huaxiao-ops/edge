@@ -323,8 +323,8 @@ function focusTaskScene(sceneId: number | null | undefined) {
 }
 
 function browseTask(taskId: number, sceneId: number | null | undefined) {
-  store.setActiveSenseTask(taskId)
   focusTaskScene(sceneId)
+  store.setActiveSenseTask(taskId)
   store.setSideCollapsed('sense', 'left', true)
   if (['running', 'done'].includes(activeSenseTask.value?.status ?? '')) {
     void store.ensureSenseTaskResult(taskId, true)
@@ -332,22 +332,22 @@ function browseTask(taskId: number, sceneId: number | null | undefined) {
 }
 
 function showRoadnet(taskId: number, sceneId: number | null | undefined) {
-  store.setActiveSenseTask(taskId)
   focusTaskScene(sceneId)
+  store.setActiveSenseTask(taskId)
   if (['running', 'done'].includes(activeSenseTask.value?.status ?? '')) {
     void store.ensureSenseTaskResult(taskId, true)
   }
 }
 
 function handleRunTask(taskId: number, sceneId: number | null | undefined) {
-  store.setActiveSenseTask(taskId)
   focusTaskScene(sceneId)
+  store.setActiveSenseTask(taskId)
   return runTask(taskId)
 }
 
 function handleStopTask(taskId: number, sceneId: number | null | undefined) {
-  store.setActiveSenseTask(taskId)
   focusTaskScene(sceneId)
+  store.setActiveSenseTask(taskId)
   return stopTask(taskId)
 }
 
@@ -648,6 +648,12 @@ watch(
 
     <template #left>
       <div class="section-card sense-task-panel">
+        <label class="task-scene-selector">
+          <span>当前场景</span>
+          <select :value="store.activeSceneId ?? ''" @change="store.setActiveScene(Number(($event.target as HTMLSelectElement).value))">
+            <option v-for="scene in store.taskDraftSceneOptions" :key="scene.id" :value="scene.id">{{ scene.name }}</option>
+          </select>
+        </label>
         <div class="sense-task-panel-head">
           <div class="panel-count-title">
             <strong>{{ senseTaskRows.length }}</strong>

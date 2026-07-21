@@ -32,6 +32,12 @@ def register_control_routes(
         resolved_runtime = runtime if runtime is not None else store.get_control_runtime_for_view(task)
         view = control_task_view(task, resolved_runtime, feature_key)
         scene_id = task.get("sceneId")
+        view["sceneId"] = scene_id
+        view["taskId"] = task.get("id")
+        view["runId"] = resolved_runtime.get("controlRunId") or ""
+        station_control = view.get("stationControl") if isinstance(view.get("stationControl"), dict) else None
+        if station_control is not None:
+            station_control["controlPipeline"] = store.control_pipeline_for_view(task, resolved_runtime)
         view["mapConfig"] = store.get_sumo_runtime_map_config(int(scene_id)) if scene_id not in (None, "") else {}
         return view
 
@@ -58,7 +64,8 @@ def register_control_routes(
 
     @bp.get("/api/controller/tasks")
     def list_control_tasks():
-        return ok(tasks=store.list_control_tasks())
+        scene_id = request.args.get("sceneId")
+        return ok(tasks=store.list_control_tasks(int(scene_id)) if scene_id not in (None, "") else store.list_control_tasks())
 
     @bp.get("/api/controller/tasks/draft")
     def control_task_draft():
@@ -111,12 +118,20 @@ def register_control_routes(
     @bp.get("/api/control/page/view")
     @bp.get("/api/controller/page/view")
     def control_page_runtime_view():
+        scene_id_raw = request.args.get("sceneId")
+        scene_id = int(scene_id_raw) if scene_id_raw not in (None, "") else None
+        if scene_id is not None and not store.get_scene(scene_id):
+            return error("场景不存在。", 404)
+        active_task_id_raw = request.args.get("activeTaskId")
+        active_task_id = int(active_task_id_raw) if active_task_id_raw not in (None, "") else None
         return ok(
             view=control_page_view(
                 store.list_control_tasks(),
                 scene_resolver=store.get_scene,
                 start_issue_resolver=store.control_task_start_issue,
                 query=str(request.args.get("query") or ""),
+                scene_id=scene_id,
+                active_task_id=active_task_id,
             )
         )
 

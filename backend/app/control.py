@@ -1408,6 +1408,7 @@ def _control_task_page_row(
     type_alias = CONTROL_TASK_TYPE_ALIASES.get(raw_type_name)
     return {
         "id": task.get("id"),
+        "sceneId": task.get("sceneId"),
         "typeName": str((type_alias or {}).get("label") or raw_type_name),
         "algoName": str(task.get("algoName") or "未选择算法"),
         "sceneName": str(task.get("sceneName") or ""),
@@ -1425,9 +1426,12 @@ def control_page_view(
     scene_resolver: Optional[Any] = None,
     start_issue_resolver: Optional[Callable[[Dict[str, Any]], str]] = None,
     query: str = "",
+    scene_id: Optional[int] = None,
+    active_task_id: Optional[int] = None,
 ) -> Dict[str, Any]:
+    scene_tasks = [task for task in tasks if scene_id is None or task.get("sceneId") == scene_id]
     run = signal_run or LIVE_SIGNAL_REPLAY["run"]
-    done_count = len([task for task in tasks if task.get("status") == "done"])
+    done_count = len([task for task in scene_tasks if task.get("status") == "done"])
     footer_stats = [
         {"key": "doneTasks", "label": "完成任务", "value": str(done_count)},
         {"key": "greenExtension", "label": "绿延请求", "value": "%ss" % (run.get("requestedSeconds") or 0)},
@@ -1438,11 +1442,11 @@ def control_page_view(
             scene_resolver(int(task.get("sceneId"))) if scene_resolver and task.get("sceneId") is not None else None,
             start_issue_resolver,
         )
-        for task in tasks
+        for task in scene_tasks
     ]
     task_types = get_algorithm_catalog().task_type_options("control")
     known_type_labels = {str(item.get("label") or "") for item in task_types}
-    for task in tasks:
+    for task in scene_tasks:
         raw_label = str(task.get("typeName") or "").strip()
         alias = CONTROL_TASK_TYPE_ALIASES.get(raw_label)
         label = str((alias or {}).get("label") or raw_label)
@@ -1461,13 +1465,15 @@ def control_page_view(
             )
         ]
     return {
+        "sceneId": scene_id,
+        "activeTaskId": active_task_id if any(task.get("id") == active_task_id for task in scene_tasks) else (scene_tasks[0].get("id") if scene_tasks else None),
         "query": normalized_query,
-        "totalTaskCount": len(tasks),
+        "totalTaskCount": len(scene_tasks),
         "filteredTaskCount": len(task_rows),
         "statusLabels": dict(CONTROL_STATUS_LABELS),
         "taskFeatures": {
             str(task.get("id")): control_effects(str(task.get("algoKey") or "")).get("features", [])
-            for task in tasks
+            for task in scene_tasks
             if task.get("id") is not None
         },
         "tasks": task_rows,

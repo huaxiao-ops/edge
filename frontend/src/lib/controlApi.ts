@@ -94,6 +94,8 @@ export interface ControlTaskRuntimeSnapshot {
 
 export interface ControlTaskView {
   taskId: number
+  sceneId?: number | null
+  runId?: string
   status: TaskRecord['status']
   runtime: ControlTaskRuntimeSnapshot
   stagePoints: ControlStagePoint[]
@@ -236,6 +238,8 @@ export interface ControlPageFooterStat {
 }
 
 export interface ControlPageView {
+  sceneId: number | null
+  activeTaskId: number | null
   query: string
   totalTaskCount: number
   filteredTaskCount: number
@@ -243,6 +247,7 @@ export interface ControlPageView {
   taskFeatures: Record<string, ControlTaskFeature[]>
   tasks: Array<{
     id: number
+    sceneId: number | null
     typeName: string
     algoName: string
     sceneName: string
@@ -285,6 +290,49 @@ export interface ControlParameterPreset {
   label: string
   description: string
   defaults: Record<string, number>
+}
+
+export interface ControlPipelineRow {
+  [key: string]: unknown
+  logId: number
+  sceneId: number
+  taskId: number
+  controlRunId: string
+  simTimeS: number
+  entityId: string
+  pairId?: string
+  busId?: string
+  sourceDecisionId?: string
+  commandId?: string
+  actionType?: string
+  actionLabel: string
+  classificationLabel: string
+  statusCode?: string
+  statusLabel: string
+  stageLabel: string
+  candidate_feasible?: boolean
+  issue_command?: boolean
+  reason?: string
+  reasonCode?: string
+  reasonLabel?: string
+  reject_reason?: string
+  requested_extension_s?: number
+  executed_extension_s?: number
+  actual_speed_mps?: number
+  actual_duration_s?: number
+  raw: Record<string, unknown>
+}
+
+export interface ControlPipeline {
+  sceneId: number | null
+  taskId: number | null
+  controlRunId: string
+  candidates: ControlPipelineRow[]
+  decisions: ControlPipelineRow[]
+  commands: ControlPipelineRow[]
+  executions: ControlPipelineRow[]
+  feedback: ControlPipelineRow[]
+  signalSupply: ControlPipelineRow[]
 }
 
 export interface ControlParameterField {
@@ -597,6 +645,7 @@ export interface StationControlSummary {
   currentEffectCount?: number
   totalCommandCount?: number
   totalEffectCount?: number
+  controlPipeline?: ControlPipeline
 }
 
 export interface SectionControlMetricSummary {
@@ -968,8 +1017,9 @@ export async function updateSumoRuntimeSettings(sceneId: number, speedRate: 1 | 
   return payload.settings
 }
 
-export async function fetchControlTasks() {
-  const response = await apiFetch('/api/controller/tasks')
+export async function fetchControlTasks(sceneId?: number | null) {
+  const suffix = typeof sceneId === 'number' ? `?sceneId=${sceneId}` : ''
+  const response = await apiFetch(`/api/controller/tasks${suffix}`)
   const payload = (await response.json().catch(() => null)) as ControlTasksEnvelope | null
   if (!response.ok || !payload?.ok || !payload.tasks) {
     throw new Error(payload?.error || `控制任务列表接口请求失败: ${response.status}`)
@@ -1106,8 +1156,10 @@ export async function fetchControlTaskView(taskId: number, featureKey: string) {
   return payload.view
 }
 
-export async function fetchControlPageView(input: { query?: string } = {}) {
+export async function fetchControlPageView(input: { sceneId?: number | null; activeTaskId?: number | null; query?: string } = {}) {
   const params = new URLSearchParams()
+  if (typeof input.sceneId === 'number') params.set('sceneId', String(input.sceneId))
+  if (typeof input.activeTaskId === 'number') params.set('activeTaskId', String(input.activeTaskId))
   if (input.query?.trim()) {
     params.set('query', input.query.trim())
   }

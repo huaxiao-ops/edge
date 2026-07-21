@@ -9,6 +9,8 @@ const props = defineProps<{
   emptyText: string
   taskBusy: Record<number, boolean>
   taskTypes: ControlPageView['taskTypes']
+  sceneOptions: Array<{ id: number; name: string }>
+  activeSceneId: number | null
 }>()
 
 defineEmits<{
@@ -18,6 +20,7 @@ defineEmits<{
   stopTask: [taskId: number]
   deleteTask: [taskId: number, name: string]
   addTask: []
+  selectScene: [sceneId: number]
 }>()
 
 function actionButtonClass(actionKey: string) {
@@ -88,6 +91,12 @@ watch(
 
 <template>
   <div class="section-card control-workbench">
+    <label class="task-scene-selector">
+      <span>当前场景</span>
+      <select :value="activeSceneId ?? ''" @change="$emit('selectScene', Number(($event.target as HTMLSelectElement).value))">
+        <option v-for="scene in sceneOptions" :key="scene.id" :value="scene.id">{{ scene.name }}</option>
+      </select>
+    </label>
     <div class="sense-task-panel-head">
       <div class="panel-count-title">
         <strong>{{ taskRows.length }}</strong>

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import type {
   ControlEffectCandidate,
+  ControlPipelineRow,
   ControlTaskFeature,
   ControlVisualCue,
   LiveSignalEvent,
@@ -36,6 +37,53 @@ defineEmits<{
 }>()
 
 const stationResultScope = ref<'current' | 'all'>('current')
+const activePipelineStage = ref<'candidates' | 'decisions' | 'commands' | 'executions' | 'feedback' | 'signalSupply'>('candidates')
+const selectedPipelineKey = ref('')
+const pipelineStages = [
+  { key: 'candidates', label: '候选' },
+  { key: 'decisions', label: '决策' },
+  { key: 'commands', label: '命令' },
+  { key: 'executions', label: '执行' },
+  { key: 'feedback', label: '反馈' },
+  { key: 'signalSupply', label: '信号供给' },
+] as const
+const stationPipeline = computed(() => props.stationControl?.controlPipeline ?? null)
+const hasStationPipeline = computed(() =>
+  pipelineStages.some((stage) => (stationPipeline.value?.[stage.key]?.length ?? 0) > 0),
+)
+const activePipelineRows = computed(() => {
+  const rows = stationPipeline.value?.[activePipelineStage.value] ?? []
+  if (!selectedPipelineKey.value) return rows
+  return rows.filter((row) =>
+    [row.sourceDecisionId, row.commandId, row.pairId, row.busId, row.entityId].some(
+      (value) => value && String(value).includes(selectedPipelineKey.value),
+    ),
+  )
+})
+
+function pipelineTraceKey(row: { sourceDecisionId?: string; commandId?: string; pairId?: string; busId?: string }) {
+  return row.sourceDecisionId || row.commandId || row.pairId || row.busId || ''
+}
+
+function selectPipelineRow(row: { sourceDecisionId?: string; commandId?: string; pairId?: string; busId?: string }) {
+  selectedPipelineKey.value = pipelineTraceKey(row)
+}
+
+function pipelineObjectLabel(row: { busId?: string; pairId?: string; entityId?: string }) {
+  return row.busId || row.pairId || row.entityId || '-'
+}
+
+function pipelineValueLabel(row: ControlPipelineRow) {
+  const requested = Number(row.requested_extension_s ?? row.requestedExtensionS)
+  const executed = Number(row.executed_extension_s ?? row.executedExtensionS)
+  const speed = Number(row.actual_speed_mps ?? row.target_speed_mps)
+  const duration = Number(row.actual_duration_s ?? row.duration_s)
+  if (Number.isFinite(executed) && executed > 0) return `实际绿延 ${executed.toFixed(1)}s`
+  if (Number.isFinite(requested) && requested > 0) return `请求绿延 ${requested.toFixed(1)}s`
+  if (Number.isFinite(speed) && speed > 0) return `速度 ${(speed * 3.6).toFixed(1)}km/h`
+  if (Number.isFinite(duration) && duration > 0) return `时长 ${duration.toFixed(1)}s`
+  return String(row.reasonLabel || row.reason || row.reject_reason || row.stageLabel || '-')
+}
 const classificationGroups = computed(() => {
   if (stationResultScope.value === 'all' && props.stationControl?.allClassificationGroups?.length) {
     return props.stationControl.allClassificationGroups
@@ -383,6 +431,80 @@ function isActiveBus(value?: string) {
           </article>
         </div>
         <div v-else class="empty-panel compact">启动进出站保障任务后显示准点、早到、晚到分类。</div>
+      </section>
+
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('station-pipeline') }">
+        <div class="station-control-block-head">
+          <strong>控制决策链路 <em>候选不等于已下发</em></strong>
+          <span>{{ stationPipeline?.controlRunId || '等待本轮运行' }}</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起控制决策链路"
+            :aria-expanded="!isSectionCollapsed('station-pipeline')"
+            @click="toggleSection('station-pipeline')"
+          >{{ isSectionCollapsed('station-pipeline') ? '▸' : '▾' }}</button>
+        </div>
+        <template v-if="hasStationPipeline">
+          <div class="control-pipeline-tabs" aria-label="控制算法六表">
+            <button
+              v-for="stage in pipelineStages"
+              :key="stage.key"
+              type="button"
+              :class="{ active: activePipelineStage === stage.key }"
+              @click="activePipelineStage = stage.key"
+            >
+              <span>{{ stage.label }}</span>
+              <strong>{{ stationPipeline?.[stage.key]?.length ?? 0 }}</strong>
+            </button>
+            <button v-if="selectedPipelineKey" class="pipeline-clear" type="button" @click="selectedPipelineKey = ''">
+              清除追踪
+            </button>
+          </div>
+          <div v-if="activePipelineRows.length" class="table-wrap station-control-table control-pipeline-table">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>仿真时刻</th>
+                  <th>对象 / 公交对</th>
+                  <th>算法动作</th>
+                  <th>阶段状态</th>
+                  <th>关键数值 / 原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in activePipelineRows"
+                  :key="row.logId"
+                  :class="{ selected: selectedPipelineKey && pipelineTraceKey(row) === selectedPipelineKey }"
+                  @click="selectPipelineRow(row)"
+                >
+                  <td>仿真 {{ row.simTimeS.toFixed(1) }}s</td>
+                  <td>
+                    <span class="control-candidate-id">{{ pipelineObjectLabel(row) }}</span>
+                    <small>{{ row.classificationLabel }}</small>
+                  </td>
+                  <td>
+                    {{ row.actionLabel }}
+                    <small>{{ row.actionType || '无原始动作代码' }}</small>
+                  </td>
+                  <td>
+                    <span class="control-candidate-tone" :class="row.statusCode === 'rejected' ? 'warn' : 'normal'">
+                      {{ row.stageLabel }}
+                    </span>
+                    <small>{{ row.statusLabel }}</small>
+                  </td>
+                  <td>
+                    {{ pipelineValueLabel(row) }}
+                    <small>{{ row.sourceDecisionId || row.commandId || row.pairId }}</small>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="empty-panel compact">当前追踪条件下，该阶段暂无记录。</div>
+        </template>
+        <div v-else class="empty-panel compact">控制任务运行后，按候选、决策、命令、执行、反馈和信号供给展示真实算法链路。</div>
       </section>
 
       <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('station-commands') }">

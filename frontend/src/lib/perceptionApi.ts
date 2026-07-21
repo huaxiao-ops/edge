@@ -98,6 +98,9 @@ export interface SensorSceneRuntime {
 }
 
 export interface SensorResultView {
+  sceneId?: number | null
+  taskId?: number
+  runId?: string
   mode: 'roadnet' | 'object' | 'event' | 'state'
   sceneName: string
   summary: string

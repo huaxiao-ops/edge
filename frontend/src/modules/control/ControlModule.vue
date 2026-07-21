@@ -32,6 +32,8 @@ const {
   activeControlEvents,
   activeControlCommandRows,
   activeControlEffectRows,
+  activeSceneId,
+  taskDraftSceneOptions,
 } = storeToRefs(store)
 let liveTimer: number | null = null
 let controlRefreshBusy = false
@@ -505,12 +507,15 @@ onBeforeUnmount(() => {
         :empty-text="controlPageView.emptyText"
         :task-busy="controlTaskBusy"
         :task-types="controlPageView.taskTypes"
+        :scene-options="taskDraftSceneOptions"
+        :active-scene-id="activeSceneId"
         @select-task-feature="store.selectControlTaskFeature"
         @start-task="store.startControlTask"
         @complete-task="store.completeControlTask"
         @stop-task="store.stopControlTask"
         @delete-task="deleteTask"
         @add-task="store.openModal('control')"
+        @select-scene="store.setActiveScene"
       />
     </template>
   </MonitorShell>

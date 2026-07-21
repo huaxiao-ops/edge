@@ -927,8 +927,8 @@ def build_sensor_page_view(
     runtime = build_sensor_scene_runtime(scene, tasks, active_focus_point_id)
     bindings = {binding.get("taskId"): binding for binding in runtime.get("tasks", [])}
     active_task = next((task for task in scene_tasks if task.get("id") == active_task_id), None)
-    if not active_task and active_task_id is not None:
-        active_task = next((task for task in tasks if task.get("id") == active_task_id), None)
+    if not active_task and scene_tasks:
+        active_task = scene_tasks[0]
 
     stage_title = str((scene or {}).get("name") or "场景路网感知")
     stage_subtitle = "加载场景路网后，可直接在中央舞台查看热点位置和任务挂接范围。"

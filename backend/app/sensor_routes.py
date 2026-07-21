@@ -94,7 +94,8 @@ def register_sensor_routes(
 
     @bp.get("/api/sensor/tasks")
     def list_sensor_tasks():
-        return ok(tasks=store.list_sensor_tasks())
+        scene_id = request.args.get("sceneId")
+        return ok(tasks=store.list_sensor_tasks(int(scene_id)) if scene_id not in (None, "") else store.list_sensor_tasks())
 
     @bp.get("/api/sensor/tasks/draft")
     def sensor_task_draft():
@@ -212,6 +213,15 @@ def register_sensor_routes(
         except ValueError as exc:
             return error(str(exc), 404)
         task = store.get_sensor_task(task_id)
+        view = result.get("view") if isinstance(result.get("view"), dict) else {}
+        if task:
+            runtime = result.get("runtime") if isinstance(result.get("runtime"), dict) else store.get_runtime(task_id)
+            result["view"] = {
+                **view,
+                "sceneId": task.get("sceneId"),
+                "taskId": task_id,
+                "runId": runtime.get("perceptionRunId") or runtime.get("runId") or "",
+            }
         if task and (
             is_sumo_perception_algorithm(task.get("algoKey"))
             or is_sumo_data_source_name(task.get("dataSource"))

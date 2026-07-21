@@ -287,8 +287,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   const signalStatusRefreshMs = 2000
   let noticeTimer: number | null = null
   let adapterScenePageViewRequestId = 0
-  let sensorPageViewBusy = false
-  let controlPageViewBusy = false
+  let sensorPageViewRequestId = 0
+  let controlPageViewRequestId = 0
+  let controlTaskViewRequestId = 0
   let activeSceneRefreshTimer: number | null = null
   let sensorPageRefreshTimer: number | null = null
   let adapterPageRefreshTimer: number | null = null
@@ -326,14 +327,18 @@ export const useMonitorStore = defineStore('monitor', () => {
   const taskDraftSceneOptions = computed(() => scenes.value.map((scene) => ({ id: scene.id, name: scene.name })))
 
   const filteredSenseTasks = computed(() =>
-    senseTasks.value.filter((task) =>
-      matchesQuery([task.typeName, task.algoName, task.status, task.sceneName, task.parameterSummary, task.dataSummary]),
+    senseTasks.value.filter(
+      (task) =>
+        task.sceneId === activeScene.value?.id &&
+        matchesQuery([task.typeName, task.algoName, task.status, task.sceneName, task.parameterSummary, task.dataSummary]),
     ),
   )
 
   const filteredControlTasks = computed(() =>
-    controlTasks.value.filter((task) =>
-      matchesQuery([task.typeName, task.algoName, task.status, task.sceneName, task.parameterSummary, task.dataSummary]),
+    controlTasks.value.filter(
+      (task) =>
+        task.sceneId === activeScene.value?.id &&
+        matchesQuery([task.typeName, task.algoName, task.status, task.sceneName, task.parameterSummary, task.dataSummary]),
     ),
   )
   const liveSignalFrames = computed(() => liveSignalView.value.frames)
@@ -344,9 +349,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   const liveSummaryRows = computed(() => liveSignalView.value.summaryRows)
   const activeControlTask = computed(
     () =>
-      controlTasks.value.find((task) => task.id === activeControlTaskId.value) ??
+      filteredControlTasks.value.find((task) => task.id === activeControlTaskId.value) ??
       (workspaceMode.value === 'remote'
-        ? controlTasks.value.find((task) => task.id === controlPageView.value.tasks[0]?.id)
+        ? filteredControlTasks.value.find((task) => task.id === controlPageView.value.tasks[0]?.id)
         : filteredControlTasks.value[0]) ??
       null,
   )
@@ -371,7 +376,12 @@ export const useMonitorStore = defineStore('monitor', () => {
   )
   const activeControlTaskView = computed(() =>
     activeControlTask.value
-      ? controlTaskViews.value[controlTaskViewKey(activeControlTask.value.id, activeControlFeatureKey.value)] ?? null
+      ? (() => {
+          const view = controlTaskViews.value[controlTaskViewKey(activeControlTask.value.id, activeControlFeatureKey.value)] ?? null
+          if (!view) return null
+          if (typeof view.sceneId === 'number' && view.sceneId !== activeScene.value?.id) return null
+          return view.taskId === activeControlTask.value.id ? view : null
+        })()
       : null,
   )
   const activeControlTaskStatus = computed(
@@ -478,7 +488,9 @@ export const useMonitorStore = defineStore('monitor', () => {
   const activeSenseHotspot = computed(
     () => activeSenseHotspots.value.find((item) => item.id === activeSenseHotspotId.value) ?? null,
   )
-  const activeSenseTask = computed(() => senseTasks.value.find((task) => task.id === activeSenseTaskId.value) ?? null)
+  const activeSenseTask = computed(
+    () => filteredSenseTasks.value.find((task) => task.id === activeSenseTaskId.value) ?? null,
+  )
   const activeSceneRuntimeContext = computed(() => {
     const backendRuntime = activeScene.value ? sensorSceneRuntimes.value[activeScene.value.id] : null
     const base = {
@@ -542,7 +554,11 @@ export const useMonitorStore = defineStore('monitor', () => {
   })
   const activeSensorResultView = computed(() => {
     const taskId = activeSenseTaskId.value
-    return taskId ? sensorResultViews.value[taskId] ?? null : null
+    const task = activeSenseTask.value
+    const view = taskId ? sensorResultViews.value[taskId] ?? null : null
+    if (!task || !view) return null
+    if (typeof view.sceneId === 'number' && view.sceneId !== task.sceneId) return null
+    return view
   })
 
   const activeAlgoEntry = computed(
@@ -611,8 +627,15 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function setActiveScene(id: number) {
+    if (activeSceneId.value === id) return
     activeSceneId.value = id
     activeSenseHotspotId.value = null
+    stopInactiveSensePolling(null)
+    activeSenseTaskId.value = senseTasks.value.find((task) => task.sceneId === id)?.id ?? null
+    activeControlTaskId.value = controlTasks.value.find((task) => task.sceneId === id)?.id ?? null
+    activeControlFeatureKey.value = 'chain'
+    sensorPageView.value = createEmptySensorPageView()
+    controlPageView.value = createEmptyControlPageView()
   }
 
   function setActiveSenseHotspot(id: string | null) {
@@ -1536,11 +1559,16 @@ export const useMonitorStore = defineStore('monitor', () => {
       }
 
       if (kind === 'control') {
-        await createControlTask(createRemoteTaskDraft(kind, boundScene, draft))
+        const createdTask = await createControlTask(createRemoteTaskDraft(kind, boundScene, draft))
+        if (typeof createdTask.sceneId === 'number') activeSceneId.value = createdTask.sceneId
+        activeControlTaskId.value = createdTask.id
         applyWorkspaceSnapshot(await fetchMonitorWorkspace())
+        activeControlTaskId.value = createdTask.id
+        if (typeof createdTask.sceneId === 'number') activeSceneId.value = createdTask.sceneId
         if (boundScene) {
           void refreshControlSceneRuntime(boundScene.id)
         }
+        await refreshControlPageView()
       } else {
         const createdTask = await createSensorTask(createRemoteTaskDraft(kind, boundScene, draft))
         if (boundScene) {
@@ -2220,25 +2248,30 @@ export const useMonitorStore = defineStore('monitor', () => {
       sensorPageViewError.value = ''
       return sensorPageView.value
     }
-    if (sensorPageViewBusy) return sensorPageView.value
-    sensorPageViewBusy = true
-
+    const requestId = ++sensorPageViewRequestId
+    const requestedSceneId = activeScene.value?.id ?? null
+    const requestedTaskId = activeSenseTaskId.value
+    const requestedQuery = query.value
     try {
       const view = await fetchSensorPageView({
-        sceneId: activeScene.value?.id ?? null,
-        activeTaskId: activeSenseTaskId.value,
+        sceneId: requestedSceneId,
+        activeTaskId: requestedTaskId,
         collapsedLeft: collapsed.value.sense.left,
         focusPointId: activeSenseHotspotId.value,
-        query: query.value,
+        query: requestedQuery,
       })
+      if (
+        requestId !== sensorPageViewRequestId ||
+        requestedSceneId !== activeScene.value?.id ||
+        requestedQuery !== query.value
+      ) return sensorPageView.value
       sensorPageView.value = view
+      if (view.activeTaskId !== activeSenseTaskId.value) setActiveSenseTask(view.activeTaskId)
       sensorPageViewError.value = ''
       return view
     } catch (error) {
       sensorPageViewError.value = error instanceof Error ? error.message : '感知页面视图读取失败。'
       return null
-    } finally {
-      sensorPageViewBusy = false
     }
   }
 
@@ -2582,26 +2615,45 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function refreshControlPageView() {
-    if (controlPageViewBusy) return true
-    controlPageViewBusy = true
+    const requestId = ++controlPageViewRequestId
+    const requestedSceneId = activeScene.value?.id ?? null
+    const requestedTaskId = activeControlTaskId.value
+    const requestedQuery = query.value
     try {
-      controlPageView.value = await fetchControlPageView({ query: query.value })
+      const view = await fetchControlPageView({
+        sceneId: requestedSceneId,
+        activeTaskId: requestedTaskId,
+        query: requestedQuery,
+      })
+      if (
+        requestId !== controlPageViewRequestId ||
+        requestedSceneId !== activeScene.value?.id ||
+        requestedQuery !== query.value
+      ) return true
+      controlPageView.value = view
+      if (view.activeTaskId !== activeControlTaskId.value) activeControlTaskId.value = view.activeTaskId
       return true
     } catch (error) {
       signalStatusError.value = error instanceof Error ? error.message : '控制页视图读取失败。'
       return false
-    } finally {
-      controlPageViewBusy = false
     }
   }
 
   async function refreshControlTaskView(task = activeControlTask.value, featureKey = activeControlFeatureKey.value) {
     if (!task) return false
+    const requestId = ++controlTaskViewRequestId
+    const requestedSceneId = task.sceneId
     const key = controlTaskViewKey(task.id, featureKey)
     if (controlTaskViewBusy[key]) return true
     controlTaskViewBusy[key] = true
     try {
       const view = await fetchControlTaskView(task.id, featureKey)
+      if (
+        requestId !== controlTaskViewRequestId ||
+        task.id !== activeControlTask.value?.id ||
+        requestedSceneId !== activeScene.value?.id ||
+        (typeof view.sceneId === 'number' && view.sceneId !== requestedSceneId)
+      ) return false
       controlTaskViews.value = {
         ...controlTaskViews.value,
         [key]: view,
@@ -2628,8 +2680,10 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function selectControlTaskFeature(taskId: number, featureKey: ControlFeatureKey) {
-    activeControlTaskId.value = taskId
     const task = controlTasks.value.find((item) => item.id === taskId)
+    if (!task || typeof task.sceneId !== 'number') return
+    setActiveScene(task.sceneId)
+    activeControlTaskId.value = taskId
     const features = controlPageView.value.tasks.find((item) => item.id === taskId)?.features ?? []
     activeControlFeatureKey.value = features.some((feature) => feature.key === featureKey)
       ? featureKey
@@ -2800,6 +2854,11 @@ export const useMonitorStore = defineStore('monitor', () => {
     perceptionTaskResultBusy[taskId] = true
     try {
       const result = await fetchPerceptionTaskResults(taskId, 1)
+      if (
+        activeSenseTaskId.value !== taskId ||
+        task.sceneId !== activeScene.value?.id ||
+        (typeof result.view?.sceneId === 'number' && result.view.sceneId !== task.sceneId)
+      ) return false
       applyPerceptionSnapshot(result.task)
       if (result.frames[0]) {
         perceptionFrames.value = {
@@ -3538,6 +3597,8 @@ function createImportedRoadnetId(name: string, sceneId: number) {
 
 function createEmptyControlPageView(): ControlPageView {
   return {
+    sceneId: null,
+    activeTaskId: null,
     query: '',
     totalTaskCount: 0,
     filteredTaskCount: 0,

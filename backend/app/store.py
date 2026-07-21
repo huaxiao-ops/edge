@@ -173,6 +173,7 @@ class PlatformStore:
         self.control_runtime_logs = ControlRuntimeLogWriter(self.connect, json_dumps)
         self.recover_interrupted_runtime()
         self.seed_if_empty()
+        self.audit_task_scene_bindings()
         self.sync_algorithm_catalog()
         self.ensure_sumo_scene_roadnets()
 
@@ -1339,11 +1340,11 @@ class PlatformStore:
             ).fetchone()
             return self._spatial_binding_from_row(row) if row else None
 
-    def list_sensor_tasks(self) -> List[Dict[str, Any]]:
-        return self._list_tasks("sensor_tasks")
+    def list_sensor_tasks(self, scene_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        return self._list_tasks("sensor_tasks", scene_id)
 
-    def list_control_tasks(self) -> List[Dict[str, Any]]:
-        return self._list_tasks("control_tasks")
+    def list_control_tasks(self, scene_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        return self._list_tasks("control_tasks", scene_id)
 
     def get_sensor_task(self, task_id: int) -> Optional[Dict[str, Any]]:
         return self._get_task("sensor_tasks", task_id)
@@ -1366,6 +1367,7 @@ class PlatformStore:
             raise ValueError("感知任务不存在。")
         merged = {**current, **patch, "id": task_id}
         merged = self._normalize_sensor_task_for_write(merged)
+        self._ensure_task_scene_rebind_allowed("sense", current, merged)
         with self.connect() as conn:
             self._insert_task(conn, "sensor_tasks", merged, replace=True)
         return self.get_sensor_task(task_id) or merged
@@ -1392,6 +1394,7 @@ class PlatformStore:
             raise ValueError("控制任务不存在。")
         merged = {**current, **patch, "id": task_id}
         merged = self._normalize_control_task_for_write(merged)
+        self._ensure_task_scene_rebind_allowed("control", current, merged)
         with self.connect() as conn:
             self._insert_task(conn, "control_tasks", merged, replace=True)
         return self._get_task("control_tasks", task_id) or merged
@@ -1418,7 +1421,17 @@ class PlatformStore:
             raise ValueError("任务类型不能为空。")
 
         binding = normalized.get("binding") if isinstance(normalized.get("binding"), dict) else {}
-        scene_id = normalized.get("sceneId", normalized.get("scene_id", binding.get("sceneId")))
+        explicit_scene_id = normalized.get("sceneId", normalized.get("scene_id"))
+        binding_scene_id = binding.get("sceneId")
+        if explicit_scene_id not in (None, "") and binding_scene_id not in (None, ""):
+            try:
+                if int(explicit_scene_id) != int(binding_scene_id):
+                    raise ValueError("任务场景与绑定场景不一致。")
+            except (TypeError, ValueError) as exc:
+                if isinstance(exc, ValueError) and str(exc) == "任务场景与绑定场景不一致。":
+                    raise
+                raise ValueError("绑定场景无效。") from exc
+        scene_id = explicit_scene_id if explicit_scene_id not in (None, "") else binding_scene_id
         scene = None
         if scene_id not in (None, ""):
             try:
@@ -1429,7 +1442,7 @@ class PlatformStore:
             if not scene:
                 raise ValueError("绑定场景不存在。")
         else:
-            scene_id = None
+            raise ValueError("任务必须绑定场景。")
 
         algo_key = str(normalized.get("algoKey") or normalized.get("algo_key") or "").strip()
         algorithm = self._find_algorithm(algo_key, kind)
@@ -1477,7 +1490,131 @@ class PlatformStore:
             normalized["binding"] = next_binding
             if data_source:
                 normalized["dataSource"] = data_source
+        self._validate_task_scene_resources(kind, normalized, scene)
         return normalized, scene
+
+    def _validate_task_scene_resources(self, kind: str, task: Dict[str, Any], scene: Optional[Dict[str, Any]]) -> None:
+        if not scene:
+            raise ValueError("任务必须绑定有效场景。")
+        binding = task.get("binding") if isinstance(task.get("binding"), dict) else {}
+        scene_device_ids = {
+            str(value)
+            for device in scene.get("devices") or []
+            for value in (device.get("id"), device.get("name"), device.get("endpoint"))
+            if value not in (None, "")
+        }
+        if has_sumo_perception(scene):
+            scene_device_ids.add("sumo-traci-perception")
+        scene_binding_ids = {
+            str(value)
+            for item in scene.get("spatialBindings") or []
+            for value in (item.get("id"), item.get("targetId"))
+            if value not in (None, "")
+        }
+        requested_data_source = str(
+            task.get("dataSource")
+            or binding.get("dataSourceId")
+            or binding.get("dataSource")
+            or ""
+        ).strip()
+        scene_data_source_ids = {
+            str(value)
+            for source in scene.get("dataSources") or []
+            for value in (source.get("id"), source.get("name"), source.get("endpoint"))
+            if value not in (None, "")
+        }
+        if requested_data_source and requested_data_source not in scene_data_source_ids:
+            for other_scene in self.list_scenes():
+                if other_scene.get("id") == scene.get("id"):
+                    continue
+                foreign_source_ids = {
+                    str(value)
+                    for source in other_scene.get("dataSources") or []
+                    for value in (source.get("id"), source.get("name"), source.get("endpoint"))
+                    if value not in (None, "")
+                }
+                if requested_data_source in foreign_source_ids:
+                    raise ValueError("感知数据源不属于绑定场景。")
+        if kind == "sense":
+            selected = [str(value) for value in binding.get("deviceIds") or [] if value not in (None, "")]
+            foreign = [value for value in selected if value not in scene_device_ids]
+            if foreign:
+                raise ValueError("感知设备不属于绑定场景：%s。" % "、".join(foreign))
+            return
+        target_id = str(binding.get("controlTargetId") or binding.get("signalDeviceId") or "").strip()
+        spatial_binding_id = str(binding.get("spatialBindingId") or "").strip()
+        if spatial_binding_id and spatial_binding_id not in scene_binding_ids:
+            raise ValueError("控制空间绑定不属于当前场景。")
+        if target_id and target_id not in scene_device_ids and target_id not in scene_binding_ids:
+            # Algorithm-defined logical targets are allowed unless that identifier belongs to another scene.
+            for other_scene in self.list_scenes():
+                if other_scene.get("id") == scene.get("id"):
+                    continue
+                foreign_ids = {
+                    str(value)
+                    for device in other_scene.get("devices") or []
+                    for value in (device.get("id"), device.get("name"), device.get("endpoint"))
+                    if value not in (None, "")
+                }
+                foreign_ids.update(
+                    str(value)
+                    for item in other_scene.get("spatialBindings") or []
+                    for value in (item.get("id"), item.get("targetId"))
+                    if value not in (None, "")
+                )
+                if target_id in foreign_ids:
+                    raise ValueError("控制目标不属于绑定场景。")
+
+    def _ensure_task_scene_rebind_allowed(
+        self,
+        kind: str,
+        current: Dict[str, Any],
+        updated: Dict[str, Any],
+    ) -> None:
+        if current.get("sceneId") == updated.get("sceneId"):
+            return
+        if str(current.get("status") or "ready") != "ready" or self._task_has_runtime_history(kind, int(current.get("id") or 0)):
+            raise ValueError("已有运行历史的任务不能更换场景，请在目标场景新建任务。")
+
+    def _task_has_runtime_history(self, kind: str, task_id: int) -> bool:
+        if task_id <= 0:
+            return False
+        with self.connect() as conn:
+            if conn.execute("SELECT 1 FROM task_runtime WHERE task_id = ? LIMIT 1", (task_id,)).fetchone():
+                return True
+            if conn.execute("SELECT 1 FROM result_records WHERE task_id = ? LIMIT 1", (task_id,)).fetchone():
+                return True
+            if kind == "control":
+                return bool(conn.execute("SELECT 1 FROM control_runtime_logs WHERE task_id = ? LIMIT 1", (task_id,)).fetchone())
+            for table in ("perceived_object_state", "perceived_motion_state", "perceived_lane_state", "perceived_event", "perceived_signal_state"):
+                if conn.execute("SELECT 1 FROM %s WHERE task_id = ? LIMIT 1" % table, (task_id,)).fetchone():
+                    return True
+        return False
+
+    def audit_task_scene_bindings(self) -> None:
+        scenes = {int(scene["id"]): scene for scene in self.list_scenes() if scene.get("id") is not None}
+        with self.connect() as conn:
+            for table in ("sensor_tasks", "control_tasks"):
+                rows = conn.execute("SELECT id, scene_id, scene_name, binding_json FROM %s" % table).fetchall()
+                for row in rows:
+                    binding = json_loads(row["binding_json"], {})
+                    raw_scene_id = row["scene_id"] if row["scene_id"] not in (None, "") else binding.get("sceneId")
+                    try:
+                        scene_id = int(raw_scene_id)
+                    except (TypeError, ValueError):
+                        scene_id = 0
+                    scene = scenes.get(scene_id)
+                    if scene:
+                        binding["sceneId"] = scene_id
+                        conn.execute(
+                            "UPDATE %s SET scene_id = ?, scene_name = ?, binding_json = ? WHERE id = ?" % table,
+                            (scene_id, scene.get("name") or "", json_dumps(binding), int(row["id"])),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE %s SET status = 'error', scene_name = '绑定异常' WHERE id = ?" % table,
+                            (int(row["id"]),),
+                        )
 
     def _find_algorithm(self, key: str, domain: str) -> Optional[Dict[str, Any]]:
         if not key:
@@ -4329,6 +4466,195 @@ class PlatformStore:
                 runtime = snapshot
         return runtime
 
+    def control_pipeline_for_view(self, task: Dict[str, Any], runtime: Dict[str, Any]) -> Dict[str, Any]:
+        run_id = str(runtime.get("controlRunId") or "")
+        task_id = int(task.get("id") or 0)
+        scene_id = int(task.get("sceneId") or 0)
+        pipeline = {
+            "sceneId": scene_id or None,
+            "taskId": task_id or None,
+            "controlRunId": run_id,
+            "candidates": [],
+            "decisions": [],
+            "commands": [],
+            "executions": [],
+            "feedback": [],
+            "signalSupply": [],
+        }
+        if not run_id or not task_id or not scene_id:
+            return pipeline
+        kind_keys = {
+            "candidate": "candidates",
+            "decision": "decisions",
+            "command": "commands",
+            "execution": "executions",
+            "feedback": "feedback",
+            "signal_supply": "signalSupply",
+        }
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, kind, sim_time_s, entity_id, payload_json
+                FROM control_runtime_logs
+                WHERE run_id = ? AND task_id = ? AND scene_id = ?
+                  AND kind IN ('candidate', 'decision', 'command', 'execution', 'feedback', 'signal_supply')
+                ORDER BY sim_time_s ASC, id ASC
+                """,
+                (run_id, task_id, scene_id),
+            ).fetchall()
+        for row in rows:
+            kind = str(row["kind"] or "")
+            key = kind_keys.get(kind)
+            if not key:
+                continue
+            payload = json_loads(row["payload_json"], {})
+            if not isinstance(payload, dict):
+                payload = {}
+            normalized = self._localize_control_pipeline_row(kind, payload)
+            normalized.update(
+                {
+                    "logId": int(row["id"]),
+                    "sceneId": scene_id,
+                    "taskId": task_id,
+                    "controlRunId": run_id,
+                    "simTimeS": float(payload.get("sim_time_s", payload.get("timestamp", row["sim_time_s"] or 0.0)) or 0.0),
+                    "entityId": str(row["entity_id"] or ""),
+                }
+            )
+            pipeline[key].append(normalized)
+        return pipeline
+
+    @staticmethod
+    def _localize_control_pipeline_row(kind: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        row = dict(payload)
+        action = str(
+            row.get("candidate_action")
+            or row.get("selected_action")
+            or row.get("chosen_action")
+            or row.get("control_action")
+            or row.get("command_type")
+            or row.get("event_type")
+            or ""
+        )
+        action_labels = {
+            "MONITOR_ONLY": "仅监测",
+            "monitor_only": "仅监测",
+            "HOLD_AT_STOP": "驻站等待",
+            "hold": "驻站等待",
+            "early_hold": "驻站等待",
+            "HOLD_COMMAND": "驻站等待",
+            "SPEED_GUIDANCE": "速度引导",
+            "SPEED_GUIDANCE_COMMAND": "速度引导",
+            "LOW_SPEED_GUIDANCE": "低速引导",
+            "early_low_speed_guidance": "低速引导",
+            "late_speed_only": "辅助提速",
+            "late_speed_guidance_only": "辅助提速",
+            "SIGNAL_PRIORITY_REQUEST": "绿灯延长",
+            "late_signal_speed": "绿延加速度引导",
+            "signal_request_plus_speed_guidance": "绿延加速度引导",
+            "signal_request_only": "绿灯延长",
+            "signal_only": "绿灯延长",
+            "PRIORITY_EXTENSION": "优先绿延",
+            "COMPENSATION": "相位补偿",
+            "RECOVERY": "配时恢复",
+        }
+        status = str(row.get("execution_status") or row.get("status") or row.get("signal_supply_state") or "")
+        status_labels = {
+            "pending": "待执行",
+            "accepted": "已接受",
+            "accepted_pending": "已接受，等待生效",
+            "applied": "已执行",
+            "done": "已完成",
+            "assumed_accepted": "已执行",
+            "rejected": "已拒绝",
+            "failed": "执行失败",
+            "stub_not_sent": "现场设备协议未接入",
+            "NORMAL": "正常供给",
+            "PRIORITY_CYCLE": "优先绿延中",
+            "COMPENSATION_CYCLE": "相位补偿中",
+            "RECOVERY": "配时恢复中",
+        }
+        classification = str(row.get("classification") or row.get("predicted_status") or "")
+        classification_labels = {
+            "early": "早到公交",
+            "predicted_early": "早到公交",
+            "on_time": "准点公交",
+            "predicted_on_time": "准点公交",
+            "late": "晚到公交",
+            "predicted_late": "晚到公交",
+        }
+        reason = str(
+            row.get("decision_reason")
+            or row.get("reason")
+            or row.get("reject_reason")
+            or row.get("rejected_reason")
+            or row.get("request_reason")
+            or ""
+        )
+        reason_labels = {
+            "eligible_fixed_green_extension_request": "满足固定绿延请求条件",
+            "terminal_stage_no_control": "车辆已进入终端阶段，不再控制",
+            "vehicle_stage_locked": "本车辆阶段已执行过控制",
+            "retry_cooldown": "控制重试冷却中",
+            "memory_locked_or_frozen": "本轮控制状态已锁定",
+            "early_no_feasible_candidate": "偏早公交暂无可行控制候选",
+            "predicted_on_time_monitor": "预测准点，仅持续监测",
+            "late_no_feasible_candidate": "偏晚公交暂无可行控制候选",
+            "status_not_available": "准点状态暂不可用",
+            "pair_not_predicted_early": "当前公交对并非偏早",
+            "pair_not_predicted_late": "当前公交对并非偏晚",
+            "headway_not_available": "车头时距暂不可用",
+            "signal_or_green_end_missing": "缺少实时信号或绿灯结束时刻",
+            "signal_or_eta_missing": "缺少实时信号或车辆预计到达时刻",
+            "protocol_check_failed": "绿延协议条件未全部满足",
+            "same_cycle_priority_already_used": "本信号周期已使用过公交优先",
+            "green_countdown_active": "已进入绿灯禁发倒计时",
+            "not_target_priority_phase": "当前不是目标优先相位",
+            "phase_locked": "当前信号相位已锁定",
+            "duty_control_active": "信号供给处于补偿控制",
+            "offset_transition_active": "信号供给处于恢复过渡",
+            "fixed_A_green_extension_executed": "A 相位固定绿延已执行",
+            "recover_extension_by_A_B_C_green_3_3_2": "正在按 3秒+3秒+2秒补偿恢复",
+            "recovery_debt_cleared_priority_reenabled": "补偿完成，公交优先已恢复",
+            "field_obu_protocol_not_connected": "现场 OBU 协议尚未接入",
+            "field_signal_protocol_not_connected": "现场信号机协议尚未接入",
+            "traci_execution_failed": "TraCI 执行失败",
+        }
+        reason_label = "；".join(reason_labels.get(item, item) for item in reason.split(";") if item)
+        feasible = row.get("candidate_feasible")
+        issue_command = bool(row.get("issue_command") or row.get("control_action_issued"))
+        if kind == "candidate":
+            stage_label = "候选可行" if feasible is True else "滚动评估，未下发"
+        elif kind == "decision":
+            stage_label = "已选中并生成命令" if issue_command else "算法决策，仅监测"
+        elif kind == "command":
+            stage_label = "仅监测，不计入控制指令" if action.upper() == "MONITOR_ONLY" else "控制命令已生成"
+        elif kind == "execution":
+            stage_label = status_labels.get(status, "执行器已处理" if status else "等待执行器处理")
+        elif kind == "feedback":
+            accepted = row.get("accepted_flag", row.get("accepted"))
+            stage_label = "执行反馈已接受" if accepted is True else "执行反馈已拒绝" if accepted is False else "等待执行反馈"
+        else:
+            stage_label = status_labels.get(status, "信号供给记录")
+        row.update(
+            {
+                "actionType": action,
+                "actionLabel": action_labels.get(action, action or "无控制动作"),
+                "statusCode": status,
+                "statusLabel": status_labels.get(status, status or stage_label),
+                "classificationLabel": classification_labels.get(classification, classification or "未分类"),
+                "stageLabel": stage_label,
+                "reasonCode": reason,
+                "reasonLabel": reason_label,
+                "sourceDecisionId": str(row.get("source_decision_id") or row.get("decision_id") or ""),
+                "commandId": str(row.get("command_id") or ""),
+                "pairId": str(row.get("pair_id") or ""),
+                "busId": str(row.get("bus_id") or row.get("vehicle_id") or row.get("rear_bus_id") or ""),
+                "raw": dict(payload),
+            }
+        )
+        return row
+
     def _station_priority_sqlite_snapshot(
         self,
         stream: Dict[str, Any],
@@ -4517,11 +4843,41 @@ class PlatformStore:
         task: Dict[str, Any],
         log_rows: Dict[str, List[Dict[str, Any]]],
     ) -> None:
+        normalized_rows = {
+            kind: [dict(row) for row in rows or []]
+            for kind, rows in (log_rows or {}).items()
+        }
+        decisions_by_tick: Dict[Tuple[float, str], str] = {}
+        decisions_by_command: Dict[str, str] = {}
+        for command in normalized_rows.get("command") or []:
+            decision_id = str(command.get("source_decision_id") or "")
+            if not decision_id:
+                continue
+            tick_key = (
+                float(command.get("sim_time_s", command.get("timestamp", 0.0)) or 0.0),
+                str(command.get("pair_id") or ""),
+            )
+            decisions_by_tick.setdefault(tick_key, decision_id)
+            command_id = str(command.get("command_id") or "")
+            if command_id:
+                decisions_by_command[command_id] = decision_id
+        for kind in ("candidate", "decision"):
+            for row in normalized_rows.get(kind) or []:
+                tick_key = (
+                    float(row.get("sim_time_s", row.get("timestamp", 0.0)) or 0.0),
+                    str(row.get("pair_id") or ""),
+                )
+                if decisions_by_tick.get(tick_key):
+                    row.setdefault("source_decision_id", decisions_by_tick[tick_key])
+        for row in normalized_rows.get("feedback") or []:
+            command_id = str(row.get("command_id") or "")
+            if decisions_by_command.get(command_id):
+                row.setdefault("source_decision_id", decisions_by_command[command_id])
         self.control_runtime_logs.write(
             run_id,
             int(task.get("id") or 0),
             int(task.get("sceneId")) if task.get("sceneId") not in (None, "") else None,
-            log_rows,
+            normalized_rows,
         )
 
     def _mirror_station_algorithm_signal_commands(
@@ -7481,9 +7837,12 @@ class PlatformStore:
             "transform": json_loads(row["transform_json"], {}),
         }
 
-    def _list_tasks(self, table: str) -> List[Dict[str, Any]]:
+    def _list_tasks(self, table: str, scene_id: Optional[int] = None) -> List[Dict[str, Any]]:
         with self.connect() as conn:
-            rows = conn.execute("SELECT * FROM %s ORDER BY id" % table).fetchall()
+            if scene_id is None:
+                rows = conn.execute("SELECT * FROM %s ORDER BY id" % table).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM %s WHERE scene_id = ? ORDER BY id" % table, (int(scene_id),)).fetchall()
             return [self._task_from_row(row) for row in rows]
 
     def _get_task(self, table: str, task_id: int) -> Optional[Dict[str, Any]]:
