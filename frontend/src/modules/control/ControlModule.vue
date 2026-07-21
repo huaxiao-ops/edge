@@ -41,7 +41,6 @@ const CONTROL_REPLAY_REFRESH_MS = 2000
 const CONTROL_IDLE_REFRESH_MS = 2000
 const CONTROL_PAGE_REFRESH_MS = 3000
 const CONTROL_CUE_DURATION_MS = 3600
-const SECTION_APPROACH_EDGES = new Set(['259', '255', '201', '117'])
 const runtimeMapFrame = ref<SumoRuntimeFrame | null>(null)
 const activeControlCue = ref<ControlVisualCue | null>(null)
 const seenControlCommandIds = new Set<string>()
@@ -75,25 +74,14 @@ const sectionControl = computed(() => {
   const control = activeControlTaskView.value?.sectionControl ?? null
   const frame = runtimeMapFrame.value
   if (!control || !frame) return control
+  const liveControl = frame.control as typeof control
   return {
     ...control,
-    ...frame.control,
+    ...liveControl,
     simTimeS: frame.simTimeS,
     currentSimTimeS: frame.simTimeS,
-    currentVehicleSpeeds: frame.vehicles
-      .filter((vehicle) => vehicle.targetBus && SECTION_APPROACH_EDGES.has(vehicle.edgeId || ''))
-      .map((vehicle) => ({
-        vehicleId: vehicle.vehicleId,
-        busId: vehicle.vehicleId,
-        routeId: vehicle.routeId,
-        edgeId: vehicle.edgeId,
-        laneId: vehicle.laneId,
-        lanePositionM: vehicle.lanePositionM,
-        speedMps: vehicle.speedMps,
-        speedKph: vehicle.speedKph,
-        simTimeS: frame.simTimeS,
-      })),
-    currentLaneSpeeds: frame.laneStats,
+    currentVehicleSpeeds: liveControl?.currentVehicleSpeeds ?? control.currentVehicleSpeeds ?? [],
+    currentLaneSpeeds: liveControl?.currentLaneSpeeds ?? control.currentLaneSpeeds ?? [],
   }
 })
 const priorityControl = computed(() => {
