@@ -269,6 +269,34 @@ CREATE TABLE IF NOT EXISTS control_runtime_logs (
     updated_at BIGINT NOT NULL,
     UNIQUE(run_id, kind, sim_time_s, entity_id)
 );
+CREATE TABLE IF NOT EXISTS control_runtime_diagnostics (
+    id BIGSERIAL,
+    run_id TEXT NOT NULL,
+    task_id BIGINT NOT NULL,
+    scene_id BIGINT,
+    kind TEXT NOT NULL,
+    sim_time_s DOUBLE PRECISION NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT '',
+    state_hash TEXT NOT NULL,
+    payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+) PARTITION BY RANGE (created_at);
+CREATE TABLE IF NOT EXISTS control_run_summaries (
+    run_id TEXT PRIMARY KEY,
+    task_id BIGINT NOT NULL,
+    scene_id BIGINT,
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at BIGINT NOT NULL,
+    stopped_at BIGINT,
+    sim_time_s DOUBLE PRECISION NOT NULL DEFAULT 0,
+    audit_count BIGINT NOT NULL DEFAULT 0,
+    diagnostic_count BIGINT NOT NULL DEFAULT 0,
+    skipped_count BIGINT NOT NULL DEFAULT 0,
+    summary_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS vehicle_latest_state (
     scene_id BIGINT NOT NULL,
     object_id TEXT NOT NULL,
@@ -329,6 +357,10 @@ CREATE INDEX IF NOT EXISTS idx_perceived_signal_run_time
 ON perceived_signal_state(run_id, sim_time_s);
 CREATE INDEX IF NOT EXISTS idx_control_runtime_logs_task_time
 ON control_runtime_logs(task_id, run_id, sim_time_s);
+CREATE INDEX IF NOT EXISTS idx_control_runtime_diagnostics_task_time
+ON control_runtime_diagnostics(task_id, run_id, kind, sim_time_s DESC);
+CREATE INDEX IF NOT EXISTS idx_control_runtime_diagnostics_created
+ON control_runtime_diagnostics(created_at);
 """
 
 
@@ -367,6 +399,38 @@ CREATE TABLE IF NOT EXISTS perception_run_summaries (
     started_at INTEGER NOT NULL,
     stopped_at INTEGER,
     sim_time_s REAL NOT NULL DEFAULT 0,
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS control_runtime_diagnostics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    task_id INTEGER NOT NULL,
+    scene_id INTEGER,
+    kind TEXT NOT NULL,
+    sim_time_s REAL NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT '',
+    state_hash TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_control_runtime_diagnostics_task_time
+ON control_runtime_diagnostics(task_id, run_id, kind, sim_time_s DESC);
+CREATE INDEX IF NOT EXISTS idx_control_runtime_diagnostics_created
+ON control_runtime_diagnostics(created_at);
+CREATE TABLE IF NOT EXISTS control_run_summaries (
+    run_id TEXT PRIMARY KEY,
+    task_id INTEGER NOT NULL,
+    scene_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at INTEGER NOT NULL,
+    stopped_at INTEGER,
+    sim_time_s REAL NOT NULL DEFAULT 0,
+    audit_count INTEGER NOT NULL DEFAULT 0,
+    diagnostic_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
     summary_json TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL

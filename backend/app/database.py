@@ -326,6 +326,9 @@ class PlatformDatabase:
         for table in ("perceived_lane_state", "perceived_event", "perceived_signal_state"):
             self._ensure_hour_partition(table, created_at_ms)
 
+    def ensure_control_diagnostic_partition(self, created_at_ms: int) -> None:
+        self._ensure_hour_partition("control_runtime_diagnostics", created_at_ms)
+
     def _ensure_hour_partition(self, table: str, created_at_ms: int) -> None:
         if self.backend != "postgresql":
             return

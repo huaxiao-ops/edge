@@ -668,8 +668,12 @@ def run_smoke() -> dict[str, Any]:
     resumed_response.close()
     with store.connect() as conn:
         log_count = conn.execute(
-            "SELECT COUNT(*) AS count FROM control_runtime_logs WHERE task_id = ?",
-            (stale_station_task["id"],),
+            """
+            SELECT
+                (SELECT COUNT(*) FROM control_runtime_logs WHERE task_id = ?) +
+                (SELECT COUNT(*) FROM control_runtime_diagnostics WHERE task_id = ?) AS count
+            """,
+            (stale_station_task["id"], stale_station_task["id"]),
         ).fetchone()["count"]
         physical_command_count = conn.execute(
             "SELECT COUNT(*) AS count FROM control_commands WHERE command_id LIKE ?",
@@ -738,8 +742,12 @@ def run_smoke() -> dict[str, Any]:
     )
     with store.connect() as conn:
         section_log_count = conn.execute(
-            "SELECT COUNT(*) AS count FROM control_runtime_logs WHERE task_id = ?",
-            (live_section_task["id"],),
+            """
+            SELECT
+                (SELECT COUNT(*) FROM control_runtime_logs WHERE task_id = ?) +
+                (SELECT COUNT(*) FROM control_runtime_diagnostics WHERE task_id = ?) AS count
+            """,
+            (live_section_task["id"], live_section_task["id"]),
         ).fetchone()["count"]
     assert_true(section_log_count > 0, "live section algorithm should persist controlled runtime logs")
     metric_config = store._section_metric_config(sumo_scene_id)

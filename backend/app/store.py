@@ -73,6 +73,9 @@ PERCEPTION_HISTORY_RETENTION_MS = int(os.getenv("CLAWTLC_PERCEPTION_RETENTION_HO
 PERCEPTION_MAINTENANCE_INTERVAL_MS = int(
     os.getenv("CLAWTLC_PERCEPTION_MAINTENANCE_INTERVAL_S", "3600") or 3600
 ) * 1000
+CONTROL_DIAGNOSTIC_MAINTENANCE_INTERVAL_MS = int(
+    os.getenv("CONTROL_DIAGNOSTIC_MAINTENANCE_INTERVAL_S", "3600") or 3600
+) * 1000
 ORDINARY_VEHICLE_HISTORY_SAMPLE_S = max(
     1,
     int(os.getenv("CLAWTLC_ORDINARY_VEHICLE_SAMPLE_S", "5") or 5),
@@ -155,6 +158,7 @@ class PlatformStore:
             "signalRowsWritten": 0,
             "eventRowsWritten": 0,
         }
+        self._last_control_maintenance_at = 0
         self._cycle_accumulators: Dict[str, Dict[str, Any]] = {}
         self._section_cycle_trackers: Dict[str, SectionCycleMetricTracker] = {}
         self._section_metric_configs: Dict[int, Dict[str, Any]] = {}
@@ -179,7 +183,11 @@ class PlatformStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
         self.init_schema()
-        self.control_runtime_logs = ControlRuntimeLogWriter(self.connect, json_dumps)
+        self.control_runtime_logs = ControlRuntimeLogWriter(
+            self.connect,
+            json_dumps,
+            ensure_diagnostic_partition=self.database.ensure_control_diagnostic_partition,
+        )
         self.recover_interrupted_runtime()
         self.seed_if_empty()
         self.audit_task_scene_bindings()
@@ -194,10 +202,14 @@ class PlatformStore:
         with self._storage_metrics_lock:
             metrics = dict(self._storage_metrics)
         maintenance: Dict[str, Any] = {}
+        control_maintenance: Dict[str, Any] = {}
         try:
             with self.connect() as conn:
                 row = conn.execute(
                     "SELECT * FROM storage_maintenance WHERE key = 'perception-retention'"
+                ).fetchone()
+                control_row = conn.execute(
+                    "SELECT * FROM storage_maintenance WHERE key = 'control-diagnostics-retention'"
                 ).fetchone()
             if row:
                 maintenance = {
@@ -206,15 +218,67 @@ class PlatformStore:
                     "updatedAt": row["updated_at"],
                     "detail": json_loads(row["detail_json"], {}),
                 }
+            if control_row:
+                control_maintenance = {
+                    "status": control_row["status"],
+                    "lastRunAt": control_row["last_run_at"],
+                    "updatedAt": control_row["updated_at"],
+                    "detail": json_loads(control_row["detail_json"], {}),
+                }
         except Exception as exc:
             maintenance = {"status": "error", "error": str(exc)}
+            control_maintenance = {"status": "error", "error": str(exc)}
+        control_logs = self.control_runtime_logs.status()
+        control_logs.update(self._control_storage_sizes())
+        projected_bytes = int(control_logs.get("projectedPayloadBytesPerDay") or 0)
+        control_logs["projectedBytesPerDay"] = projected_bytes
+        control_logs["growthAlert"] = bool(control_logs.get("projectionReady")) and projected_bytes > 500 * 1024 * 1024
+        control_logs["maintenance"] = control_maintenance
+        disk_root = Path(os.getenv("CLAWTLC_DATA_PATH", "/data" if Path("/data").exists() else str(self.db_path.parent)))
+        try:
+            usage = shutil.disk_usage(disk_root)
+            used_pct = round((usage.used / max(1, usage.total)) * 100, 2)
+            control_logs["disk"] = {
+                "path": str(disk_root),
+                "totalBytes": usage.total,
+                "usedBytes": usage.used,
+                "freeBytes": usage.free,
+                "usedPercent": used_pct,
+                "warning": used_pct >= 70,
+                "critical": used_pct >= 80,
+            }
+        except OSError as exc:
+            control_logs["disk"] = {"path": str(disk_root), "error": str(exc)}
         return {
             "database": database,
             "retentionHours": round(PERCEPTION_HISTORY_RETENTION_MS / 3_600_000),
             "ordinaryVehicleSampleSeconds": ORDINARY_VEHICLE_HISTORY_SAMPLE_S,
             "ingest": metrics,
             "maintenance": maintenance,
+            "controlLogs": control_logs,
         }
+
+    def _control_storage_sizes(self) -> Dict[str, Any]:
+        if self.database_backend != "postgresql":
+            return {"auditBytes": None, "diagnosticBytes": None}
+        try:
+            with self.connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT pg_total_relation_size('control_runtime_logs') AS audit_bytes,
+                           COALESCE((
+                               SELECT SUM(pg_total_relation_size(inhrelid))
+                               FROM pg_inherits
+                               WHERE inhparent = 'control_runtime_diagnostics'::regclass
+                           ), 0) AS diagnostic_bytes
+                    """
+                ).fetchone()
+            return {
+                "auditBytes": int(row["audit_bytes"] or 0),
+                "diagnosticBytes": int(row["diagnostic_bytes"] or 0),
+            }
+        except Exception as exc:
+            return {"auditBytes": None, "diagnosticBytes": None, "sizeError": str(exc)}
 
     def init_schema(self) -> None:
         if self.database_backend == "postgresql":
@@ -518,6 +582,8 @@ class PlatformStore:
             CREATE INDEX IF NOT EXISTS idx_perceived_event_run_time ON perceived_event(run_id, sim_time_s);
             CREATE INDEX IF NOT EXISTS idx_perceived_signal_run_time ON perceived_signal_state(run_id, sim_time_s);
             CREATE INDEX IF NOT EXISTS idx_control_runtime_logs_task_time ON control_runtime_logs(task_id, run_id, sim_time_s);
+            CREATE INDEX IF NOT EXISTS idx_control_runtime_diagnostics_task_time ON control_runtime_diagnostics(task_id, run_id, kind, sim_time_s DESC);
+            CREATE INDEX IF NOT EXISTS idx_control_runtime_diagnostics_created ON control_runtime_diagnostics(created_at);
             """
         )
 
@@ -576,6 +642,10 @@ class PlatformStore:
     def recover_interrupted_runtime(self) -> None:
         now = now_ms()
         message = "服务重启，运行流已停止。"
+        for task in self.list_control_tasks():
+            if str(task.get("status") or "") != "running":
+                continue
+            self._finalize_control_run(task, self.get_runtime(int(task.get("id") or 0)), "interrupted")
         with self.connect() as conn:
             conn.execute(
                 """
@@ -2773,6 +2843,7 @@ class PlatformStore:
             )
         if health_status == "failed" and fail_task:
             self.update_control_task(int(task.get("id") or 0), {"status": "error"})
+            self._finalize_control_run(task, runtime, "error")
             self.station_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
             self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
             next_runtime.update(
@@ -2921,6 +2992,7 @@ class PlatformStore:
                 (timestamp, sim_time, run_id),
             )
         self._maintain_perception_storage(timestamp)
+        self._maintain_control_storage(timestamp)
         self._update_cycle_accumulator(run_id, scene_id, vehicles, lane_stats, signals, events, sim_time, timestamp)
         self._update_section_cycle_tracker(run_id, scene_id, vehicles, sim_time, timestamp)
         with self._storage_metrics_lock:
@@ -2996,6 +3068,7 @@ class PlatformStore:
                 message = "控制任务消费 SUMO 实时帧失败：%s" % exc
                 self.update_control_task(int(task.get("id") or 0), {"status": "error"})
                 runtime = self.get_runtime(int(task.get("id") or 0))
+                self._finalize_control_run(task, runtime, "error")
                 self._stop_control_plugin(task, runtime)
                 runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
                 self._save_runtime(runtime)
@@ -3082,6 +3155,22 @@ class PlatformStore:
             )
         )
         return result if isinstance(result, dict) else {}
+
+    def _finalize_control_run(self, task: Dict[str, Any], runtime: Dict[str, Any], status: str) -> None:
+        run_id = str(runtime.get("controlRunId") or "")
+        if not run_id:
+            return
+        latest_frame = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
+        frame_summary = latest_frame.get("summary") if isinstance(latest_frame.get("summary"), dict) else {}
+        summary = frame_summary.get("stationControl") or frame_summary.get("sectionControl") or {}
+        self.control_runtime_logs.finalize_run(
+            run_id,
+            int(task.get("id") or runtime.get("taskId") or 0),
+            int(task.get("sceneId")) if task.get("sceneId") not in (None, "") else None,
+            status=status,
+            sim_time_s=float(runtime.get("currentSimTimeS") or runtime.get("simTimeS") or latest_frame.get("simTimeS") or 0.0),
+            summary=summary if isinstance(summary, dict) else {},
+        )
 
     @staticmethod
     def _section_baseline_profile_id(scene_id: int) -> str:
@@ -3619,6 +3708,7 @@ class PlatformStore:
             for task in running_control_tasks:
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 old_control_run_id = str(runtime.get("controlRunId") or "")
+                self._finalize_control_run(task, runtime, "cycle-completed")
                 self.station_priority_runtime.stop(old_control_run_id)
                 self.section_priority_runtime.stop(old_control_run_id)
                 is_section = self._is_section_priority_control_task(task, scene)
@@ -3712,6 +3802,65 @@ class PlatformStore:
         with self._storage_metrics_lock:
             self._storage_metrics["lastMaintenanceAt"] = timestamp
             self._storage_metrics["lastMaintenanceError"] = detail.get("error") or ""
+
+    def _maintain_control_storage(self, timestamp: int) -> None:
+        if timestamp - self._last_control_maintenance_at < CONTROL_DIAGNOSTIC_MAINTENANCE_INTERVAL_MS:
+            return
+        self._last_control_maintenance_at = timestamp
+        cutoff = self.control_runtime_logs.diagnostic_cutoff_ms(timestamp)
+        status = "succeeded"
+        detail: Dict[str, Any] = {
+            "cutoff": cutoff,
+            "retentionHours": self.control_runtime_logs.policy.diagnostics_retention_hours,
+            "droppedPartitions": [],
+            "deletedRows": 0,
+            "consecutiveFailures": 0,
+            "alert": False,
+        }
+        try:
+            if self.database_backend == "postgresql":
+                detail["droppedPartitions"] = self.database.drop_history_partitions_before(
+                    cutoff,
+                    ("control_runtime_diagnostics",),
+                )
+            else:
+                with self.connect() as conn:
+                    deleted = conn.execute(
+                        """
+                        DELETE FROM control_runtime_diagnostics
+                        WHERE id IN (
+                            SELECT id FROM control_runtime_diagnostics
+                            WHERE created_at < ?
+                            ORDER BY id ASC
+                            LIMIT 5000
+                        )
+                        """,
+                        (cutoff,),
+                    )
+                    detail["deletedRows"] = deleted.rowcount
+        except Exception as exc:
+            status = "error"
+            detail["error"] = str(exc)
+        with self.connect() as conn:
+            previous = conn.execute(
+                "SELECT detail_json FROM storage_maintenance WHERE key = 'control-diagnostics-retention'"
+            ).fetchone()
+            previous_detail = json_loads(previous["detail_json"], {}) if previous else {}
+            if status == "error":
+                detail["consecutiveFailures"] = int(previous_detail.get("consecutiveFailures") or 0) + 1
+                detail["alert"] = detail["consecutiveFailures"] >= 2
+            conn.execute(
+                """
+                INSERT INTO storage_maintenance(key, last_run_at, status, detail_json, updated_at)
+                VALUES ('control-diagnostics-retention', ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    last_run_at = excluded.last_run_at,
+                    status = excluded.status,
+                    detail_json = excluded.detail_json,
+                    updated_at = excluded.updated_at
+                """,
+                (timestamp, status, json_dumps(detail), timestamp),
+            )
 
     def _update_cycle_accumulator(
         self,
@@ -4971,18 +5120,31 @@ class PlatformStore:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, kind, sim_time_s, entity_id, payload_json, kind_rank
-                FROM (
-                    SELECT id, kind, sim_time_s, entity_id, payload_json,
-                           ROW_NUMBER() OVER (PARTITION BY kind ORDER BY sim_time_s DESC, id DESC) AS kind_rank
+                WITH combined AS (
+                    SELECT id, kind, sim_time_s, entity_id, payload_json, 'audit' AS storage_tier
                     FROM control_runtime_logs
                     WHERE run_id = ? AND task_id = ? AND scene_id = ?
                       AND kind IN ('candidate', 'decision', 'command', 'execution', 'feedback', 'signal_supply')
-                ) ranked
+                    UNION ALL
+                    SELECT id, kind, sim_time_s, entity_id, payload_json, 'diagnostic' AS storage_tier
+                    FROM control_runtime_diagnostics
+                    WHERE run_id = ? AND task_id = ? AND scene_id = ?
+                      AND kind IN ('candidate', 'decision', 'command')
+                ), ranked AS (
+                    SELECT id, kind, sim_time_s, entity_id, payload_json, storage_tier,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY storage_tier, kind
+                               ORDER BY sim_time_s DESC,
+                                        id DESC
+                           ) AS kind_rank
+                    FROM combined
+                )
+                SELECT id, kind, sim_time_s, entity_id, payload_json, storage_tier, kind_rank
+                FROM ranked
                 WHERE kind_rank <= 121
                 ORDER BY sim_time_s ASC, id ASC
                 """,
-                (run_id, task_id, scene_id),
+                (run_id, task_id, scene_id, run_id, task_id, scene_id),
             ).fetchall()
         for row in rows:
             kind = str(row["kind"] or "")
@@ -4995,18 +5157,42 @@ class PlatformStore:
             payload = json_loads(row["payload_json"], {})
             if not isinstance(payload, dict):
                 payload = {}
-            normalized = self._localize_control_pipeline_row(kind, payload)
-            normalized.update(
-                {
-                    "logId": int(row["id"]),
-                    "sceneId": scene_id,
-                    "taskId": task_id,
-                    "controlRunId": run_id,
-                    "simTimeS": float(payload.get("sim_time_s", payload.get("timestamp", row["sim_time_s"] or 0.0)) or 0.0),
-                    "entityId": str(row["entity_id"] or ""),
-                }
+            payloads: List[Tuple[str, Dict[str, Any]]] = []
+            if payload.get("diagnosticHeartbeat") and isinstance(payload.get("rows"), list):
+                for heartbeat_row in payload["rows"]:
+                    if not isinstance(heartbeat_row, dict) or not isinstance(heartbeat_row.get("payload"), dict):
+                        continue
+                    payloads.append((str(heartbeat_row.get("entityId") or ""), dict(heartbeat_row["payload"])))
+            else:
+                payloads.append((str(row["entity_id"] or ""), payload))
+            for payload_index, (entity_id, item_payload) in enumerate(payloads):
+                normalized = self._localize_control_pipeline_row(kind, item_payload)
+                base_log_id = int(row["id"])
+                display_log_id = base_log_id * 1000 + payload_index if len(payloads) > 1 else base_log_id
+                normalized.update(
+                    {
+                        "logId": -display_log_id if str(row["storage_tier"] or "") == "diagnostic" else display_log_id,
+                        "storageTier": str(row["storage_tier"] or "audit"),
+                        "sceneId": scene_id,
+                        "taskId": task_id,
+                        "controlRunId": run_id,
+                        "simTimeS": float(
+                            item_payload.get("sim_time_s", item_payload.get("timestamp", row["sim_time_s"] or 0.0))
+                            or 0.0
+                        ),
+                        "entityId": entity_id,
+                    }
+                )
+                pipeline[key].append(normalized)
+        for key in kind_keys.values():
+            audit_items = [item for item in pipeline[key] if item.get("storageTier") == "audit"]
+            diagnostic_items = [item for item in pipeline[key] if item.get("storageTier") == "diagnostic"]
+            if len(audit_items) > 120 or len(diagnostic_items) > 120:
+                pipeline["truncated"][key] = True
+            pipeline[key] = sorted(
+                audit_items[-120:] + diagnostic_items[-120:],
+                key=lambda item: (float(item.get("simTimeS") or 0.0), int(item.get("logId") or 0)),
             )
-            pipeline[key].append(normalized)
         return pipeline
 
     @staticmethod
@@ -7063,6 +7249,7 @@ class PlatformStore:
                 self._save_runtime(runtime)
                 raise ValueError(runtime["error"])
             self._stop_control_plugin(task, runtime)
+            self._finalize_control_run(task, runtime, "stopped")
             command = self._ack_control_command_for_stopped_task(task, runtime)
             latest_frame = runtime.get("latestFrame") or signal_status()
             if command:

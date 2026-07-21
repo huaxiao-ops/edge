@@ -38,6 +38,9 @@ def register_control_routes(
         station_control = view.get("stationControl") if isinstance(view.get("stationControl"), dict) else None
         if station_control is not None:
             station_control["controlPipeline"] = store.control_pipeline_for_view(task, resolved_runtime)
+        section_control = view.get("sectionControl") if isinstance(view.get("sectionControl"), dict) else None
+        if section_control is not None:
+            section_control["controlPipeline"] = store.control_pipeline_for_view(task, resolved_runtime)
         view["mapConfig"] = store.get_sumo_runtime_map_config(int(scene_id)) if scene_id not in (None, "") else {}
         return view
 
