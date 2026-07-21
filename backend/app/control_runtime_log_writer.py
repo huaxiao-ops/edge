@@ -193,7 +193,6 @@ class ControlRuntimeLogWriter:
                         heartbeat_groups.setdefault((kind, sim_time), []).append(
                             {
                                 "entityId": entity_id,
-                                "stateHash": state_hash,
                                 "payload": self._heartbeat_payload(kind, row, sim_time),
                             }
                         )
@@ -406,9 +405,40 @@ class ControlRuntimeLogWriter:
 
     @staticmethod
     def _heartbeat_payload(kind: str, row: Mapping[str, Any], sim_time: float) -> Dict[str, Any]:
-        fields = set(SEMANTIC_FIELDS.get(kind) or ())
-        fields.update({"source_decision_id", "decision_id", "command_id", "pair_id", "bus_id", "vehicle_id"})
+        fields_by_kind = {
+            "candidate": (
+                "pair_id",
+                "front_bus_id",
+                "rear_bus_id",
+                "rear_stage",
+                "predicted_status",
+                "candidate_action",
+                "candidate_feasible",
+                "reason",
+            ),
+            "decision": (
+                "pair_id",
+                "front_bus_id",
+                "rear_bus_id",
+                "predicted_status",
+                "chosen_action",
+                "issue_command",
+                "memory_locked",
+                "decision_reason",
+            ),
+            "command": ("pair_id", "bus_id", "vehicle_id", "command_type", "status", "reason"),
+            "classification": ("pair_id", "bus_id", "vehicle_id", "status", "stage", "classification"),
+            "section_snapshot": ("tracked_count", "completed_count", "vehicle_count", "lane_count", "run_status"),
+        }
+        fields = fields_by_kind.get(kind, SEMANTIC_FIELDS.get(kind) or ())
         payload = {field: row.get(field) for field in fields if field in row}
+        if kind == "candidate":
+            payload.setdefault("candidate_action", row.get("action_type"))
+            payload.setdefault("candidate_feasible", row.get("feasible"))
+        elif kind == "decision":
+            payload.setdefault("chosen_action", row.get("selected_action"))
+            payload.setdefault("issue_command", row.get("control_action_issued"))
+            payload.setdefault("decision_reason", row.get("reason"))
         payload["sim_time_s"] = sim_time
         return payload
 
