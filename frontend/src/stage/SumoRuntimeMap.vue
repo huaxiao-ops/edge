@@ -20,12 +20,14 @@ type RuntimeCollection = FeatureCollection<Geometry, Record<string, unknown>>
 type FeatureClickEvent = MapMouseEvent & { features?: Array<{ geometry: Geometry; properties?: Record<string, unknown> }> }
 const CONTROL_CUE_DURATION_MS = 3600
 const BACKGROUND_VEHICLE_MIN_ZOOM = 17
-const BACKGROUND_VEHICLE_MISSING_GRACE_MS = 500
+const BACKGROUND_VEHICLE_MIN_MISSING_GRACE_MS = 1800
+const BACKGROUND_VEHICLE_MAX_MISSING_GRACE_MS = 5000
 const BACKGROUND_VEHICLE_STALE_MS = 1500
 const BACKGROUND_VEHICLE_TELEPORT_M = 50
-const BACKGROUND_VEHICLE_MIN_TRANSITION_MS = 80
-const BACKGROUND_VEHICLE_MAX_TRANSITION_MS = 400
-const BACKGROUND_VEHICLE_RENDER_INTERVAL_MS = 1000 / 30
+const BACKGROUND_VEHICLE_MIN_TRANSITION_MS = 100
+const BACKGROUND_VEHICLE_MAX_TRANSITION_MS = 1800
+const BACKGROUND_VEHICLE_RENDER_INTERVAL_MS = 1000 / 20
+const BACKGROUND_VEHICLE_VIEWPORT_PADDING_RATIO = 0.18
 
 interface BackgroundVehicleTrack {
   vehicle: SumoRuntimeVehicle
@@ -34,6 +36,7 @@ interface BackgroundVehicleTrack {
   transitionStartedAt: number
   transitionDurationMs: number
   lastSeenAt: number
+  lastSeenSequence: number
 }
 
 const props = defineProps<{
@@ -73,6 +76,7 @@ let backgroundVehicleFrameKey = ''
 let backgroundVehicleRunId = ''
 let backgroundVehicleLastFrameAt = 0
 let backgroundVehicleLastRenderAt = 0
+let backgroundVehicleObservedFrameMs = 250
 const backgroundVehicleTracks = new Map<string, BackgroundVehicleTrack>()
 let mapRenderRequestId = 0
 let lastMapRenderAttemptAt = 0
@@ -122,6 +126,7 @@ function initMap() {
     registerSignalImages(map)
     registerVehicleImages(map)
     map.on('zoom', handleBackgroundVehicleZoom)
+    map.on('moveend', handleBackgroundVehicleZoom)
     void renderMap()
   })
   mapRef.value = map
@@ -844,6 +849,7 @@ function resetBackgroundVehicles(clearSource = true) {
   backgroundVehicleRunId = ''
   backgroundVehicleLastFrameAt = 0
   backgroundVehicleLastRenderAt = 0
+  backgroundVehicleObservedFrameMs = 250
   if (clearSource) clearBackgroundVehicleSource()
 }
 
@@ -871,6 +877,23 @@ function vehicleDistanceMeters(left: SumoRuntimeVehicle, right: SumoRuntimeVehic
   return Math.hypot(dx, dy)
 }
 
+function backgroundVehicleMissingGraceMs() {
+  return Math.min(
+    BACKGROUND_VEHICLE_MAX_MISSING_GRACE_MS,
+    Math.max(BACKGROUND_VEHICLE_MIN_MISSING_GRACE_MS, backgroundVehicleObservedFrameMs * 4),
+  )
+}
+
+function vehicleInsidePaddedViewport(vehicle: SumoRuntimeVehicle, map: MaplibreMap) {
+  const bounds = map.getBounds()
+  const lngPadding = Math.abs(bounds.getEast() - bounds.getWest()) * BACKGROUND_VEHICLE_VIEWPORT_PADDING_RATIO
+  const latPadding = Math.abs(bounds.getNorth() - bounds.getSouth()) * BACKGROUND_VEHICLE_VIEWPORT_PADDING_RATIO
+  return vehicle.position.lng >= bounds.getWest() - lngPadding
+    && vehicle.position.lng <= bounds.getEast() + lngPadding
+    && vehicle.position.lat >= bounds.getSouth() - latPadding
+    && vehicle.position.lat <= bounds.getNorth() + latPadding
+}
+
 function acceptBackgroundVehicleFrame(frame: SumoRuntimeFrame | null) {
   if (!frame) return
   const frameKey = `${frame.runId}:${frame.sequence}`
@@ -881,11 +904,16 @@ function acceptBackgroundVehicleFrame(frame: SumoRuntimeFrame | null) {
   if (backgroundVehicleRunId && backgroundVehicleRunId !== frame.runId) resetBackgroundVehicles()
 
   const now = performance.now()
+  const observedFrameMs = backgroundVehicleLastFrameAt ? now - backgroundVehicleLastFrameAt : 250
+  if (observedFrameMs > 0 && observedFrameMs < BACKGROUND_VEHICLE_MAX_MISSING_GRACE_MS) {
+    backgroundVehicleObservedFrameMs = backgroundVehicleObservedFrameMs * 0.7 + observedFrameMs * 0.3
+  }
   const transitionDurationMs = Math.min(
     BACKGROUND_VEHICLE_MAX_TRANSITION_MS,
     Math.max(
       BACKGROUND_VEHICLE_MIN_TRANSITION_MS,
-      backgroundVehicleLastFrameAt ? now - backgroundVehicleLastFrameAt : 200,
+      observedFrameMs,
+      backgroundVehicleObservedFrameMs * 1.15,
     ),
   )
   for (const vehicle of frame.vehicles) {
@@ -910,10 +938,13 @@ function acceptBackgroundVehicleFrame(frame: SumoRuntimeFrame | null) {
       transitionStartedAt: now,
       transitionDurationMs: teleported ? 1 : transitionDurationMs,
       lastSeenAt: now,
+      lastSeenSequence: Number(frame.sequence || 0),
     })
   }
+  const missingGraceMs = backgroundVehicleMissingGraceMs()
   for (const [vehicleId, track] of backgroundVehicleTracks.entries()) {
-    if (now - track.lastSeenAt > BACKGROUND_VEHICLE_MISSING_GRACE_MS) {
+    const missedSequences = Math.max(0, Number(frame.sequence || 0) - track.lastSeenSequence)
+    if (missedSequences >= 3 && now - track.lastSeenAt > missingGraceMs) {
       backgroundVehicleTracks.delete(vehicleId)
     }
   }
@@ -926,7 +957,6 @@ function acceptBackgroundVehicleFrame(frame: SumoRuntimeFrame | null) {
 function renderBackgroundVehicles(now: number) {
   backgroundVehicleAnimationFrame = null
   if (!shouldRenderBackgroundVehicles()) {
-    clearBackgroundVehicleSource()
     return
   }
   if (Date.now() - lastFrameAt.value > BACKGROUND_VEHICLE_STALE_MS) return
@@ -937,18 +967,21 @@ function renderBackgroundVehicles(now: number) {
   backgroundVehicleLastRenderAt = now
   const rendered: SumoRuntimeVehicle[] = []
   let needsAnotherFrame = false
+  const missingGraceMs = backgroundVehicleMissingGraceMs()
+  const map = mapRef.value
+  if (!map) return
   for (const [vehicleId, track] of backgroundVehicleTracks.entries()) {
     const missingForMs = now - track.lastSeenAt
-    if (missingForMs > BACKGROUND_VEHICLE_MISSING_GRACE_MS) {
+    if (missingForMs > missingGraceMs) {
       backgroundVehicleTracks.delete(vehicleId)
       continue
     }
-    rendered.push(interpolateBackgroundVehicle(track, now))
+    const vehicle = interpolateBackgroundVehicle(track, now)
+    if (vehicleInsidePaddedViewport(vehicle, map)) rendered.push(vehicle)
     const transitionEndsAt = track.transitionStartedAt + track.transitionDurationMs
-    if (now < transitionEndsAt || missingForMs < BACKGROUND_VEHICLE_MISSING_GRACE_MS) needsAnotherFrame = true
+    if (now < transitionEndsAt || missingForMs < missingGraceMs) needsAnotherFrame = true
   }
-  const map = mapRef.value
-  ;(map?.getSource('runtime-background-vehicles') as GeoJSONSource | undefined)
+  ;(map.getSource('runtime-background-vehicles') as GeoJSONSource | undefined)
     ?.setData(vehicleCollection(latestFrame.value, rendered))
   if (needsAnotherFrame) backgroundVehicleAnimationFrame = window.requestAnimationFrame(renderBackgroundVehicles)
 }
@@ -956,7 +989,6 @@ function renderBackgroundVehicles(now: number) {
 function startBackgroundVehicleAnimation() {
   if (!shouldRenderBackgroundVehicles()) {
     cancelBackgroundVehicleAnimation()
-    clearBackgroundVehicleSource()
     return
   }
   if (backgroundVehicleAnimationFrame === null) {
@@ -966,10 +998,7 @@ function startBackgroundVehicleAnimation() {
 
 function handleBackgroundVehicleZoom() {
   if (shouldRenderBackgroundVehicles()) startBackgroundVehicleAnimation()
-  else {
-    cancelBackgroundVehicleAnimation()
-    clearBackgroundVehicleSource()
-  }
+  else cancelBackgroundVehicleAnimation()
 }
 
 function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
