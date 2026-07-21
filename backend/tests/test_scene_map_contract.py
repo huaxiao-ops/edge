@@ -108,6 +108,51 @@ class SceneMapContractTest(unittest.TestCase):
         config = build_scene_map_config(_scene("sumo"), asset, [], [], [], {})
         self.assertEqual(config["bounds"], [121.0, 31.0, 121.2, 31.2])
 
+    def test_local_sumo_scene_uses_web_map_transform_and_world_station_position(self) -> None:
+        asset = {
+            "key": "sumo-local",
+            "name": "SUMO local",
+            "coordinateReference": {"kind": "local", "units": "m"},
+            "viewport": {"width": 1100, "height": 620},
+            "mapSources": {
+                "roads": {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "LineString", "coordinates": [[0, 0], [1100, 620]]},
+                            "properties": {},
+                        }
+                    ],
+                }
+            },
+            "webMap": {
+                "engine": "maplibre",
+                "coordinateSystem": "local",
+                "lanesUrl": "/roadnets/lanes.geojson",
+                "nodesUrl": "/roadnets/nodes.geojson",
+                "bounds": [-0.04, -0.02, 0.04, 0.02],
+                "projection": {"convBoundary": [0, 0, 100, 50]},
+            },
+            "virtualStations": [
+                {
+                    "id": "upstream",
+                    "sourceId": "upstream",
+                    "name": "上游虚拟站",
+                    "laneId": "41_0",
+                    "worldPosition": {"x": 75, "y": 25},
+                }
+            ],
+        }
+        config = build_scene_map_config(_scene("sumo-local"), asset, [], [], [], {})
+        self.assertEqual(config["displayTransform"]["sourceBounds"], [0.0, 0.0, 100.0, 50.0])
+        self.assertEqual(config["displayTransform"]["displayBounds"], [-0.04, -0.02, 0.04, 0.02])
+        self.assertEqual(config["sources"]["roads"]["url"], "/roadnets/lanes.geojson")
+        station = config["features"]["semanticObjects"]["features"][0]
+        self.assertEqual(station["properties"]["sourceId"], "upstream")
+        self.assertAlmostEqual(station["geometry"]["coordinates"][0], 0.02)
+        self.assertAlmostEqual(station["geometry"]["coordinates"][1], 0.0)
+
     def test_binding_validation_normalizes_geometry(self) -> None:
         asset = {
             "key": "local",

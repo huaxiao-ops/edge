@@ -57,7 +57,10 @@ def build_scene_map_config(
         "dataSources": _collection(_target_features("dataSource", data_sources, positioned_targets)),
         "bindings": _collection(binding_features),
         "coverage": _collection(coverage_features),
-        "semanticObjects": _collection(_semantic_features(semantic_objects, positioned_targets)),
+        "semanticObjects": _collection(
+            _asset_semantic_features(asset, transform)
+            + _semantic_features(semantic_objects, positioned_targets)
+        ),
     }
     bounds = _source_bounds(sources, binding_features + coverage_features, transform)
     basemap = _basemap_config(coordinate_reference)
@@ -154,6 +157,22 @@ def _display_transform(asset: Dict[str, Any], coordinate_reference: Dict[str, An
     if coordinate_reference["kind"] == "wgs84":
         bounds = _asset_source_bounds(asset)
         return {"type": "identity", "sourceBounds": bounds, "displayBounds": bounds}
+    web_map = asset.get("webMap") if isinstance(asset.get("webMap"), dict) else {}
+    web_bounds = web_map.get("bounds")
+    projection = web_map.get("projection") if isinstance(web_map.get("projection"), dict) else {}
+    source_bounds = projection.get("convBoundary")
+    if (
+        isinstance(source_bounds, list)
+        and len(source_bounds) == 4
+        and isinstance(web_bounds, list)
+        and len(web_bounds) == 4
+        and all(isinstance(value, (int, float)) and math.isfinite(value) for value in [*source_bounds, *web_bounds])
+    ):
+        return {
+            "type": "affine",
+            "sourceBounds": [float(value) for value in source_bounds],
+            "displayBounds": [float(value) for value in web_bounds],
+        }
     map_sources = asset.get("mapSources")
     source_bounds = _geojson_sources_bounds(map_sources) if isinstance(map_sources, dict) else None
     if source_bounds is None:
@@ -163,20 +182,19 @@ def _display_transform(asset: Dict[str, Any], coordinate_reference: Dict[str, An
 
 
 def _roadnet_sources(asset: Dict[str, Any], transform: Dict[str, Any]) -> Dict[str, Any]:
+    web_map = asset.get("webMap")
+    if isinstance(web_map, dict) and web_map.get("lanesUrl"):
+        return {
+            "roads": {"url": str(web_map.get("lanesUrl") or ""), "data": _collection([])},
+            "areas": _collection([]),
+            "nodes": {"url": str(web_map.get("nodesUrl") or ""), "data": _collection([])},
+        }
     raw_sources = asset.get("mapSources")
     if isinstance(raw_sources, dict) and raw_sources:
         return {
             key: _transform_collection(raw_sources.get(key) or _collection([]), transform)
             for key in ("roads", "areas", "nodes")
         }
-    web_map = asset.get("webMap")
-    if isinstance(web_map, dict):
-        return {
-            "roads": {"url": str(web_map.get("lanesUrl") or ""), "data": _collection([])},
-            "areas": _collection([]),
-            "nodes": {"url": str(web_map.get("nodesUrl") or ""), "data": _collection([])},
-        }
-
     roads: List[Dict[str, Any]] = []
     for line in asset.get("laneLines") or []:
         points = [_to_display(_pair(point), transform) for point in line.get("points") or []]
@@ -259,6 +277,32 @@ def _semantic_features(
             point = positioned_targets.get((target_type, target_id))
             if point is not None:
                 result.append(_point_feature(target_id, point, _properties(target_type, target_id, str(item.get("name") or target_id))))
+    return result
+
+
+def _asset_semantic_features(asset: Dict[str, Any], transform: Dict[str, Any]) -> List[Dict[str, Any]]:
+    result: List[Dict[str, Any]] = []
+    for station in asset.get("virtualStations") or []:
+        if not isinstance(station, dict):
+            continue
+        source_id = str(station.get("sourceId") or station.get("id") or "").strip()
+        world_position = station.get("worldPosition") if isinstance(station.get("worldPosition"), dict) else {}
+        point = _position_pair(world_position)
+        if not source_id or point is None:
+            continue
+        result.append(
+            _point_feature(
+                source_id,
+                _to_display(point, transform),
+                _properties(
+                    "busStop",
+                    source_id,
+                    str(station.get("label") or station.get("name") or source_id),
+                    laneId=str(station.get("laneId") or ""),
+                    kind="virtual-station",
+                ),
+            )
+        )
     return result
 
 

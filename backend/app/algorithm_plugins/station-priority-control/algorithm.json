@@ -99,6 +99,15 @@
   ],
   "outputs": [
     {
+      "key": "decisions",
+      "label": "公交分类与策略判断",
+      "contract": "control.decision/v1",
+      "kind": "decision",
+      "persistence": "sqlite",
+      "renderer": "strategy-summary",
+      "fields": ["sourceDecisionId", "classification", "actionType", "busId", "simTimeS"]
+    },
+    {
       "key": "commands",
       "label": "公交保障控制指令",
       "contract": "control.command/v1",
@@ -122,6 +131,62 @@
       "kind": "map-overlay",
       "persistence": "runtime",
       "renderer": "sumo-runtime-map"
+    }
+  ],
+  "decisionStrategies": [
+    {
+      "classification": "on_time",
+      "label": "准点公交",
+      "tone": "normal",
+      "summary": "保持监测，不下发控制指令",
+      "actions": [
+        {
+          "actionType": "monitor_only",
+          "label": "仅监测",
+          "commandKinds": []
+        }
+      ]
+    },
+    {
+      "classification": "early",
+      "label": "早到公交",
+      "tone": "warn",
+      "summary": "驻站等待 / 低速引导",
+      "actions": [
+        {
+          "actionType": "hold",
+          "label": "驻站等待",
+          "commandKinds": ["vehicle.station-hold"]
+        },
+        {
+          "actionType": "early_low_speed_guidance",
+          "label": "低速引导",
+          "commandKinds": ["vehicle.speed-guidance"]
+        }
+      ]
+    },
+    {
+      "classification": "late",
+      "label": "晚到公交",
+      "tone": "good",
+      "summary": "优先绿延 + 速度引导",
+      "actions": [
+        {
+          "actionType": "signal_request_plus_speed_guidance",
+          "label": "绿延 + 速度引导",
+          "commandKinds": ["signal.green-extension", "vehicle.speed-guidance"]
+        },
+        {
+          "actionType": "signal_request_only",
+          "label": "绿延",
+          "commandKinds": ["signal.green-extension"]
+        },
+        {
+          "actionType": "late_speed_guidance_only",
+          "label": "速度引导",
+          "commandKinds": ["vehicle.speed-guidance"]
+        }
+      ]
     }
   ],
   "permissions": {

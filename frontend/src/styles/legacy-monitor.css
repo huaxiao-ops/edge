@@ -3256,6 +3256,7 @@ button.task-card-main {
 .control-result-grid {
   grid-template-columns: minmax(540px, 1.08fr) minmax(520px, 0.92fr);
   align-items: stretch;
+  height: clamp(500px, calc(100vh - 230px), 760px);
 }
 
 .control-simulation-card,
@@ -3275,12 +3276,17 @@ button.task-card-main {
 
 .control-result-panel {
   display: flex;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .control-result-panel > .section-card {
   display: flex;
   width: 100%;
-  min-height: 0;
+  min-height: 100%;
+  height: max-content;
   flex-direction: column;
   margin: 0;
   border-radius: 0;
@@ -3408,10 +3414,10 @@ button.task-card-main {
 }
 
 .station-control-stack {
-  display: grid;
-  flex: 1;
+  display: flex;
+  flex: 0 0 auto;
   min-height: 0;
-  grid-template-rows: auto auto minmax(0, 1fr) minmax(0, 1fr);
+  flex-direction: column;
   gap: 14px;
 }
 
@@ -3441,8 +3447,55 @@ button.task-card-main {
   font-weight: 800;
 }
 
-.station-control-block .table-wrap {
+.station-control-block-head strong {
+  display: flex;
+  min-width: 0;
   flex: 1;
+  align-items: center;
+  gap: 8px;
+}
+
+.station-control-block-head strong em {
+  padding: 2px 6px;
+  border: 1px solid rgba(240, 160, 48, 0.42);
+  color: #8a4e10;
+  background: rgba(240, 160, 48, 0.12);
+  font-size: 0.62rem;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.station-control-block .table-wrap {
+  flex: 0 0 auto;
+  max-height: clamp(180px, 28vh, 340px);
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.station-control-block.collapsed {
+  gap: 0;
+}
+
+.station-control-block.collapsed > :not(.station-control-block-head) {
+  display: none;
+}
+
+.station-control-collapse-btn {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border: 1px solid rgba(7, 132, 183, 0.3);
+  background: rgba(7, 132, 183, 0.1);
+  color: #0a5e82;
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 900;
+}
+
+.station-control-collapse-btn:hover,
+.station-control-collapse-btn:focus-visible {
+  border-color: rgba(7, 132, 183, 0.65);
+  background: rgba(7, 132, 183, 0.2);
 }
 
 .station-control-classification-block {
@@ -3496,9 +3549,10 @@ button.task-card-main {
 
 .station-control-class-list {
   display: grid;
-  max-height: 150px;
+  max-height: 210px;
   gap: 6px;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .station-control-class-row {
@@ -4175,6 +4229,7 @@ button.task-card-main {
 }
 
 .modal-card {
+  position: relative;
   width: min(760px, 100%);
   max-height: min(88vh, 920px);
   display: flex;
@@ -4184,6 +4239,18 @@ button.task-card-main {
   background: linear-gradient(180deg, rgba(7, 22, 40, 0.98), rgba(4, 13, 24, 0.98));
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.4);
   overflow: hidden;
+}
+
+.modal-card-head,
+.scene-pop-title {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.modal-card-head.dragging,
+.scene-pop-title.dragging {
+  cursor: grabbing;
 }
 
 .modal-card.scene-modal-card {
@@ -6340,6 +6407,15 @@ button.task-card-main {
     grid-template-columns: 1fr;
   }
 
+  .control-result-grid {
+    height: auto;
+  }
+
+  .control-result-panel {
+    height: auto;
+    overflow: visible;
+  }
+
   .sense-result-grid.mode-object,
   .sense-result-grid.mode-event,
   .sense-result-grid.mode-state {
@@ -7136,6 +7212,16 @@ button.task-card-main {
   inset: 0;
 }
 
+.runtime-map-fallback {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #061324;
+}
+
 .runtime-map-status,
 .runtime-map-clock {
   position: absolute;
@@ -7157,8 +7243,21 @@ button.task-card-main {
 }
 
 .runtime-map-status.error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
   border-color: rgba(242, 155, 75, 0.42);
   color: #ffd5b2;
+}
+
+.runtime-map-status.error button {
+  padding: 4px 7px;
+  border: 1px solid rgba(242, 155, 75, 0.42);
+  background: rgba(242, 155, 75, 0.12);
+  color: #ffe5cf;
+  cursor: pointer;
+  font-size: 10px;
 }
 
 .runtime-map-clock {

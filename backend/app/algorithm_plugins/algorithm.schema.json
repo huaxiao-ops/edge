@@ -82,6 +82,12 @@
         "$ref": "#/$defs/output"
       }
     },
+    "decisionStrategies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/decisionStrategy"
+      }
+    },
     "permissions": {
       "$ref": "#/$defs/permissions"
     },
@@ -319,6 +325,7 @@
         "kind": {
           "enum": [
             "perception-record",
+            "decision",
             "control-command",
             "event",
             "metric",
@@ -337,6 +344,7 @@
             "object-table",
             "event-table",
             "lane-state-table",
+            "strategy-summary",
             "control-command-stream",
             "metric-table",
             "time-series"
@@ -352,6 +360,55 @@
         },
         "payloadSchema": {
           "type": "object"
+        }
+      }
+    },
+    "decisionStrategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["classification", "label", "tone", "summary", "actions"],
+      "properties": {
+        "classification": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tone": {
+          "enum": ["normal", "warn", "good"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["actionType", "label", "commandKinds"],
+            "properties": {
+              "actionType": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "commandKinds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
+              }
+            }
+          }
         }
       }
     },

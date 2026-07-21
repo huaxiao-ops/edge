@@ -30,6 +30,7 @@ PLATFORM_DATA_CONTRACTS = frozenset(
 PLATFORM_OUTPUT_CONTRACTS = frozenset(
     {
         *PERCEPTION_CONTRACTS.keys(),
+        "control.decision/v1",
         "control.command/v1",
         "control.metric/v1",
         "visual.sumo-runtime-map/v1",
@@ -489,7 +490,7 @@ class PlatformAlgorithmOutputSink:
                 raise ValueError("输出契约 %s 校验失败：%s" % (contract, errors[0].message))
         if contract in PERCEPTION_CONTRACTS:
             return self._emit_perception(contract, body, metadata)
-        if contract in {"control.command/v1", "control.metric/v1"}:
+        if contract in {"control.decision/v1", "control.command/v1", "control.metric/v1"}:
             return self._emit_control_log(contract, body, metadata)
         if str(output.get("kind") or "") == "artifact":
             return self._emit_result_record(contract, body, metadata)
@@ -569,7 +570,11 @@ class PlatformAlgorithmOutputSink:
             raise ValueError("控制输出缺少 controlRunId 或 taskId。")
         sim_time = _number(metadata.get("simTimeS"), self.scope.sim_time_s)
         body = {**payload, "sim_time_s": sim_time}
-        kind = "command" if contract == "control.command/v1" else "metric"
+        kind = {
+            "control.decision/v1": "decision",
+            "control.command/v1": "command",
+            "control.metric/v1": "metric",
+        }[contract]
         result = self.scope.store.control_runtime_logs.write(
             run_id,
             self.scope.task_id,

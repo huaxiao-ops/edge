@@ -60,6 +60,17 @@ def _manifest(key: str, entrypoint: str) -> dict:
                 "renderer": "object-table",
             }
         ],
+        "decisionStrategies": [
+            {
+                "classification": "observed",
+                "label": "已识别",
+                "tone": "normal",
+                "summary": "保持感知",
+                "actions": [
+                    {"actionType": "observe", "label": "持续感知", "commandKinds": []}
+                ],
+            }
+        ],
         "permissions": {"readContracts": ["sumo.runtime-frame/v1"], "commandKinds": []},
         "parameters": {
             "schema": {"type": "object", "additionalProperties": False, "properties": {}},
@@ -156,6 +167,7 @@ def run_tests() -> None:
     assert validated["schemaVersion"] == 2
     assert validated["dataRequirements"][0]["contract"] == "sumo.runtime-frame/v1"
     assert validated["resultContracts"] == ["object-table"]
+    assert validated["decisionStrategies"][0]["classification"] == "observed"
 
 
 if __name__ == "__main__":

@@ -29,10 +29,19 @@ export interface ComputerAlgorithm extends Omit<AlgoEntry, 'domain'> {
   dataRequirements: AlgorithmDataRequirement[]
   targets: AlgorithmTarget[]
   outputs: AlgorithmOutput[]
+  decisionStrategies?: AlgorithmDecisionStrategy[]
   permissions: {
     readContracts?: string[]
     commandKinds?: string[]
   }
+}
+
+export interface AlgorithmDecisionStrategy {
+  classification: string
+  label: string
+  tone: 'normal' | 'warn' | 'good'
+  summary: string
+  actions: Array<{ actionType: string; label: string; commandKinds: string[] }>
 }
 
 export interface AlgorithmDataRequirement {

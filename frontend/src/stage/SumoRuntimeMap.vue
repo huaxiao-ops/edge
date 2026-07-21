@@ -53,6 +53,9 @@ let staleTimer: number | null = null
 let controlCueAnimationFrame: number | null = null
 let mapRenderRequestId = 0
 let lastMapRenderAttemptAt = 0
+let mapFetchController: AbortController | null = null
+let mapRetryTimer: number | null = null
+const MAP_RETRY_DELAYS_MS = [500, 1500, 3000]
 
 const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl))
 const streamStale = computed(() => props.running && lastFrameAt.value > 0 && staleClock.value - lastFrameAt.value > 1500)
@@ -73,9 +76,14 @@ function emptyStyle(): maplibregl.StyleSpecification {
 }
 
 function initMap() {
-  if (!containerRef.value || mapRef.value || !hasMap.value) return
+  const container = containerRef.value
+  if (!container || !hasMap.value) return
+  if (mapRef.value) {
+    if (mapRef.value.getContainer() === container) return
+    disposeMap()
+  }
   const map = new maplibregl.Map({
-    container: containerRef.value,
+    container,
     style: emptyStyle(),
     center: [0, 0],
     zoom: 15,
@@ -83,9 +91,9 @@ function initMap() {
     pitch: 0,
     attributionControl: false,
   })
-  map.dragRotate.disable()
-  map.touchZoomRotate.disableRotation()
-  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
+  map.dragRotate.enable()
+  map.touchZoomRotate.enableRotation()
+  map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right')
   map.on('load', () => {
     mapReady.value = true
     registerSignalImages(map)
@@ -94,19 +102,38 @@ function initMap() {
   })
   mapRef.value = map
   resizeObserverRef.value = new ResizeObserver(() => map.resize())
-  resizeObserverRef.value.observe(containerRef.value)
+  resizeObserverRef.value.observe(container)
 }
 
-async function renderMap() {
+function disposeMap() {
+  mapFetchController?.abort()
+  mapFetchController = null
+  if (mapRetryTimer !== null) window.clearTimeout(mapRetryTimer)
+  mapRetryTimer = null
+  resizeObserverRef.value?.disconnect()
+  resizeObserverRef.value = null
+  popupRef.value?.remove()
+  popupRef.value = null
+  mapRef.value?.remove()
+  mapRef.value = null
+  mapReady.value = false
+}
+
+async function renderMap(attempt = 0) {
   const map = mapRef.value
   const webMap = props.mapConfig?.webMap
   if (!map || !mapReady.value || !webMap) return
   const requestId = ++mapRenderRequestId
+  mapFetchController?.abort()
+  const controller = new AbortController()
+  mapFetchController = controller
+  if (mapRetryTimer !== null) window.clearTimeout(mapRetryTimer)
+  mapRetryTimer = null
   lastMapRenderAttemptAt = Date.now()
   loading.value = true
   error.value = ''
   try {
-    const lanes = await fetchJson<RuntimeCollection>(webMap.lanesUrl)
+    const lanes = await fetchJson<RuntimeCollection>(webMap.lanesUrl, controller.signal)
     if (requestId !== mapRenderRequestId) return
     if (!lanes.features.length) throw new Error('路网资源为空')
     clearLayers(map)
@@ -127,14 +154,24 @@ async function renderMap() {
     })
   } catch (reason) {
     if (requestId !== mapRenderRequestId) return
-    error.value = reason instanceof Error ? reason.message : '实时地图加载失败'
+    if (reason instanceof DOMException && reason.name === 'AbortError') return
+    const message = reason instanceof Error ? reason.message : '实时地图加载失败'
+    if (attempt < MAP_RETRY_DELAYS_MS.length) {
+      error.value = `${message}，正在重试`
+      mapRetryTimer = window.setTimeout(() => {
+        mapRetryTimer = null
+        void renderMap(attempt + 1)
+      }, MAP_RETRY_DELAYS_MS[attempt])
+    } else {
+      error.value = message
+    }
   } finally {
-    if (requestId === mapRenderRequestId) loading.value = false
+    if (requestId === mapRenderRequestId && mapRetryTimer === null) loading.value = false
   }
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(resolveMonitorAssetUrl(url), { cache: 'no-cache' })
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(resolveMonitorAssetUrl(url), { cache: 'no-cache', signal })
   if (!response.ok) throw new Error(`路网资源加载失败: ${response.status}`)
   return (await response.json()) as T
 }
@@ -360,6 +397,24 @@ function addRuntimeLayers(map: MaplibreMap) {
       'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.58, 15, 0.8, 19, 1.08],
       'icon-allow-overlap': true,
       'icon-ignore-placement': true,
+    },
+  })
+  map.addLayer({
+    id: 'runtime-control-signal-flash',
+    type: 'symbol',
+    source: 'runtime-control-cues',
+    filter: ['all', ['==', ['get', 'targetType'], 'signal'], ['==', ['get', 'kind'], 'green-extension']],
+    layout: {
+      'icon-image': ['concat', 'runtime-signal-', ['get', 'aspect']],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.72, 15, 0.98, 19, 1.32],
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+    },
+    paint: {
+      'icon-opacity': 1,
+      'icon-halo-color': '#9affca',
+      'icon-halo-width': 2,
+      'icon-halo-blur': 1,
     },
   })
   map.addLayer({
@@ -730,6 +785,9 @@ function controlCueCollection(frame: SumoRuntimeFrame | null): RuntimeCollection
       (row) => row.junctionId === cue.junctionId || row.tlLogicId === cue.junctionId,
     )
     if (junction) {
+      const signal = frame?.signals.find(
+        (row) => row.junctionId === junction.junctionId || row.tlLogicId === junction.tlLogicId,
+      ) ?? signalCache.get(junction.tlLogicId)?.signal
       features.push({
         type: 'Feature',
         id: `${cue.commandId}-signal`,
@@ -739,6 +797,7 @@ function controlCueCollection(frame: SumoRuntimeFrame | null): RuntimeCollection
           kind: cue.kind,
           targetType: 'signal',
           cueLabel: cue.detail,
+          aspect: signal?.corridorAspect ?? 'unknown',
         },
       })
     }
@@ -781,15 +840,24 @@ function startControlCueAnimation(cue: ControlVisualCue | null) {
     controlCueAnimationFrame = null
   }
   const map = mapRef.value
+  if (map?.getLayer('runtime-control-signal-flash')) {
+    map.setPaintProperty('runtime-control-signal-flash', 'icon-opacity', 1)
+  }
   if (!cue || !map || !mapReady.value) return
   const startedAt = performance.now()
   const animate = (now: number) => {
     if (props.activeControlCue?.commandId !== cue.commandId || !map.getLayer('runtime-control-cue-pulse')) {
+      if (map.getLayer('runtime-control-signal-flash')) {
+        map.setPaintProperty('runtime-control-signal-flash', 'icon-opacity', 1)
+      }
       controlCueAnimationFrame = null
       return
     }
     const elapsed = Math.max(0, now - startedAt)
     if (elapsed >= CONTROL_CUE_DURATION_MS) {
+      if (map.getLayer('runtime-control-signal-flash')) {
+        map.setPaintProperty('runtime-control-signal-flash', 'icon-opacity', 1)
+      }
       controlCueAnimationFrame = null
       return
     }
@@ -798,6 +866,10 @@ function startControlCueAnimation(cue: ControlVisualCue | null) {
     map.setPaintProperty('runtime-control-cue-pulse', 'circle-radius', 14 + wave * 20)
     map.setPaintProperty('runtime-control-cue-pulse', 'circle-opacity', 0.32 * fade)
     map.setPaintProperty('runtime-control-cue-pulse', 'circle-stroke-opacity', fade)
+    if (map.getLayer('runtime-control-signal-flash')) {
+      const flash = Math.floor(elapsed / 300) % 2 === 0
+      map.setPaintProperty('runtime-control-signal-flash', 'icon-opacity', flash ? 1 : 0.38)
+    }
     controlCueAnimationFrame = window.requestAnimationFrame(animate)
   }
   controlCueAnimationFrame = window.requestAnimationFrame(animate)
@@ -835,6 +907,7 @@ function addOrUpdateSource(map: MaplibreMap, id: string, data: RuntimeCollection
 function clearLayers(map: MaplibreMap) {
   for (const id of [
     'runtime-control-cue-label', 'runtime-control-cue-pulse',
+    'runtime-control-signal-flash',
     'runtime-signal-details', 'runtime-signal-labels', 'runtime-signal-heads', 'runtime-signal-extension', 'runtime-signal-leaders',
     'runtime-station-labels', 'runtime-station-markers', 'runtime-station-halos',
     'runtime-bus-labels', 'runtime-target-vehicles', 'runtime-target-bus-halo', 'runtime-vehicles',
@@ -1009,6 +1082,12 @@ function rotateMap(delta: number | null) {
   })
 }
 
+function retryMap() {
+  if (!hasMap.value) return
+  error.value = ''
+  void renderMap()
+}
+
 async function loadRuntimeSettings() {
   if (!props.sceneId) return
   try {
@@ -1079,17 +1158,23 @@ function escapeHtml(value: string) {
 }
 
 watch(
-  [() => props.mapConfig?.webMap?.lanesUrl, () => props.sceneId],
-  async () => {
-    latestFrame.value = null
-    lastFrameAt.value = 0
-    signalCache.clear()
-    signalSourceFingerprint = ''
+  [() => props.mapConfig?.webMap?.lanesUrl, () => props.sceneId, () => props.controlTaskId],
+  async ([, sceneId, controlTaskId], [, previousSceneId, previousControlTaskId]) => {
+    const sceneChanged = sceneId !== previousSceneId
+    const taskChanged = controlTaskId !== previousControlTaskId
+    if (sceneChanged || taskChanged) {
+      latestFrame.value = null
+      lastFrameAt.value = 0
+      signalCache.clear()
+      signalSourceFingerprint = ''
+    }
     closeStream()
-    if (!mapRef.value && hasMap.value) {
-      await nextTick()
+    await nextTick()
+    if (sceneChanged && mapRef.value && mapReady.value && !hasMap.value) {
+      clearLayers(mapRef.value)
+    }
+    if (hasMap.value) {
       initMap()
-    } else {
       await renderMap()
     }
     await loadRuntimeSettings()
@@ -1130,9 +1215,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', handleVisibility)
   if (staleTimer !== null) window.clearInterval(staleTimer)
   if (controlCueAnimationFrame !== null) window.cancelAnimationFrame(controlCueAnimationFrame)
-  resizeObserverRef.value?.disconnect()
-  popupRef.value?.remove()
-  mapRef.value?.remove()
+  disposeMap()
 })
 </script>
 
@@ -1155,7 +1238,7 @@ onBeforeUnmount(() => {
             {{ rate }}x
           </button>
         </div>
-        <div class="runtime-bearing-controls" aria-label="地图方向">
+        <div class="runtime-bearing-controls" aria-label="地图方向" title="可右键拖动或双指旋转地图">
           <button type="button" title="向左旋转 15 度" aria-label="向左旋转 15 度" @click="rotateMap(-15)">↶</button>
           <button type="button" title="恢复北向" aria-label="恢复北向" @click="rotateMap(null)">N</button>
           <button type="button" title="向右旋转 15 度" aria-label="向右旋转 15 度" @click="rotateMap(15)">↷</button>
@@ -1164,14 +1247,17 @@ onBeforeUnmount(() => {
       <i :class="['runtime-stream-state', { stale: streamStale }]">{{ streamLabel }}</i>
     </div>
     <div class="sense-visual-media control-simulation-media runtime-map-media">
-      <div v-if="hasMap" ref="containerRef" class="runtime-map-canvas"></div>
-      <img v-else-if="fallbackUrl" :src="fallbackUrl" :alt="title" />
-      <div v-else class="sense-result-empty">
+      <div ref="containerRef" class="runtime-map-canvas"></div>
+      <img v-if="!hasMap && fallbackUrl" class="runtime-map-fallback" :src="fallbackUrl" :alt="title" />
+      <div v-else-if="!hasMap" class="sense-result-empty">
         <strong>暂无仿真地图</strong>
         <span>启动 SUMO 感知流后显示实时车辆与信号灯。</span>
       </div>
       <div v-if="loading" class="runtime-map-status">加载路网</div>
-      <div v-if="error" class="runtime-map-status error">{{ error }}</div>
+      <div v-if="error" class="runtime-map-status error">
+        <span>{{ error }}</span>
+        <button v-if="!loading && hasMap" type="button" @click="retryMap">重试</button>
+      </div>
       <div v-if="latestFrame" class="runtime-map-clock">仿真 {{ latestFrame.simTimeS.toFixed(1) }}s</div>
     </div>
   </article>

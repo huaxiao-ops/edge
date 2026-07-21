@@ -372,7 +372,7 @@ function syncControlCue(frame: SumoRuntimeFrame) {
   if (!newRows.length) return
   const latest = newRows[newRows.length - 1]
   const relatedRows = latest.sourceDecisionId
-    ? newRows.filter((row) => row.sourceDecisionId === latest.sourceDecisionId)
+    ? rows.filter((row) => row.sourceDecisionId === latest.sourceDecisionId && commandWasExecuted(row))
     : [latest]
   activeControlCue.value = buildCombinedControlCue(relatedRows, frame)
   if (controlCueTimer !== null) window.clearTimeout(controlCueTimer)
@@ -487,6 +487,7 @@ onBeforeUnmount(() => {
                   :station-control="stationControl"
                   :section-control="sectionControl"
                   :active-cue="synchronizedControlCue"
+                  :task-id="activeControlTask?.id"
                   @set-frame="store.setLiveFrameIndex"
                 />
               </div>

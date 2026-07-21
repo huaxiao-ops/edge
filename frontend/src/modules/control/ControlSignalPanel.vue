@@ -28,6 +28,7 @@ const props = defineProps<{
   stationControl?: StationControlSummary | null
   sectionControl?: SectionControlSummary | null
   activeCue?: ControlVisualCue | null
+  taskId?: number | null
 }>()
 
 defineEmits<{
@@ -110,6 +111,34 @@ const sectionStats = computed(() => [
 ])
 const sectionTotalCommandCount = computed(() => props.sectionControl?.totalCommandCount ?? sectionCommandRows.value.length)
 const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffectCount ?? sectionEffectRows.value.length)
+const collapsedSections = ref<Record<string, boolean>>(loadCollapsedSections())
+
+function collapseKey(section: string) {
+  return `${props.taskId ?? 0}:${section}`
+}
+
+function isSectionCollapsed(section: string) {
+  return Boolean(collapsedSections.value[collapseKey(section)])
+}
+
+function toggleSection(section: string) {
+  const key = collapseKey(section)
+  collapsedSections.value = { ...collapsedSections.value, [key]: !collapsedSections.value[key] }
+  try {
+    window.sessionStorage.setItem('clawtlc-control-collapsed-sections', JSON.stringify(collapsedSections.value))
+  } catch {
+    // Session persistence is optional; the panel remains functional without storage access.
+  }
+}
+
+function loadCollapsedSections() {
+  try {
+    const value = JSON.parse(window.sessionStorage.getItem('clawtlc-control-collapsed-sections') || '{}')
+    return value && typeof value === 'object' ? value as Record<string, boolean> : {}
+  } catch {
+    return {}
+  }
+}
 
 function isActiveCommand(row: StationControlCommandRow) {
   return Boolean(
@@ -240,10 +269,20 @@ function isActiveBus(value?: string) {
       <small>{{ activeCue.detail }}</small>
     </div>
     <div class="station-control-stack">
-      <section class="station-control-block station-control-classification-block">
+      <section
+        class="station-control-block station-control-classification-block"
+        :class="{ collapsed: isSectionCollapsed('station-strategy') }"
+      >
         <div class="station-control-block-head">
-          <strong>公交分类与控制策略</strong>
+          <strong>公交分类与策略判断 <em>策略说明，非已下发指令</em></strong>
           <span>{{ stationResultScope === 'all' ? totalClassificationCount : currentClassificationCount }} / {{ totalClassificationCount }} 辆/对</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            :title="isSectionCollapsed('station-strategy') ? '展开策略判断' : '收起策略判断'"
+            :aria-expanded="!isSectionCollapsed('station-strategy')"
+            @click="toggleSection('station-strategy')"
+          >{{ isSectionCollapsed('station-strategy') ? '▸' : '▾' }}</button>
         </div>
         <div class="bus-priority-kpis flow">
           <article v-for="stat in stationResultStats" :key="stat.key" :class="{ good: stat.value > 0 }">
@@ -275,8 +314,8 @@ function isActiveBus(value?: string) {
                   <span>{{ row.pairId || row.frontBusId || '-' }} · {{ row.headwayText }}</span>
                 </div>
                 <div>
-                  <span class="control-candidate-tone" :class="row.tone">{{ row.commandSummary }}</span>
-                  <small>{{ row.instruction }}</small>
+                  <span class="control-candidate-tone" :class="row.tone">策略判断 · {{ row.actionLabel }}</span>
+                  <small>{{ row.policy || row.reason }}</small>
                 </div>
               </div>
             </div>
@@ -286,10 +325,17 @@ function isActiveBus(value?: string) {
         <div v-else class="empty-panel compact">启动进出站保障任务后显示准点、早到、晚到分类。</div>
       </section>
 
-      <section class="station-control-block">
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('station-commands') }">
         <div class="station-control-block-head">
           <strong>控制指令</strong>
           <span>{{ stationCommandRows.length }} / {{ totalCommandCount }} 条</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起控制指令"
+            :aria-expanded="!isSectionCollapsed('station-commands')"
+            @click="toggleSection('station-commands')"
+          >{{ isSectionCollapsed('station-commands') ? '▸' : '▾' }}</button>
         </div>
         <div v-if="stationCommandRows.length" class="table-wrap station-control-table">
           <table class="data-table">
@@ -338,10 +384,17 @@ function isActiveBus(value?: string) {
         <div v-else class="empty-panel compact">当前仿真时刻暂无已触发控制指令。</div>
       </section>
 
-      <section class="station-control-block">
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('station-effects') }">
         <div class="station-control-block-head">
           <strong>控制效果</strong>
           <span>{{ stationEffectRows.length }} / {{ totalEffectCount }} 条</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起控制效果"
+            :aria-expanded="!isSectionCollapsed('station-effects')"
+            @click="toggleSection('station-effects')"
+          >{{ isSectionCollapsed('station-effects') ? '▸' : '▾' }}</button>
         </div>
         <div v-if="stationEffectRows.length" class="table-wrap station-control-table">
           <table class="data-table">
@@ -412,10 +465,17 @@ function isActiveBus(value?: string) {
       <small>{{ activeCue.detail }}</small>
     </div>
     <div class="station-control-stack">
-      <section class="station-control-block">
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-overview') }">
         <div class="station-control-block-head">
           <strong>J9-J12 区段优化效果</strong>
           <span>{{ sectionControl?.strategy || sectionMetrics?.selectedStrategy || '区段保障策略' }}</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起区段优化效果"
+            :aria-expanded="!isSectionCollapsed('section-overview')"
+            @click="toggleSection('section-overview')"
+          >{{ isSectionCollapsed('section-overview') ? '▸' : '▾' }}</button>
         </div>
         <div class="bus-priority-kpis flow">
           <article v-for="stat in sectionStats" :key="stat.key" :class="{ good: stat.key === 'improvement' }">
@@ -425,10 +485,17 @@ function isActiveBus(value?: string) {
         </div>
       </section>
 
-      <section class="station-control-block">
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-vehicles') }">
         <div class="station-control-block-head">
           <strong>当前帧车辆速度</strong>
           <span>{{ sectionFrameTimeLabel }} · {{ sectionVehicleSpeedRows.length }} 辆</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起当前帧车辆速度"
+            :aria-expanded="!isSectionCollapsed('section-vehicles')"
+            @click="toggleSection('section-vehicles')"
+          >{{ isSectionCollapsed('section-vehicles') ? '▸' : '▾' }}</button>
         </div>
         <div v-if="sectionVehicleSpeedRows.length" class="table-wrap station-control-table">
           <table class="data-table">
@@ -461,10 +528,17 @@ function isActiveBus(value?: string) {
         <div v-else class="empty-panel compact">当前仿真时刻暂无进入 J9-J12 区段的车辆。</div>
       </section>
 
-      <section class="station-control-block">
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-lanes') }">
         <div class="station-control-block-head">
           <strong>车道平均速度</strong>
           <span>{{ sectionFrameTimeLabel }} · 动态帧</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起车道平均速度"
+            :aria-expanded="!isSectionCollapsed('section-lanes')"
+            @click="toggleSection('section-lanes')"
+          >{{ isSectionCollapsed('section-lanes') ? '▸' : '▾' }}</button>
         </div>
         <div v-if="sectionLaneSpeedRows.length" class="table-wrap station-control-table">
           <table class="data-table">
@@ -490,10 +564,17 @@ function isActiveBus(value?: string) {
         <div v-else class="empty-panel compact">当前仿真时刻暂无车道速度帧。</div>
       </section>
 
-      <section class="station-control-block">
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-commands') }">
         <div class="station-control-block-head">
           <strong>控制指令</strong>
           <span>{{ sectionCommandRows.length }} / {{ sectionTotalCommandCount }} 条</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起控制指令"
+            :aria-expanded="!isSectionCollapsed('section-commands')"
+            @click="toggleSection('section-commands')"
+          >{{ isSectionCollapsed('section-commands') ? '▸' : '▾' }}</button>
         </div>
         <div v-if="sectionCommandRows.length" class="table-wrap station-control-table">
           <table class="data-table">
@@ -544,10 +625,17 @@ function isActiveBus(value?: string) {
         <div v-else class="empty-panel compact">当前仿真时刻暂无区段保障控制指令。</div>
       </section>
 
-      <section class="station-control-block">
+      <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-effects') }">
         <div class="station-control-block-head">
           <strong>优化后效果</strong>
           <span>{{ sectionEffectRows.length }} / {{ sectionTotalEffectCount }} 条</span>
+          <button
+            class="station-control-collapse-btn"
+            type="button"
+            title="展开或收起优化后效果"
+            :aria-expanded="!isSectionCollapsed('section-effects')"
+            @click="toggleSection('section-effects')"
+          >{{ isSectionCollapsed('section-effects') ? '▸' : '▾' }}</button>
         </div>
         <div v-if="sectionEffectRows.length" class="table-wrap station-control-table">
           <table class="data-table">

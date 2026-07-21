@@ -213,6 +213,7 @@ class AlgorithmCatalog:
             "dataRequirements": data_requirements,
             "targets": targets,
             "outputs": outputs,
+            "decisionStrategies": deepcopy(payload.get("decisionStrategies") or []),
             "permissions": permissions,
             "input": str(summary.get("input") or payload.get("input") or "").strip(),
             "target": str(summary.get("target") or "").strip(),

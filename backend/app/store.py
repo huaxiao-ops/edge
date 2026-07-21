@@ -4864,6 +4864,7 @@ class PlatformStore:
             requested_seconds=requested_seconds,
             parameter_values=parameter_values,
             action_type=action_type,
+            source_decision_id=str(row.get("source_decision_id") or row.get("decision_id") or ""),
             source="controller_decision_log.csv",
             issue_command=str(row.get("issue_command") or "").lower() == "true",
             reason=str(row.get("decision_reason") or ""),
@@ -4916,6 +4917,7 @@ class PlatformStore:
         requested_seconds: int,
         action_type: str,
         source: str,
+        source_decision_id: str = "",
         parameter_values: Optional[Dict[str, Any]] = None,
         expected_headway: Optional[float] = None,
         actual_headway: Optional[float] = None,
@@ -4957,6 +4959,7 @@ class PlatformStore:
             "actualHeadwayText": "%.1fs" % actual_headway if actual_headway is not None else "回放中",
             "recovered": bool(recovered) if recovered is not None else (expected_headway is not None and 150 <= expected_headway <= 210),
             "actionType": action_type,
+            "sourceDecisionId": source_decision_id,
             "actionLabel": action_meta["label"],
             "policy": action_meta["policy"],
             "commandSummary": action_meta["summary"],
@@ -5206,15 +5209,30 @@ class PlatformStore:
         on_time_max = self._station_priority_param(parameter_values, ("onTimeMaxS", "on_time_max_s"), 210.0)
         hold_min = self._station_priority_param(parameter_values, ("holdMinExecuteS", "hold_min_execute_s"), 5.0)
         hold_max = self._station_priority_param(parameter_values, ("holdMaxExtraTotalS", "hold_max_extra_total_s"), 60.0)
+        early_speed_min_kph = self._station_priority_param(parameter_values, ("earlySpeedMinKph", "early_speed_min_kph"), 15.0)
+        early_speed_max_kph = self._station_priority_param(parameter_values, ("earlySpeedMaxKph", "early_speed_max_kph"), 25.0)
         late_speed_min_kph = self._station_priority_param(parameter_values, ("lateSpeedMinKph", "late_speed_min_kph"), 30.0)
         late_speed_max_kph = self._station_priority_param(parameter_values, ("lateSpeedMaxKph", "late_speed_max_kph"), 40.0)
         if status == "early":
+            if action_type == "early_low_speed_guidance":
+                speed_kph = float(speed_mps) * 3.6 if speed_mps is not None else early_speed_max_kph
+                target_speed_kph = round(max(early_speed_min_kph, min(early_speed_max_kph, speed_kph)), 1)
+                return {
+                    "label": "低速引导",
+                    "summary": "低速引导 %.1fkm/h" % target_speed_kph,
+                    "policy": "算法策略判断：早到公交采用低速引导拉开时距；是否下发以控制指令栏为准。",
+                    "items": [{"label": "低速引导", "value": "%.1fkm/h" % target_speed_kph, "tone": "warn"}],
+                    "instruction": "算法建议车辆以 %.1fkm/h 低速引导。" % target_speed_kph,
+                    "reason": "原算法选择 early_low_speed_guidance",
+                    "targetSpeedMps": round(target_speed_kph / 3.6, 2),
+                    "targetSpeedKph": target_speed_kph,
+                }
             deficit = max(0.0, on_time_min - float(headway or on_time_min))
             hold_seconds = int(max(hold_min, min(hold_max, round(deficit or 20))))
             return {
                 "label": "驻站等待",
                 "summary": "驻站等待 %ss" % hold_seconds,
-                "policy": "早到公交：下发驻站等待指令，拉开与前车时距。",
+                "policy": "算法策略判断：早到公交采用驻站等待拉开时距；是否下发以控制指令栏为准。",
                 "items": [{"label": "驻站等待", "value": "%ss" % hold_seconds, "tone": "warn"}],
                 "instruction": "向车载 OBU 下发驻站等待 %ss，待时距恢复到 %.0f-%.0fs 后放行。" % (hold_seconds, on_time_min, on_time_max),
                 "reason": "预测时距低于 %.0fs 下限" % on_time_min,
@@ -5224,36 +5242,53 @@ class PlatformStore:
             speed_kph = float(speed_mps) * 3.6 if speed_mps is not None else late_speed_max_kph
             target_speed_kph = round(max(late_speed_min_kph, min(late_speed_max_kph, speed_kph)), 1)
             target_speed_mps = target_speed_kph / 3.6
+            signal_enabled = action_type in {"signal_request_plus_speed_guidance", "signal_request_only"}
+            speed_enabled = action_type in {"signal_request_plus_speed_guidance", "late_speed_guidance_only"}
+            label = "绿延+速度引导" if signal_enabled and speed_enabled else "绿延" if signal_enabled else "速度引导"
+            items = []
+            if signal_enabled:
+                items.append({"label": "绿灯延长", "value": "+%ss" % requested_seconds, "tone": "good"})
+            if speed_enabled:
+                items.append({"label": "速度引导", "value": "%.1fkm/h" % target_speed_kph, "tone": "good"})
             return {
-                "label": "绿延+速度引导",
-                "summary": "绿延 %ss + 速度 %.1fkm/h" % (requested_seconds, target_speed_kph),
-                "policy": "晚到公交：同时下发绿灯延长和速度引导，提高通过概率。",
-                "items": [
-                    {"label": "绿灯延长", "value": "+%ss" % requested_seconds, "tone": "good"},
-                    {"label": "速度引导", "value": "%.1fkm/h" % target_speed_kph, "tone": "good"},
-                ],
-                "instruction": "向信号机请求绿灯延长 %ss，并向车辆 OBU 下发 %.1fkm/h 速度引导。" % (requested_seconds, target_speed_kph),
+                "label": label,
+                "summary": " + ".join("%s %s" % (item["label"], item["value"]) for item in items),
+                "policy": "算法策略判断：晚到公交优先采用绿延和速度引导，当前策略为%s；是否下发以控制指令栏为准。" % label,
+                "items": items,
+                "instruction": "算法当前选择%s。" % label,
                 "reason": "预测时距超过 %.0fs 上限" % on_time_max,
-                "targetSpeedMps": round(target_speed_mps, 2),
-                "targetSpeedKph": target_speed_kph,
+                "targetSpeedMps": round(target_speed_mps, 2) if speed_enabled else None,
+                "targetSpeedKph": target_speed_kph if speed_enabled else None,
             }
         return {
             "label": "不控制",
             "summary": "仅监测",
-            "policy": "准点公交：保持监测，不下发控制指令。",
+            "policy": "算法策略判断：准点公交保持监测，不下发控制指令。",
             "items": [{"label": "不控制", "value": "monitor", "tone": "normal"}],
             "instruction": "车辆处于准点区间，系统只记录状态，不发送控制指令。",
             "reason": "预测时距位于 %.0f-%.0fs 准点区间" % (on_time_min, on_time_max),
         }
 
     def _station_priority_classification_groups(self, control_cases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        manifest = self.algorithm_catalog.get("station-priority-control") or {}
+        declared = manifest.get("decisionStrategies") if isinstance(manifest.get("decisionStrategies"), list) else []
         specs = [
-            ("on_time", "准点公交", "保持监测，不下发控制", "normal"),
-            ("early", "早到公交", "驻站等待", "warn"),
-            ("late", "晚到公交", "绿延+速度引导", "good"),
+            (
+                str(item.get("classification") or ""),
+                str(item.get("label") or item.get("classification") or ""),
+                str(item.get("summary") or ""),
+                str(item.get("tone") or "normal"),
+                item.get("actions") if isinstance(item.get("actions"), list) else [],
+            )
+            for item in declared
+            if isinstance(item, dict) and item.get("classification")
+        ] or [
+            ("on_time", "准点公交", "保持监测，不下发控制指令", "normal", []),
+            ("early", "早到公交", "驻站等待 / 低速引导", "warn", []),
+            ("late", "晚到公交", "优先绿延 + 速度引导", "good", []),
         ]
         groups = []
-        for key, label, policy, tone in specs:
+        for key, label, policy, tone, actions in specs:
             rows = [dict(item) for item in control_cases if item.get("status") == key]
             groups.append(
                 {
@@ -5261,6 +5296,8 @@ class PlatformStore:
                     "label": label,
                     "policy": policy,
                     "tone": tone,
+                    "isStrategyOnly": True,
+                    "actions": actions,
                     "count": len(rows),
                     "rows": rows[:6],
                 }

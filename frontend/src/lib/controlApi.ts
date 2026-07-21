@@ -530,6 +530,7 @@ export interface StationControlClassification {
   actualHeadwayText: string
   recovered?: boolean
   actionType: string
+  sourceDecisionId?: string
   actionLabel: string
   policy: string
   commandSummary: string
@@ -551,6 +552,8 @@ export interface StationControlClassificationGroup {
   label: string
   policy: string
   tone: 'good' | 'warn' | 'normal'
+  isStrategyOnly?: boolean
+  actions?: Array<{ actionType: string; label: string; commandKinds: string[] }>
   count: number
   rows: StationControlClassification[]
 }

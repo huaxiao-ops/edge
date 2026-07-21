@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type Directive } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { AlgoEntry, SceneDataSource, SupportedRoadnetFormat } from '../../data/monitorData'
 import { useMonitorStore } from '../../stores/monitor'
@@ -222,6 +222,114 @@ const senseDataSourceCheckSummary = computed(() => {
   if (check.issue) return check.issue
   return senseDraftView.value?.summary.dataSourceCheck ?? `${check.sourceName || senseDraft.value.dataSource} · ${check.detail || '已登记'}`
 })
+
+type DragState = {
+  x: number
+  y: number
+  pointerId: number | null
+  cleanup: () => void
+  clamp: () => void
+}
+
+const dialogDragStates = new WeakMap<HTMLElement, DragState>()
+let dialogZIndex = 40
+
+const vDraggableDialog: Directive<HTMLElement, string> = {
+  mounted(element, binding) {
+    const handleSelector = binding.value || '.modal-card-head'
+    const handle = element.querySelector<HTMLElement>(handleSelector)
+    if (!handle) return
+    let x = 0
+    let y = 0
+    let pointerId: number | null = null
+    let startClientX = 0
+    let startClientY = 0
+    let startX = 0
+    let startY = 0
+    let startRect: DOMRect | null = null
+    const safeMargin = 12
+
+    const apply = () => {
+      element.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    }
+    const clamp = () => {
+      const rect = element.getBoundingClientRect()
+      if (rect.width >= window.innerWidth - safeMargin * 2) x += safeMargin - rect.left
+      else if (rect.left < safeMargin) x += safeMargin - rect.left
+      else if (rect.right > window.innerWidth - safeMargin) x -= rect.right - (window.innerWidth - safeMargin)
+      if (rect.height >= window.innerHeight - safeMargin * 2) y += safeMargin - rect.top
+      else if (rect.top < safeMargin) y += safeMargin - rect.top
+      else if (rect.bottom > window.innerHeight - safeMargin) y -= rect.bottom - (window.innerHeight - safeMargin)
+      apply()
+    }
+    const stop = (event?: PointerEvent) => {
+      if (pointerId === null) return
+      if (event && event.pointerId !== pointerId) return
+      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId)
+      pointerId = null
+      startRect = null
+      handle.classList.remove('dragging')
+    }
+    const move = (event: PointerEvent) => {
+      if (pointerId !== event.pointerId || !startRect) return
+      const rawDx = event.clientX - startClientX
+      const rawDy = event.clientY - startClientY
+      const dx = Math.min(
+        window.innerWidth - safeMargin - startRect.right,
+        Math.max(safeMargin - startRect.left, rawDx),
+      )
+      const dy = Math.min(
+        window.innerHeight - safeMargin - startRect.bottom,
+        Math.max(safeMargin - startRect.top, rawDy),
+      )
+      x = startX + dx
+      y = startY + dy
+      apply()
+    }
+    const start = (event: PointerEvent) => {
+      if (event.button !== 0) return
+      const target = event.target as HTMLElement
+      if (target.closest('button, input, select, textarea, a, [data-no-dialog-drag]')) return
+      pointerId = event.pointerId
+      startClientX = event.clientX
+      startClientY = event.clientY
+      startX = x
+      startY = y
+      startRect = element.getBoundingClientRect()
+      element.style.zIndex = String(++dialogZIndex)
+      handle.setPointerCapture(pointerId)
+      handle.classList.add('dragging')
+      event.preventDefault()
+    }
+    const raise = () => {
+      element.style.zIndex = String(++dialogZIndex)
+    }
+    handle.addEventListener('pointerdown', start)
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', stop)
+    handle.addEventListener('pointercancel', stop)
+    element.addEventListener('pointerdown', raise, { capture: true })
+    window.addEventListener('resize', clamp)
+    dialogDragStates.set(element, {
+      x,
+      y,
+      pointerId,
+      clamp,
+      cleanup: () => {
+        handle.removeEventListener('pointerdown', start)
+        handle.removeEventListener('pointermove', move)
+        handle.removeEventListener('pointerup', stop)
+        handle.removeEventListener('pointercancel', stop)
+        element.removeEventListener('pointerdown', raise, { capture: true })
+        window.removeEventListener('resize', clamp)
+      },
+    })
+  },
+  unmounted(element) {
+    dialogDragStates.get(element)?.cleanup()
+    dialogDragStates.delete(element)
+  },
+}
 const senseDraftCheckSummary = computed(() => {
   if (store.workspaceMode !== 'remote') return selectedSenseDeviceSummary.value
   if (senseDraftRuntimeError.value) return senseDraftRuntimeError.value
@@ -857,6 +965,7 @@ async function save() {
 <template>
   <div v-if="activeModal" class="modal-overlay show" @click="onOverlayClick">
     <section
+      v-draggable-dialog="'.modal-card-head'"
       class="modal-card"
       :class="{
         'scene-modal-card': activeModal === 'scene',
@@ -1217,6 +1326,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'scene' && scenePopups.data"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal scene-data-pop"
       role="dialog"
       aria-label="数据设置弹窗"
@@ -1266,6 +1376,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'scene' && scenePopups.deviceList"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal scene-device-list-pop"
       :class="{ 'scene-device-list-pop-stacked': scenePopups.data }"
       role="dialog"
@@ -1346,6 +1457,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'scene' && scenePopups.deviceDetail && selectedTempDevice"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal scene-device-detail"
       role="dialog"
       aria-label="设备详情"
@@ -1374,6 +1486,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseAlgo"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-primary"
       role="dialog"
       aria-label="感知算法配置"
@@ -1400,6 +1513,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseParam"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-secondary"
       role="dialog"
       aria-label="感知参数配置"
@@ -1435,6 +1549,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseScene"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-tertiary"
       role="dialog"
       aria-label="感知场景选择"
@@ -1458,6 +1573,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseData"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-quaternary"
       role="dialog"
       aria-label="感知数据配置"
@@ -1482,6 +1598,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'sense' && taskPopups.senseDevice"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-device"
       role="dialog"
       aria-label="感知设备配置"
@@ -1518,6 +1635,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'control' && taskPopups.controlAlgo"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-primary"
       role="dialog"
       aria-label="控制算法配置"
@@ -1544,6 +1662,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'control' && taskPopups.controlParam"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-secondary"
       role="dialog"
       aria-label="控制参数配置"
@@ -1581,6 +1700,7 @@ async function save() {
 
     <section
       v-if="activeModal === 'control' && taskPopups.controlScene"
+      v-draggable-dialog="'.scene-pop-title'"
       class="scene-pop-card scene-submodal task-submodal task-submodal-tertiary"
       role="dialog"
       aria-label="控制场景选择"
