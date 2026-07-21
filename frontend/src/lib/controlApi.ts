@@ -290,6 +290,7 @@ export interface ControlParameterPreset {
 export interface ControlParameterField {
   key: string
   label: string
+  description?: string
   unit?: string
   min?: number
   max?: number

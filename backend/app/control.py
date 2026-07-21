@@ -329,20 +329,20 @@ CONTROL_TASK_TYPE_ALIASES = {
 }
 
 STATION_PRIORITY_PARAMETER_FIELDS: List[Dict[str, Any]] = [
-    {"key": "onTimeMinS", "label": "准点时距下限", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 150},
-    {"key": "onTimeMaxS", "label": "准点时距上限", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 210},
-    {"key": "targetHeadwayS", "label": "目标时距", "unit": "s", "min": 0, "max": 600, "step": 1, "defaultValue": 180},
-    {"key": "holdMinExecuteS", "label": "最小驻站等待", "unit": "s", "min": 0, "max": 120, "step": 1, "defaultValue": 5},
-    {"key": "holdMaxExtraTotalS", "label": "最大驻站等待", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 60},
-    {"key": "greenExtensionSeconds", "label": "绿灯延长", "unit": "s", "min": 0, "max": 30, "step": 1, "defaultValue": 8},
-    {"key": "greenCountdownNoRequestS", "label": "绿灯倒计时免请求", "unit": "s", "min": 0, "max": 60, "step": 1, "defaultValue": 10},
-    {"key": "earlySpeedMinKph", "label": "早到速度下限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 15},
-    {"key": "earlySpeedMaxKph", "label": "早到速度上限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 25},
-    {"key": "lateSpeedMinKph", "label": "晚到速度下限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 30},
-    {"key": "lateSpeedMaxKph", "label": "晚到速度上限", "unit": "km/h", "min": 0, "max": 80, "step": 0.1, "defaultValue": 40},
-    {"key": "requestLeadMinS", "label": "最小请求提前量", "unit": "s", "min": 0, "max": 120, "step": 1, "defaultValue": 8},
-    {"key": "requestLeadMaxS", "label": "最大请求提前量", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 45},
-    {"key": "ackTimeoutSeconds", "label": "回执等待窗口", "unit": "s", "min": 0, "max": 180, "step": 1, "defaultValue": 30},
+    {"key": "onTimeMinS", "label": "准点车头时距下限", "unit": "秒", "min": 0, "max": 600, "step": 1, "defaultValue": 150},
+    {"key": "onTimeMaxS", "label": "准点车头时距上限", "unit": "秒", "min": 0, "max": 600, "step": 1, "defaultValue": 210},
+    {"key": "targetHeadwayS", "label": "目标车头时距", "unit": "秒", "min": 0, "max": 600, "step": 1, "defaultValue": 180},
+    {"key": "holdMinExecuteS", "label": "最小驻站等待执行时长", "unit": "秒", "min": 0, "max": 120, "step": 1, "defaultValue": 5},
+    {"key": "holdMaxExtraTotalS", "label": "单车累计额外驻站等待上限", "unit": "秒", "min": 0, "max": 180, "step": 1, "defaultValue": 60},
+    {"key": "greenExtensionSeconds", "label": "固定绿灯延长时长", "unit": "秒", "min": 0, "max": 30, "step": 1, "defaultValue": 8},
+    {"key": "greenCountdownNoRequestS", "label": "绿灯倒计时禁发阈值", "unit": "秒", "min": 0, "max": 60, "step": 1, "defaultValue": 12},
+    {"key": "earlySpeedMinKph", "label": "偏早低速引导下限", "unit": "公里/小时", "min": 0, "max": 80, "step": 0.1, "defaultValue": 15},
+    {"key": "earlySpeedMaxKph", "label": "偏早低速引导上限", "unit": "公里/小时", "min": 0, "max": 80, "step": 0.1, "defaultValue": 25},
+    {"key": "lateSpeedMinKph", "label": "偏晚辅助速度下限", "unit": "公里/小时", "min": 0, "max": 80, "step": 0.1, "defaultValue": 30},
+    {"key": "lateSpeedMaxKph", "label": "偏晚辅助速度上限", "unit": "公里/小时", "min": 0, "max": 80, "step": 0.1, "defaultValue": 40},
+    {"key": "requestLeadMinS", "label": "绿延请求窗口下限", "unit": "秒", "min": 0, "max": 120, "step": 1, "defaultValue": 12},
+    {"key": "requestLeadMaxS", "label": "绿延请求窗口上限", "unit": "秒", "min": 0, "max": 180, "step": 1, "defaultValue": 45},
+    {"key": "ackTimeoutSeconds", "label": "设备执行回执等待超时时间", "unit": "秒", "min": 0, "max": 180, "step": 1, "defaultValue": 30},
 ]
 
 SECTION_PRIORITY_PARAMETER_FIELDS: List[Dict[str, Any]] = [

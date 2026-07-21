@@ -186,6 +186,14 @@ def manifest_payload() -> Dict[str, Any]:
         ],
         "outputs": [
             {
+                "key": "candidates",
+                "label": "候选控制",
+                "contract": "control.candidate/v1",
+                "kind": "decision",
+                "persistence": "sqlite",
+                "renderer": "strategy-summary",
+            },
+            {
                 "key": "metrics",
                 "label": "算法指标",
                 "contract": "control.metric/v1",
@@ -294,6 +302,13 @@ def run_tests() -> None:
     assert second["command"]["commandId"] == first["command"]["commandId"]
     assert len(store.sumo_runtime.speed_calls) == 1
     assert store.control_runtime_logs.rows
+    candidate_result = services.outputs.emit(
+        "control.candidate/v1",
+        {"pairId": "pair_01", "candidateAction": "speed_guidance", "candidateFeasible": False},
+        simTimeS=12.0,
+    )
+    assert candidate_result["ok"] is True
+    assert "candidate" in store.control_runtime_logs.rows[-1][3]
     assert services.data.read("perception.event/v1") == []
     store.stream_updated_at = now - 6000
     try:

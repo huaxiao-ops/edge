@@ -30,13 +30,26 @@ PLATFORM_DATA_CONTRACTS = frozenset(
 PLATFORM_OUTPUT_CONTRACTS = frozenset(
     {
         *PERCEPTION_CONTRACTS.keys(),
+        "control.candidate/v1",
         "control.decision/v1",
         "control.command/v1",
+        "control.execution/v1",
+        "control.feedback/v1",
+        "control.signal-supply/v1",
         "control.metric/v1",
         "visual.sumo-runtime-map/v1",
         "computer.artifact/v1",
     }
 )
+CONTROL_OUTPUT_LOG_KINDS = {
+    "control.candidate/v1": "candidate",
+    "control.decision/v1": "decision",
+    "control.command/v1": "command",
+    "control.execution/v1": "execution",
+    "control.feedback/v1": "feedback",
+    "control.signal-supply/v1": "signal_supply",
+    "control.metric/v1": "metric",
+}
 
 
 def _now_ms() -> int:
@@ -490,7 +503,7 @@ class PlatformAlgorithmOutputSink:
                 raise ValueError("输出契约 %s 校验失败：%s" % (contract, errors[0].message))
         if contract in PERCEPTION_CONTRACTS:
             return self._emit_perception(contract, body, metadata)
-        if contract in {"control.decision/v1", "control.command/v1", "control.metric/v1"}:
+        if contract in CONTROL_OUTPUT_LOG_KINDS:
             return self._emit_control_log(contract, body, metadata)
         if str(output.get("kind") or "") == "artifact":
             return self._emit_result_record(contract, body, metadata)
@@ -570,11 +583,7 @@ class PlatformAlgorithmOutputSink:
             raise ValueError("控制输出缺少 controlRunId 或 taskId。")
         sim_time = _number(metadata.get("simTimeS"), self.scope.sim_time_s)
         body = {**payload, "sim_time_s": sim_time}
-        kind = {
-            "control.decision/v1": "decision",
-            "control.command/v1": "command",
-            "control.metric/v1": "metric",
-        }[contract]
+        kind = CONTROL_OUTPUT_LOG_KINDS[contract]
         result = self.scope.store.control_runtime_logs.write(
             run_id,
             self.scope.task_id,

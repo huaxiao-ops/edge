@@ -66,6 +66,7 @@ function buildControlParameterFieldFallbacks(defaults: Record<string, number | s
   return Object.entries(defaults).map(([key, value]) => ({
     key,
     label: key,
+    description: '',
     unit: '',
     min: 0,
     max: 999999,
@@ -1698,7 +1699,9 @@ async function save() {
         </select>
       </label>
         <label v-for="field in activeControlParameterFields" :key="field.key" class="scene-pop-row">
-        <span>{{ field.label }}</span>
+        <span :title="field.description || undefined">
+          {{ field.label }}<small v-if="field.unit">（{{ field.unit }}）</small>
+        </span>
         <input
           class="scene-form-control"
           type="number"

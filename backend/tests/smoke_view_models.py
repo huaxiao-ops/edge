@@ -131,6 +131,24 @@ def run_smoke() -> dict[str, Any]:
         >= {"sumo-runtime-map", "control-command-stream", "metric-table"},
         "station manifest output contracts missing",
     )
+    assert_true(
+        {
+            "候选控制表",
+            "最终决策表",
+            "控制命令表",
+            "执行记录表",
+            "执行反馈表",
+            "信号供给表",
+        }
+        <= {item.get("label") for item in manifest.get("outputs") or []},
+        "station manifest should expose the six control runtime tables",
+    )
+    station_manifest_fields = manifest.get("parameterFields") or []
+    assert_true(len(station_manifest_fields) == 14, "station manifest should expose all fourteen parameter fields")
+    assert_true(
+        all(str(item.get("label") or "").strip() and str(item.get("label")) != str(item.get("key")) for item in station_manifest_fields),
+        "station manifest parameter labels should be localized",
+    )
     validated = post_json(client, "/api/computer/algorithms/station-priority-control/validate", {})["algorithm"]
     assert_true(validated.get("status") == "available", "station plugin healthcheck should pass")
     rescan = post_json(client, "/api/computer/algorithms/rescan", {})["report"]
@@ -234,6 +252,14 @@ def run_smoke() -> dict[str, Any]:
     station_fields = station_control_draft.get("options", {}).get("parameterFields") or []
     assert_true([item.get("key") for item in station_algorithms] == ["station-priority-control"], "station draft should expose only station algorithm")
     assert_true(any(item.get("key") == "greenExtensionSeconds" for item in station_fields), "station draft fields should include greenExtensionSeconds")
+    assert_true(
+        next(item for item in station_fields if item.get("key") == "greenExtensionSeconds").get("label") == "固定绿灯延长时长",
+        "station draft should use the localized green-extension label",
+    )
+    assert_true(
+        next(item for item in station_fields if item.get("key") == "requestLeadMinS").get("defaultValue") == 12,
+        "station draft should preserve the algorithm request-window lower bound",
+    )
     assert_true(not any(item.get("key") == "fixedExtensionS" for item in station_fields), "station draft fields should not include section fields")
 
     section_control_draft = post_json(
