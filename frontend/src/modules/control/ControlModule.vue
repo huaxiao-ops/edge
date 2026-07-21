@@ -248,26 +248,33 @@ function buildControlCue(row: StationControlCommandRow, frame: SumoRuntimeFrame)
     )
     const requestedSeconds = finiteNumber(
       row.requestedSeconds,
-      ack.duration,
       remainingBeforeS !== undefined && nextSwitch !== undefined ? nextSwitch - triggerSimTimeS - remainingBeforeS : undefined,
     ) ?? 0
+    const appliedSeconds = finiteNumber(
+      row.appliedSeconds,
+      ack.duration,
+      remainingBeforeS !== undefined && nextSwitch !== undefined ? nextSwitch - triggerSimTimeS - remainingBeforeS : undefined,
+      requestedSeconds,
+    ) ?? 0
     const remainingAfterS = finiteNumber(
+      row.remainingAfterS,
       nextSwitch === undefined ? undefined : nextSwitch - triggerSimTimeS,
-      remainingBeforeS === undefined ? undefined : remainingBeforeS + requestedSeconds,
+      remainingBeforeS === undefined ? undefined : remainingBeforeS + appliedSeconds,
     )
     const detail = remainingBeforeS !== undefined && remainingAfterS !== undefined
-      ? `剩余绿灯 ${remainingBeforeS.toFixed(1)}s → ${remainingAfterS.toFixed(1)}s`
-      : `绿灯延长 +${requestedSeconds.toFixed(1)}s`
+      ? `请求 +${requestedSeconds.toFixed(1)}s · 剩余绿灯 ${remainingBeforeS.toFixed(1)}s → ${remainingAfterS.toFixed(1)}s`
+      : `请求 +${requestedSeconds.toFixed(1)}s · 实际延长 +${appliedSeconds.toFixed(1)}s`
     return {
       commandId: row.commandId,
       sourceDecisionId: row.sourceDecisionId,
       kind,
-      label: `${junctionId || '信号路口'} 绿延 +${requestedSeconds.toFixed(1)}s`,
+      label: `${junctionId || '信号路口'} 实际绿延 +${appliedSeconds.toFixed(1)}s`,
       detail,
       busId: row.busId,
       junctionId,
       triggerSimTimeS,
       requestedSeconds,
+      appliedSeconds,
       remainingBeforeS,
       remainingAfterS,
     }

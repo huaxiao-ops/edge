@@ -214,6 +214,7 @@ export interface ControlVisualCue {
   junctionId?: string
   triggerSimTimeS: number
   requestedSeconds?: number
+  appliedSeconds?: number
   remainingBeforeS?: number
   remainingAfterS?: number
   speedBeforeKph?: number
@@ -449,6 +450,8 @@ export interface StationControlCommandRow {
   command: string
   commandItems?: StationControlCommandItem[]
   requestedSeconds: number
+  appliedSeconds?: number
+  remainingAfterS?: number
   holdSeconds?: number
   durationS?: number
   targetSpeedMps?: number

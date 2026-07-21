@@ -156,8 +156,8 @@ class _TrafficLightFacade:
             0.0,
             float(row.get("nextSwitchSimTimeS") or self.owner.sim_time) - self.owner.sim_time,
         )
-        requested_extension = max(0.0, float(duration_s) - current_remaining)
-        if requested_extension <= 0:
+        requested_duration = max(0.0, float(duration_s))
+        if requested_duration <= current_remaining:
             return
         command_key = self.owner.command_key("signal", self.owner.current_vehicle_id)
         try:
@@ -165,7 +165,7 @@ class _TrafficLightFacade:
                 self.owner.scene_id,
                 str(signal_id),
                 target_phase,
-                requested_extension,
+                requested_duration,
                 command_key,
             )
         except Exception as exc:
@@ -382,6 +382,9 @@ class SectionPrioritySession:
         sim_time = float(event.get("time_s") or 0.0)
         bus_id = str(event.get("vehicle_id") or "")
         ack = dict(execution.get("platform_ack") or {})
+        applied = 0.0
+        remaining_before = None
+        remaining_after = None
         if kind == "lane-guidance":
             from_lane = event.get("from_lane")
             to_lane = event.get("to_lane")
@@ -394,12 +397,22 @@ class SectionPrioritySession:
             requested = 0
         else:
             requested = int(float(event.get("fixed_extension_s") or 0))
-            command = "J12 绿灯延长 +%ss" % requested
+            remaining_before = float(ack.get("previousRemainingS", event.get("remaining_before_s") or 0.0))
+            remaining_after = float(ack.get("remainingS", remaining_before + requested))
+            applied = float(ack.get("duration", max(0.0, remaining_after - remaining_before)) or 0.0)
+            command = "J12 绿延请求 +%ss · 实际 +%ss · %.1fs -> %.1fs" % (
+                requested,
+                "%g" % applied,
+                remaining_before,
+                remaining_after,
+            )
             target = "J12 · link %s" % (event.get("link_index") or "1/2/3")
             items = [
-                {"label": "剩余绿灯", "value": "%ss" % event.get("remaining_before_s"), "tone": "normal"},
+                {"label": "绿延前", "value": "%.1fs" % remaining_before, "tone": "normal"},
+                {"label": "绿延后", "value": "%.1fs" % remaining_after, "tone": "good"},
                 {"label": "ETA", "value": "%ss" % event.get("eta_s"), "tone": "normal"},
-                {"label": "绿延", "value": "+%ss" % requested, "tone": "good"},
+                {"label": "请求", "value": "+%ss" % requested, "tone": "normal"},
+                {"label": "实际延长", "value": "+%ss" % ("%g" % applied), "tone": "good"},
             ]
         status = str(execution.get("execution_status") or ("accepted" if ack else "issued"))
         return {
@@ -415,6 +428,9 @@ class SectionPrioritySession:
             "command": command,
             "commandItems": items,
             "requestedSeconds": requested,
+            "appliedSeconds": round(applied, 3),
+            "remainingBeforeS": round(remaining_before, 3) if remaining_before is not None else None,
+            "remainingAfterS": round(remaining_after, 3) if remaining_after is not None else None,
             "status": status,
             "statusLabel": "已执行" if status == "accepted" else status,
             "executionStatus": status,

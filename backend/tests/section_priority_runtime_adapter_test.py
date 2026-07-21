@@ -52,25 +52,32 @@ class FakeRuntimeManager:
             return dict(self.results[command_key])
         previous_remaining = 3.0
         previous_next_switch = 113.0
+        applied_extension = duration_s - previous_remaining
         result = {
             "state": "applied",
             "source": "fake-shared-sumo",
             "signalId": signal_id,
             "targetPhase": target_phase,
             "simTimeS": 110.0,
-            "requestedSeconds": duration_s,
+            "durationS": duration_s,
             "previousRemainingS": previous_remaining,
-            "remainingS": previous_remaining + duration_s,
-            "duration": duration_s,
+            "remainingS": duration_s,
+            "duration": applied_extension,
             "previousNextSwitchSimTimeS": previous_next_switch,
-            "nextSwitchSimTimeS": previous_next_switch + duration_s,
+            "nextSwitchSimTimeS": previous_next_switch + applied_extension,
         }
         self.calls.append({"action": "set-phase-duration", "sceneId": scene_id, "commandKey": command_key, **result})
         self.results[command_key] = result
         return dict(result)
 
 
-def snapshot(sim_time: float, edge_id: str, lane_position: float = 0.0, lane_index: int = 0) -> dict[str, Any]:
+def snapshot(
+    sim_time: float,
+    edge_id: str,
+    lane_position: float = 0.0,
+    lane_index: int = 0,
+    remaining_s: float = 3.0,
+) -> dict[str, Any]:
     return {
         "simTimeS": sim_time,
         "vehicles": [
@@ -123,8 +130,8 @@ def snapshot(sim_time: float, edge_id: str, lane_position: float = 0.0, lane_ind
                 "tlLogicId": "J12",
                 "phaseIndex": 0,
                 "rawState": "GGGG",
-                "remainingS": 3.0,
-                "nextSwitchSimTimeS": sim_time + 3.0,
+                "remainingS": remaining_s,
+                "nextSwitchSimTimeS": sim_time + remaining_s,
             }
         ],
     }
@@ -138,13 +145,19 @@ def test_original_controller_on_shared_runtime() -> None:
     second = session.tick(snapshot(110.0, "201", 40.0, lane_index=1))
     signal = next(row for row in second["commands"] if row.get("kind") == "green-extension")
     assert signal["requestedSeconds"] == 15
+    assert signal["appliedSeconds"] == 15
+    assert signal["remainingBeforeS"] == 3
+    assert signal["remainingAfterS"] == 18
     assert signal["executionStatus"] == "accepted"
     assert signal["previousNextSwitchSimTimeS"] == 113.0
     assert signal["nextSwitchSimTimeS"] == 128.0
     signal_call = next(row for row in runtime.calls if row["action"] == "set-phase-duration")
-    assert signal_call["requestedSeconds"] == 15.0
+    assert signal_call["durationS"] == 18.0
+    assert signal_call["duration"] == 15.0
     duplicate = session.tick(snapshot(110.0, "201", 40.0, lane_index=1))
     assert len([row for row in duplicate["commands"] if row.get("kind") == "green-extension"]) == 1
+    successive = session.tick(snapshot(111.0, "201", 50.0, lane_index=1, remaining_s=17.0))
+    assert len([row for row in successive["commands"] if row.get("kind") == "green-extension"]) == 1
     completed = session.tick(snapshot(130.0, "117", 5.0))
     assert completed["effects"] and completed["effects"][0]["busId"] == "v3_target_bus_01"
     assert [row["action"] for row in runtime.calls].count("set-phase-duration") == 1
