@@ -111,6 +111,37 @@ const sectionStats = computed(() => [
   { key: 'queued', label: '排队车辆', value: sectionMetrics.value ? `${sectionMetrics.value.currentQueueVehicleCount ?? 0} 辆` : '-' },
   { key: 'stopped', label: '停车车辆', value: sectionMetrics.value ? `${sectionMetrics.value.currentStoppedVehicleCount ?? 0} 辆` : '-' },
 ])
+const sectionBaselineStats = computed(() => {
+  const metrics = sectionMetrics.value
+  const hasCompleted = Boolean(metrics?.priorityCompleted)
+  const improvement = hasCompleted ? metrics?.improvementPct ?? 0 : null
+  return [
+    {
+      key: 'baseline',
+      label: '算法基线均速',
+      value: metrics ? `${metrics.baselineAvgKph.toFixed(2)} km/h` : '-',
+      tone: 'baseline',
+    },
+    {
+      key: 'priority',
+      label: '本轮完成均速',
+      value: metrics && hasCompleted ? `${metrics.priorityAvgKph.toFixed(2)} km/h` : '-',
+      tone: 'priority',
+    },
+    {
+      key: 'improvement',
+      label: '较基线',
+      value: improvement === null ? '-' : `${improvement >= 0 ? '+' : ''}${improvement.toFixed(2)}%`,
+      tone: improvement === null ? 'neutral' : improvement >= 0 ? 'positive' : 'negative',
+    },
+    {
+      key: 'samples',
+      label: '完成 / 基线样本',
+      value: metrics ? `${metrics.priorityCompleted} / ${metrics.baselineCompleted}` : '-',
+      tone: 'samples',
+    },
+  ]
+})
 const sectionTotalCommandCount = computed(() => props.sectionControl?.totalCommandCount ?? sectionCommandRows.value.length)
 const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffectCount ?? sectionEffectRows.value.length)
 const collapsedSections = ref<Record<string, boolean>>(loadCollapsedSections())
@@ -484,6 +515,18 @@ function isActiveBus(value?: string) {
             <span>{{ stat.label }}</span>
             <strong>{{ stat.value }}</strong>
           </article>
+        </div>
+        <div class="section-baseline-compare">
+          <div class="section-baseline-compare-head">
+            <strong>累计基线对比</strong>
+            <span>算法完整行程口径</span>
+          </div>
+          <div class="section-baseline-compare-grid">
+            <article v-for="stat in sectionBaselineStats" :key="stat.key" :class="stat.tone">
+              <span>{{ stat.label }}</span>
+              <strong>{{ stat.value }}</strong>
+            </article>
+          </div>
         </div>
         <div class="section-cumulative-summary">
           <span>累计完成公交 <strong>{{ sectionMetrics?.priorityCompleted ?? sectionEffectRows.length }}</strong> 辆</span>

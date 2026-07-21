@@ -7124,6 +7124,81 @@ button.task-card-main {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.section-baseline-compare {
+  display: grid;
+  gap: 7px;
+  padding: 9px 10px;
+  border-top: 1px solid #b2cbd6;
+  background: #f5fafc;
+}
+
+.section-baseline-compare-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.section-baseline-compare-head strong {
+  color: #12394a;
+  font-size: 0.72rem;
+}
+
+.section-baseline-compare-head span {
+  color: #496b79;
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+
+.section-baseline-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.section-baseline-compare-grid article {
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid #b9ced8;
+  background: #e8f1f5;
+}
+
+.section-baseline-compare-grid article span,
+.section-baseline-compare-grid article strong {
+  display: block;
+}
+
+.section-baseline-compare-grid article span {
+  color: #385c6d;
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.section-baseline-compare-grid article strong {
+  margin-top: 3px;
+  color: #102f3d;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.section-baseline-compare-grid article.positive {
+  border-color: #75b89b;
+  background: #dff2e9;
+}
+
+.section-baseline-compare-grid article.positive strong {
+  color: #12613f;
+}
+
+.section-baseline-compare-grid article.negative {
+  border-color: #d6a16f;
+  background: #faeadb;
+}
+
+.section-baseline-compare-grid article.negative strong {
+  color: #8a3f1e;
+}
+
 .section-cumulative-summary {
   display: flex;
   flex-wrap: wrap;
@@ -7132,6 +7207,119 @@ button.task-card-main {
   border-top: 1px solid rgba(12, 83, 115, 0.2);
   color: #456579;
   font-size: 11px;
+}
+
+/* High-contrast control console: light structure, dark data surfaces. */
+.control-result-panel > .section-card {
+  border-color: #92adba;
+  background: #dbe8ed;
+  color: #102f3d;
+}
+
+.control-result-panel .station-control-block {
+  background: #edf4f7;
+}
+
+.control-result-panel .station-control-block-head {
+  border-left-color: #007ea7;
+  background: #c9e0e9;
+  color: #082b3b;
+}
+
+.control-result-panel .station-control-block-head span {
+  color: #315666;
+}
+
+.control-result-panel .station-control-collapse-btn {
+  border-color: #5f91a6;
+  background: #d9ebf2;
+  color: #064d69;
+}
+
+.control-result-panel .control-result-tabs {
+  border-color: #315768;
+  background: #173746;
+}
+
+.control-result-panel .control-result-tabs button {
+  color: #b9d2dc;
+}
+
+.control-result-panel .control-result-tabs button.active {
+  color: #ffffff;
+  background: #087ea8;
+}
+
+.control-result-panel .bus-priority-kpis article {
+  border-color: #34596a;
+  background: #173746;
+}
+
+.control-result-panel .bus-priority-kpis article.good {
+  border-color: #3e9875;
+  background: #15523f;
+}
+
+.control-result-panel .bus-priority-kpis span {
+  color: #b9d2dc;
+  font-weight: 700;
+}
+
+.control-result-panel .bus-priority-kpis strong {
+  color: #ffffff;
+}
+
+.control-result-panel .table-wrap {
+  border-color: #315768;
+  background: #102b39;
+}
+
+.control-result-panel .data-table thead {
+  background: #075b7d;
+}
+
+.control-result-panel .data-table th {
+  color: #ffffff;
+}
+
+.control-result-panel .data-table td {
+  border-bottom-color: rgba(150, 203, 224, 0.2);
+  color: #edf8fc;
+}
+
+.control-result-panel .data-table tbody tr:nth-child(even) td {
+  background: rgba(80, 132, 153, 0.12);
+}
+
+.control-result-panel .data-table tbody tr:hover td {
+  background: rgba(57, 160, 196, 0.18);
+}
+
+.control-result-panel .data-table small {
+  color: #accbd7;
+}
+
+.control-result-panel .empty-panel,
+.control-result-panel .empty-panel.compact {
+  border-color: #9db8c4;
+  background: #d5e2e8;
+  color: #294b5a;
+}
+
+.control-result-panel .control-candidate-id {
+  border-color: #4e9dc0;
+  background: #174b63;
+  color: #e8f8ff;
+}
+
+.control-result-panel .control-candidate-tone.good {
+  color: #d8ffea;
+  background: #176044;
+}
+
+.control-result-panel .control-candidate-tone.warn {
+  color: #fff2cf;
+  background: #7a5619;
 }
 
 .section-cumulative-summary strong {
@@ -7362,6 +7550,11 @@ button.task-card-main {
 }
 
 @media (max-width: 980px) {
+  .bus-priority-kpis.flow.section-live-kpis,
+  .section-baseline-compare-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .runtime-map-card .sense-visual-card-head {
     grid-template-columns: auto 1fr;
   }
