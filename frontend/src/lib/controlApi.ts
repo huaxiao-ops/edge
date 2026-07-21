@@ -320,7 +320,7 @@ export interface ControlPipelineRow {
   executed_extension_s?: number
   actual_speed_mps?: number
   actual_duration_s?: number
-  raw: Record<string, unknown>
+  raw?: Record<string, unknown>
 }
 
 export interface ControlPipeline {
@@ -333,6 +333,8 @@ export interface ControlPipeline {
   executions: ControlPipelineRow[]
   feedback: ControlPipelineRow[]
   signalSupply: ControlPipelineRow[]
+  stageLimit?: number
+  truncated?: Partial<Record<'candidates' | 'decisions' | 'commands' | 'executions' | 'feedback' | 'signalSupply', boolean>>
 }
 
 export interface ControlParameterField {

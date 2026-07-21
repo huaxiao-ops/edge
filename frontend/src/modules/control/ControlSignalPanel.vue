@@ -461,6 +461,9 @@ function isActiveBus(value?: string) {
               清除追踪
             </button>
           </div>
+          <p v-if="stationPipeline?.truncated?.[activePipelineStage]" class="control-pipeline-limit-note">
+            当前阶段仅显示最近 {{ stationPipeline.stageLimit ?? 120 }} 条，完整记录保留在审计数据库。
+          </p>
           <div v-if="activePipelineRows.length" class="table-wrap station-control-table control-pipeline-table">
             <table class="data-table">
               <thead>

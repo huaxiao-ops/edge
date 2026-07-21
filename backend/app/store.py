@@ -4480,6 +4480,8 @@ class PlatformStore:
             "executions": [],
             "feedback": [],
             "signalSupply": [],
+            "stageLimit": 120,
+            "truncated": {},
         }
         if not run_id or not task_id or not scene_id:
             return pipeline
@@ -4494,10 +4496,15 @@ class PlatformStore:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, kind, sim_time_s, entity_id, payload_json
-                FROM control_runtime_logs
-                WHERE run_id = ? AND task_id = ? AND scene_id = ?
-                  AND kind IN ('candidate', 'decision', 'command', 'execution', 'feedback', 'signal_supply')
+                SELECT id, kind, sim_time_s, entity_id, payload_json, kind_rank
+                FROM (
+                    SELECT id, kind, sim_time_s, entity_id, payload_json,
+                           ROW_NUMBER() OVER (PARTITION BY kind ORDER BY sim_time_s DESC, id DESC) AS kind_rank
+                    FROM control_runtime_logs
+                    WHERE run_id = ? AND task_id = ? AND scene_id = ?
+                      AND kind IN ('candidate', 'decision', 'command', 'execution', 'feedback', 'signal_supply')
+                ) ranked
+                WHERE kind_rank <= 121
                 ORDER BY sim_time_s ASC, id ASC
                 """,
                 (run_id, task_id, scene_id),
@@ -4506,6 +4513,9 @@ class PlatformStore:
             kind = str(row["kind"] or "")
             key = kind_keys.get(kind)
             if not key:
+                continue
+            if int(row["kind_rank"] or 0) > 120:
+                pipeline["truncated"][key] = True
                 continue
             payload = json_loads(row["payload_json"], {})
             if not isinstance(payload, dict):
@@ -4650,7 +4660,6 @@ class PlatformStore:
                 "commandId": str(row.get("command_id") or ""),
                 "pairId": str(row.get("pair_id") or ""),
                 "busId": str(row.get("bus_id") or row.get("vehicle_id") or row.get("rear_bus_id") or ""),
-                "raw": dict(payload),
             }
         )
         return row

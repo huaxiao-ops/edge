@@ -7877,6 +7877,15 @@ button.task-card-main {
   color: #ffc77a;
 }
 
+.control-pipeline-limit-note {
+  margin: 0;
+  padding: 6px 9px;
+  border-bottom: 1px solid rgba(42, 152, 205, 0.2);
+  background: #082131;
+  color: #8db7ca;
+  font-size: 11px;
+}
+
 .control-pipeline-table {
   max-height: 300px;
 }
