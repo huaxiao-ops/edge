@@ -4662,7 +4662,29 @@ class PlatformStore:
                 "busId": str(row.get("bus_id") or row.get("vehicle_id") or row.get("rear_bus_id") or ""),
             }
         )
-        return row
+        compact_keys = (
+            "actionType",
+            "actionLabel",
+            "statusCode",
+            "statusLabel",
+            "classificationLabel",
+            "stageLabel",
+            "reasonCode",
+            "reasonLabel",
+            "sourceDecisionId",
+            "commandId",
+            "pairId",
+            "busId",
+            "candidate_feasible",
+            "issue_command",
+            "requested_extension_s",
+            "executed_extension_s",
+            "actual_speed_mps",
+            "target_speed_mps",
+            "actual_duration_s",
+            "duration_s",
+        )
+        return {key: row.get(key) for key in compact_keys if row.get(key) not in (None, "")}
 
     def _station_priority_sqlite_snapshot(
         self,
