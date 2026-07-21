@@ -104,21 +104,27 @@ def snapshot(
         "lanes": [
             {
                 "laneId": "201_0",
+                "vehicleCount": 10,
                 "queueCount": 10,
+                "stoppedCount": 6,
                 "meanSpeedMps": 1.0,
                 "averageSpeedKph": 3.6,
                 "occupancy": 80.0,
             },
             {
                 "laneId": "201_1",
+                "vehicleCount": 5,
                 "queueCount": 0,
+                "stoppedCount": 0,
                 "meanSpeedMps": 10.0,
                 "averageSpeedKph": 36.0,
                 "occupancy": 0.0,
             },
             {
                 "laneId": "201_2",
+                "vehicleCount": 5,
                 "queueCount": 4,
+                "stoppedCount": 2,
                 "meanSpeedMps": 4.0,
                 "averageSpeedKph": 14.4,
                 "occupancy": 30.0,
@@ -148,6 +154,10 @@ def test_original_controller_on_shared_runtime() -> None:
     second = session.tick(snapshot(110.0, "201", 40.0, lane_index=1))
     assert [row["vehicleId"] for row in second["summary"]["currentVehicleSpeeds"]] == ["v3_target_bus_01"]
     assert {row["laneId"] for row in second["summary"]["currentLaneSpeeds"]} == {"201_0", "201_1", "201_2"}
+    assert second["summary"]["metrics"]["currentVehicleCount"] == 20
+    assert second["summary"]["metrics"]["currentQueueVehicleCount"] == 14
+    assert second["summary"]["metrics"]["currentStoppedVehicleCount"] == 8
+    assert second["summary"]["metrics"]["currentAverageSpeedKph"] == 14.4
     signal = next(row for row in second["commands"] if row.get("kind") == "green-extension")
     assert signal["requestedSeconds"] == 15
     assert signal["appliedSeconds"] == 15
@@ -181,7 +191,30 @@ def test_departed_leader_does_not_stop_control_session() -> None:
     assert any(row.get("kind") == "lane-guidance" for row in result["commands"])
 
 
+def test_segment_summary_does_not_double_count_approach_lanes() -> None:
+    runtime = FakeRuntimeManager()
+    session = SectionPrioritySession(runtime, 5, 11, "section-run-segment-metrics")
+    frame = snapshot(110.0, "201", 40.0, lane_index=1)
+    frame["lanes"].insert(
+        0,
+        {
+            "laneId": "J11-J12",
+            "segment": "J11-J12",
+            "vehicleCount": 12,
+            "averageSpeedKph": 18.0,
+            "queueVehicleCount": 3,
+            "stoppedVehicleCount": 2,
+        },
+    )
+    metrics = session.tick(frame)["summary"]["metrics"]
+    assert metrics["currentVehicleCount"] == 12
+    assert metrics["currentAverageSpeedKph"] == 18.0
+    assert metrics["currentQueueVehicleCount"] == 3
+    assert metrics["currentStoppedVehicleCount"] == 2
+
+
 if __name__ == "__main__":
     test_original_controller_on_shared_runtime()
     test_departed_leader_does_not_stop_control_session()
+    test_segment_summary_does_not_double_count_approach_lanes()
     print("section priority runtime adapter tests passed")

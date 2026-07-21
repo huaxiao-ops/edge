@@ -506,6 +506,23 @@ class SectionPrioritySession:
                 or str(row.get("laneId") or "").split("_", 1)[0] in SECTION_DETECTION_EDGES
             )
         ]
+        segment_summary = next((row for row in lanes if str(row.get("segment") or "") == "J11-J12"), None)
+        metric_rows = [segment_summary] if segment_summary else lanes
+        current_vehicle_count = sum(max(0, int(row.get("vehicleCount") or 0)) for row in metric_rows)
+        weighted_speed_total = sum(
+            max(0, int(row.get("vehicleCount") or 0))
+            * float(row.get("averageSpeedKph") or float(row.get("meanSpeedMps") or 0.0) * 3.6)
+            for row in metric_rows
+        )
+        current_average_speed = weighted_speed_total / current_vehicle_count if current_vehicle_count else 0.0
+        current_queue_count = sum(
+            max(0, int(row.get("queueVehicleCount") if row.get("queueVehicleCount") is not None else row.get("queueCount") or 0))
+            for row in metric_rows
+        )
+        current_stopped_count = sum(
+            max(0, int(row.get("stoppedVehicleCount") if row.get("stoppedVehicleCount") is not None else row.get("stoppedCount") or 0))
+            for row in metric_rows
+        )
         baseline_avg = statistics.mean(float(row.get("avg_speed_kph") or 0.0) for row in self.baseline_records) if self.baseline_records else 0.0
         completed_speeds = [self._speed_from_effect(row) for row in self.effects]
         priority_avg = statistics.mean(completed_speeds) if completed_speeds else 0.0
@@ -533,6 +550,10 @@ class SectionPrioritySession:
                 "improvementPct": round(improvement, 2),
                 "baselineCompleted": len(self.baseline_records),
                 "priorityCompleted": len(self.effects),
+                "currentAverageSpeedKph": round(current_average_speed, 3),
+                "currentVehicleCount": current_vehicle_count,
+                "currentQueueVehicleCount": current_queue_count,
+                "currentStoppedVehicleCount": current_stopped_count,
             },
             "currentVehicleSpeeds": vehicles,
             "currentLaneSpeeds": lanes,

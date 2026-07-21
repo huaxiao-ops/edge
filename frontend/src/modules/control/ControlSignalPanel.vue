@@ -106,14 +106,10 @@ const sectionFrameTimeLabel = computed(() => {
   return `仿真 ${value.toFixed(1)}s`
 })
 const sectionStats = computed(() => [
-  { key: 'baseline', label: '基线均速', value: sectionMetrics.value ? `${sectionMetrics.value.baselineAvgKph.toFixed(2)} km/h` : '-' },
-  { key: 'priority', label: '优化均速', value: sectionMetrics.value ? `${sectionMetrics.value.priorityAvgKph.toFixed(2)} km/h` : '-' },
-  { key: 'improvement', label: '提升率', value: sectionMetrics.value ? `${sectionMetrics.value.improvementPct.toFixed(2)}%` : '-' },
-  {
-    key: 'completed',
-    label: '完成车辆',
-    value: sectionMetrics.value ? `${sectionMetrics.value.priorityCompleted}/${sectionMetrics.value.baselineCompleted}` : '-',
-  },
+  { key: 'speed', label: '当前区段均速', value: sectionMetrics.value ? `${(sectionMetrics.value.currentAverageSpeedKph ?? 0).toFixed(2)} km/h` : '-' },
+  { key: 'vehicles', label: '当前车辆', value: sectionMetrics.value ? `${sectionMetrics.value.currentVehicleCount ?? 0} 辆` : '-' },
+  { key: 'queued', label: '排队车辆', value: sectionMetrics.value ? `${sectionMetrics.value.currentQueueVehicleCount ?? 0} 辆` : '-' },
+  { key: 'stopped', label: '停车车辆', value: sectionMetrics.value ? `${sectionMetrics.value.currentStoppedVehicleCount ?? 0} 辆` : '-' },
 ])
 const sectionTotalCommandCount = computed(() => props.sectionControl?.totalCommandCount ?? sectionCommandRows.value.length)
 const sectionTotalEffectCount = computed(() => props.sectionControl?.totalEffectCount ?? sectionEffectRows.value.length)
@@ -473,7 +469,7 @@ function isActiveBus(value?: string) {
     <div class="station-control-stack">
       <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-overview') }">
         <div class="station-control-block-head">
-          <strong>{{ sectionSegmentLabel }} 区段检测与优化效果</strong>
+          <strong>{{ sectionSegmentLabel }} 区段实时检测与优化</strong>
           <span>{{ sectionControl?.strategy || sectionMetrics?.selectedStrategy || '区段保障策略' }}</span>
           <button
             class="station-control-collapse-btn"
@@ -483,11 +479,16 @@ function isActiveBus(value?: string) {
             @click="toggleSection('section-overview')"
           >{{ isSectionCollapsed('section-overview') ? '▸' : '▾' }}</button>
         </div>
-        <div class="bus-priority-kpis flow">
-          <article v-for="stat in sectionStats" :key="stat.key" :class="{ good: stat.key === 'improvement' }">
+        <div class="bus-priority-kpis flow section-live-kpis">
+          <article v-for="stat in sectionStats" :key="stat.key" :class="{ good: stat.key === 'speed' }">
             <span>{{ stat.label }}</span>
             <strong>{{ stat.value }}</strong>
           </article>
+        </div>
+        <div class="section-cumulative-summary">
+          <span>累计完成公交 <strong>{{ sectionMetrics?.priorityCompleted ?? sectionEffectRows.length }}</strong> 辆</span>
+          <span>实际控制指令 <strong>{{ sectionTotalCommandCount }}</strong> 条</span>
+          <span>优化结果 <strong>{{ sectionTotalEffectCount }}</strong> 条</span>
         </div>
       </section>
 

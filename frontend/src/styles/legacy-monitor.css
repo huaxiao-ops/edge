@@ -7120,6 +7120,25 @@ button.task-card-main {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.bus-priority-kpis.flow.section-live-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.section-cumulative-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 7px 10px;
+  border-top: 1px solid rgba(12, 83, 115, 0.2);
+  color: #456579;
+  font-size: 11px;
+}
+
+.section-cumulative-summary strong {
+  color: #0b668f;
+  font-size: 12px;
+}
+
 .bus-priority-bars.compact {
   gap: 10px;
 }

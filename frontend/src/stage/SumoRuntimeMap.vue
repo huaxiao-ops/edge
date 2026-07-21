@@ -8,6 +8,7 @@ import type {
   ControlRuntimeMapConfig,
   SumoRuntimeFrame,
   SumoRuntimeSignal,
+  SumoRuntimeVehicle,
 } from '../lib/controlApi'
 import {
   fetchSumoRuntimeSettings,
@@ -18,6 +19,22 @@ import { getMonitorApiBaseUrl, resolveMonitorAssetUrl } from '../lib/workspaceAp
 type RuntimeCollection = FeatureCollection<Geometry, Record<string, unknown>>
 type FeatureClickEvent = MapMouseEvent & { features?: Array<{ geometry: Geometry; properties?: Record<string, unknown> }> }
 const CONTROL_CUE_DURATION_MS = 3600
+const BACKGROUND_VEHICLE_MIN_ZOOM = 17
+const BACKGROUND_VEHICLE_MISSING_GRACE_MS = 500
+const BACKGROUND_VEHICLE_STALE_MS = 1500
+const BACKGROUND_VEHICLE_TELEPORT_M = 50
+const BACKGROUND_VEHICLE_MIN_TRANSITION_MS = 80
+const BACKGROUND_VEHICLE_MAX_TRANSITION_MS = 400
+const BACKGROUND_VEHICLE_RENDER_INTERVAL_MS = 1000 / 30
+
+interface BackgroundVehicleTrack {
+  vehicle: SumoRuntimeVehicle
+  from: { lng: number; lat: number; angle: number }
+  target: { lng: number; lat: number; angle: number }
+  transitionStartedAt: number
+  transitionDurationMs: number
+  lastSeenAt: number
+}
 
 const props = defineProps<{
   sceneId?: number | null
@@ -51,6 +68,12 @@ const signalCache = new Map<string, { signal: SumoRuntimeSignal; receivedAt: num
 let signalSourceFingerprint = ''
 let staleTimer: number | null = null
 let controlCueAnimationFrame: number | null = null
+let backgroundVehicleAnimationFrame: number | null = null
+let backgroundVehicleFrameKey = ''
+let backgroundVehicleRunId = ''
+let backgroundVehicleLastFrameAt = 0
+let backgroundVehicleLastRenderAt = 0
+const backgroundVehicleTracks = new Map<string, BackgroundVehicleTrack>()
 let mapRenderRequestId = 0
 let lastMapRenderAttemptAt = 0
 let mapFetchController: AbortController | null = null
@@ -98,6 +121,7 @@ function initMap() {
     mapReady.value = true
     registerSignalImages(map)
     registerVehicleImages(map)
+    map.on('zoom', handleBackgroundVehicleZoom)
     void renderMap()
   })
   mapRef.value = map
@@ -106,6 +130,7 @@ function initMap() {
 }
 
 function disposeMap() {
+  resetBackgroundVehicles()
   mapFetchController?.abort()
   mapFetchController = null
   if (mapRetryTimer !== null) window.clearTimeout(mapRetryTimer)
@@ -142,7 +167,8 @@ async function renderMap(attempt = 0) {
     addOrUpdateSource(map, 'runtime-stations', stationCollection(null))
     addOrUpdateSource(map, 'runtime-signal-leaders', signalLeaderCollection())
     addOrUpdateSource(map, 'runtime-signals', signalCollection(null))
-    addOrUpdateSource(map, 'runtime-vehicles', vehicleCollection(null))
+    addOrUpdateSource(map, 'runtime-background-vehicles', emptyRuntimeCollection())
+    addOrUpdateSource(map, 'runtime-target-vehicles', emptyRuntimeCollection())
     addOrUpdateSource(map, 'runtime-control-cues', controlCueCollection(null))
     addRoadnetLayers(map)
     addRuntimeLayers(map)
@@ -232,44 +258,13 @@ function addRoadnetLayers(map: MaplibreMap) {
 
 function addRuntimeLayers(map: MaplibreMap) {
   map.addLayer({
-    id: 'runtime-vehicle-density',
-    type: 'heatmap',
-    source: 'runtime-vehicles',
-    maxzoom: 17.2,
-    filter: ['==', ['get', 'targetBus'], false],
-    paint: {
-      'heatmap-weight': 1,
-      'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 10, 0.85, 15, 1.05, 17.2, 0.8],
-      'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 10, 11, 15, 18, 17.2, 24],
-      'heatmap-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.34, 14.5, 0.3, 17.2, 0],
-      'heatmap-color': [
-        'interpolate',
-        ['linear'],
-        ['heatmap-density'],
-        0,
-        'rgba(44, 149, 205, 0)',
-        0.24,
-        'rgba(44, 149, 205, 0)',
-        0.46,
-        'rgba(44, 149, 205, .22)',
-        0.7,
-        'rgba(38, 213, 255, .42)',
-        0.88,
-        'rgba(92, 232, 185, .52)',
-        1,
-        'rgba(250, 204, 21, .62)',
-      ],
-    },
-  })
-  map.addLayer({
     id: 'runtime-vehicles',
     type: 'symbol',
-    source: 'runtime-vehicles',
-    minzoom: 14.5,
-    filter: ['==', ['get', 'targetBus'], false],
+    source: 'runtime-background-vehicles',
+    minzoom: BACKGROUND_VEHICLE_MIN_ZOOM,
     layout: {
       'icon-image': 'runtime-vehicle-normal',
-      'icon-size': ['interpolate', ['linear'], ['zoom'], 14.5, 0.48, 17, 0.64, 21, 0.86],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 17, 0.64, 21, 0.86],
       'icon-rotate': ['get', 'angle'],
       'icon-rotation-alignment': 'map',
       'icon-pitch-alignment': 'map',
@@ -279,14 +274,13 @@ function addRuntimeLayers(map: MaplibreMap) {
       'symbol-sort-key': ['get', 'displayPriority'],
     },
     paint: {
-      'icon-opacity': ['interpolate', ['linear'], ['zoom'], 14.5, 0.42, 17, 0.58, 21, 0.72],
+      'icon-opacity': ['interpolate', ['linear'], ['zoom'], 17, 0.58, 21, 0.72],
     },
   })
   map.addLayer({
     id: 'runtime-target-bus-halo',
     type: 'circle',
-    source: 'runtime-vehicles',
-    filter: ['==', ['get', 'targetBus'], true],
+    source: 'runtime-target-vehicles',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 4, 18, 10, 21, 15],
       'circle-color': 'rgba(250, 204, 21, .18)',
@@ -297,8 +291,7 @@ function addRuntimeLayers(map: MaplibreMap) {
   map.addLayer({
     id: 'runtime-target-vehicles',
     type: 'symbol',
-    source: 'runtime-vehicles',
-    filter: ['==', ['get', 'targetBus'], true],
+    source: 'runtime-target-vehicles',
     layout: {
       'icon-image': 'runtime-vehicle-target',
       'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.5, 16, 0.72, 21, 0.96],
@@ -312,9 +305,8 @@ function addRuntimeLayers(map: MaplibreMap) {
   map.addLayer({
     id: 'runtime-bus-labels',
     type: 'symbol',
-    source: 'runtime-vehicles',
+    source: 'runtime-target-vehicles',
     minzoom: 15,
-    filter: ['==', ['get', 'targetBus'], true],
     layout: {
       'text-field': ['concat', ['get', 'vehicleId'], '  ', ['get', 'displaySpeedLabel']],
       'text-size': ['interpolate', ['linear'], ['zoom'], 13, 9, 18, 11, 21, 13],
@@ -733,10 +725,13 @@ function activeSpeedGuidance(frame: SumoRuntimeFrame | null, vehicleId: string) 
   }
 }
 
-function vehicleCollection(frame: SumoRuntimeFrame | null): RuntimeCollection {
+function vehicleCollection(
+  frame: SumoRuntimeFrame | null,
+  vehicles: SumoRuntimeVehicle[] = frame?.vehicles ?? [],
+): RuntimeCollection {
   return {
     type: 'FeatureCollection',
-    features: (frame?.vehicles ?? []).map((vehicle) => {
+    features: vehicles.map((vehicle) => {
       const guidance = activeSpeedGuidance(frame, vehicle.vehicleId || vehicle.id)
       const speedLabel = `${Number(vehicle.speedKph ?? 0).toFixed(1)} km/h`
       return {
@@ -820,7 +815,165 @@ function stableVehiclePriority(vehicleId: string) {
   return hash
 }
 
+function targetVehicleCollection(frame: SumoRuntimeFrame | null) {
+  return vehicleCollection(frame, (frame?.vehicles ?? []).filter((vehicle) => Boolean(vehicle.targetBus)))
+}
+
+function shouldRenderBackgroundVehicles() {
+  const map = mapRef.value
+  return Boolean(map && mapReady.value && !document.hidden && map.getZoom() >= BACKGROUND_VEHICLE_MIN_ZOOM)
+}
+
+function clearBackgroundVehicleSource() {
+  const map = mapRef.value
+  if (!map || !mapReady.value) return
+  ;(map.getSource('runtime-background-vehicles') as GeoJSONSource | undefined)?.setData(emptyRuntimeCollection())
+}
+
+function cancelBackgroundVehicleAnimation() {
+  if (backgroundVehicleAnimationFrame !== null) {
+    window.cancelAnimationFrame(backgroundVehicleAnimationFrame)
+    backgroundVehicleAnimationFrame = null
+  }
+}
+
+function resetBackgroundVehicles(clearSource = true) {
+  cancelBackgroundVehicleAnimation()
+  backgroundVehicleTracks.clear()
+  backgroundVehicleFrameKey = ''
+  backgroundVehicleRunId = ''
+  backgroundVehicleLastFrameAt = 0
+  backgroundVehicleLastRenderAt = 0
+  if (clearSource) clearBackgroundVehicleSource()
+}
+
+function shortestAngle(from: number, target: number) {
+  return ((target - from + 540) % 360) - 180
+}
+
+function interpolateBackgroundVehicle(track: BackgroundVehicleTrack, now: number): SumoRuntimeVehicle {
+  const progress = Math.min(1, Math.max(0, (now - track.transitionStartedAt) / track.transitionDurationMs))
+  return {
+    ...track.vehicle,
+    angle: track.from.angle + shortestAngle(track.from.angle, track.target.angle) * progress,
+    position: {
+      lng: track.from.lng + (track.target.lng - track.from.lng) * progress,
+      lat: track.from.lat + (track.target.lat - track.from.lat) * progress,
+    },
+  }
+}
+
+function vehicleDistanceMeters(left: SumoRuntimeVehicle, right: SumoRuntimeVehicle) {
+  const latitudeScale = 111_320
+  const longitudeScale = latitudeScale * Math.cos(((left.position.lat + right.position.lat) / 2) * Math.PI / 180)
+  const dx = (right.position.lng - left.position.lng) * longitudeScale
+  const dy = (right.position.lat - left.position.lat) * latitudeScale
+  return Math.hypot(dx, dy)
+}
+
+function acceptBackgroundVehicleFrame(frame: SumoRuntimeFrame | null) {
+  if (!frame) return
+  const frameKey = `${frame.runId}:${frame.sequence}`
+  if (frameKey === backgroundVehicleFrameKey) {
+    startBackgroundVehicleAnimation()
+    return
+  }
+  if (backgroundVehicleRunId && backgroundVehicleRunId !== frame.runId) resetBackgroundVehicles()
+
+  const now = performance.now()
+  const transitionDurationMs = Math.min(
+    BACKGROUND_VEHICLE_MAX_TRANSITION_MS,
+    Math.max(
+      BACKGROUND_VEHICLE_MIN_TRANSITION_MS,
+      backgroundVehicleLastFrameAt ? now - backgroundVehicleLastFrameAt : 200,
+    ),
+  )
+  for (const vehicle of frame.vehicles) {
+    if (vehicle.targetBus) continue
+    const vehicleId = vehicle.vehicleId || vehicle.id
+    const previous = backgroundVehicleTracks.get(vehicleId)
+    const rendered = previous ? interpolateBackgroundVehicle(previous, now) : vehicle
+    const teleported = previous && vehicleDistanceMeters(rendered, vehicle) > BACKGROUND_VEHICLE_TELEPORT_M
+    const from = teleported ? vehicle : rendered
+    backgroundVehicleTracks.set(vehicleId, {
+      vehicle,
+      from: {
+        lng: from.position.lng,
+        lat: from.position.lat,
+        angle: Number(from.angle ?? vehicle.angle ?? 0),
+      },
+      target: {
+        lng: vehicle.position.lng,
+        lat: vehicle.position.lat,
+        angle: Number(vehicle.angle ?? from.angle ?? 0),
+      },
+      transitionStartedAt: now,
+      transitionDurationMs: teleported ? 1 : transitionDurationMs,
+      lastSeenAt: now,
+    })
+  }
+  for (const [vehicleId, track] of backgroundVehicleTracks.entries()) {
+    if (now - track.lastSeenAt > BACKGROUND_VEHICLE_MISSING_GRACE_MS) {
+      backgroundVehicleTracks.delete(vehicleId)
+    }
+  }
+  backgroundVehicleFrameKey = frameKey
+  backgroundVehicleRunId = frame.runId
+  backgroundVehicleLastFrameAt = now
+  startBackgroundVehicleAnimation()
+}
+
+function renderBackgroundVehicles(now: number) {
+  backgroundVehicleAnimationFrame = null
+  if (!shouldRenderBackgroundVehicles()) {
+    clearBackgroundVehicleSource()
+    return
+  }
+  if (Date.now() - lastFrameAt.value > BACKGROUND_VEHICLE_STALE_MS) return
+  if (now - backgroundVehicleLastRenderAt < BACKGROUND_VEHICLE_RENDER_INTERVAL_MS) {
+    backgroundVehicleAnimationFrame = window.requestAnimationFrame(renderBackgroundVehicles)
+    return
+  }
+  backgroundVehicleLastRenderAt = now
+  const rendered: SumoRuntimeVehicle[] = []
+  let needsAnotherFrame = false
+  for (const [vehicleId, track] of backgroundVehicleTracks.entries()) {
+    const missingForMs = now - track.lastSeenAt
+    if (missingForMs > BACKGROUND_VEHICLE_MISSING_GRACE_MS) {
+      backgroundVehicleTracks.delete(vehicleId)
+      continue
+    }
+    rendered.push(interpolateBackgroundVehicle(track, now))
+    const transitionEndsAt = track.transitionStartedAt + track.transitionDurationMs
+    if (now < transitionEndsAt || missingForMs < BACKGROUND_VEHICLE_MISSING_GRACE_MS) needsAnotherFrame = true
+  }
+  const map = mapRef.value
+  ;(map?.getSource('runtime-background-vehicles') as GeoJSONSource | undefined)
+    ?.setData(vehicleCollection(latestFrame.value, rendered))
+  if (needsAnotherFrame) backgroundVehicleAnimationFrame = window.requestAnimationFrame(renderBackgroundVehicles)
+}
+
+function startBackgroundVehicleAnimation() {
+  if (!shouldRenderBackgroundVehicles()) {
+    cancelBackgroundVehicleAnimation()
+    clearBackgroundVehicleSource()
+    return
+  }
+  if (backgroundVehicleAnimationFrame === null) {
+    backgroundVehicleAnimationFrame = window.requestAnimationFrame(renderBackgroundVehicles)
+  }
+}
+
+function handleBackgroundVehicleZoom() {
+  if (shouldRenderBackgroundVehicles()) startBackgroundVehicleAnimation()
+  else {
+    cancelBackgroundVehicleAnimation()
+    clearBackgroundVehicleSource()
+  }
+}
+
 function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
+  acceptBackgroundVehicleFrame(frame)
   const map = mapRef.value
   if (!map || !mapReady.value) return
   if (
@@ -833,7 +986,7 @@ function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
   }
   ;(map.getSource('runtime-stations') as GeoJSONSource | undefined)?.setData(stationCollection(frame))
   updateSignalSource(frame)
-  ;(map.getSource('runtime-vehicles') as GeoJSONSource | undefined)?.setData(vehicleCollection(frame))
+  ;(map.getSource('runtime-target-vehicles') as GeoJSONSource | undefined)?.setData(targetVehicleCollection(frame))
   ;(map.getSource('runtime-control-cues') as GeoJSONSource | undefined)?.setData(controlCueCollection(frame))
 }
 
@@ -1152,8 +1305,14 @@ function closeStream() {
 }
 
 function handleVisibility() {
-  if (document.hidden) closeStream()
-  else openStream()
+  if (document.hidden) {
+    closeStream()
+    cancelBackgroundVehicleAnimation()
+    clearBackgroundVehicleSource()
+  } else {
+    openStream()
+    startBackgroundVehicleAnimation()
+  }
 }
 
 function escapeHtml(value: string) {
@@ -1166,6 +1325,7 @@ watch(
     const sceneChanged = sceneId !== previousSceneId
     const taskChanged = controlTaskId !== previousControlTaskId
     if (sceneChanged || taskChanged) {
+      resetBackgroundVehicles()
       latestFrame.value = null
       lastFrameAt.value = 0
       signalCache.clear()
@@ -1186,6 +1346,7 @@ watch(
 )
 
 watch([() => props.running, () => props.controlTaskId], () => {
+  if (!props.running) resetBackgroundVehicles()
   void loadRuntimeSettings()
   openStream()
 })

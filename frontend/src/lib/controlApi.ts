@@ -607,6 +607,10 @@ export interface SectionControlMetricSummary {
   improvementPct: number
   baselineCompleted: number
   priorityCompleted: number
+  currentAverageSpeedKph?: number
+  currentVehicleCount?: number
+  currentQueueVehicleCount?: number
+  currentStoppedVehicleCount?: number
 }
 
 export interface SectionControlVehicleSpeed {
