@@ -35,9 +35,14 @@ defineEmits<{
   setFrame: [index: number]
 }>()
 
-const classificationGroups = computed(() => props.stationControl?.classificationGroups ?? [])
-const hasClassificationGroups = computed(() => classificationGroups.value.some((group) => group.count > 0))
 const stationResultScope = ref<'current' | 'all'>('current')
+const classificationGroups = computed(() => {
+  if (stationResultScope.value === 'all' && props.stationControl?.allClassificationGroups?.length) {
+    return props.stationControl.allClassificationGroups
+  }
+  return props.stationControl?.classificationGroups ?? []
+})
+const hasClassificationGroups = computed(() => classificationGroups.value.some((group) => group.count > 0))
 const allCommandRows = computed(() => props.stationControl?.allCommands ?? [])
 const allEffectRows = computed(() => props.stationControl?.allEffects ?? [])
 const stationCommandRows = computed(() => {
@@ -92,6 +97,7 @@ const sectionEffectRows = computed(() => {
   return props.sectionControl?.effects ?? props.effectRows
 })
 const sectionMetrics = computed(() => props.sectionControl?.metrics ?? null)
+const sectionSegmentLabel = computed(() => sectionMetrics.value?.segmentLabel || 'J11-J12')
 const sectionVehicleSpeedRows = computed(() => props.sectionControl?.currentVehicleSpeeds ?? [])
 const sectionLaneSpeedRows = computed(() => props.sectionControl?.currentLaneSpeeds ?? [])
 const sectionFrameTimeLabel = computed(() => {
@@ -467,7 +473,7 @@ function isActiveBus(value?: string) {
     <div class="station-control-stack">
       <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-overview') }">
         <div class="station-control-block-head">
-          <strong>J9-J12 区段优化效果</strong>
+          <strong>{{ sectionSegmentLabel }} 区段检测与优化效果</strong>
           <span>{{ sectionControl?.strategy || sectionMetrics?.selectedStrategy || '区段保障策略' }}</span>
           <button
             class="station-control-collapse-btn"
@@ -525,7 +531,7 @@ function isActiveBus(value?: string) {
             </tbody>
           </table>
         </div>
-        <div v-else class="empty-panel compact">当前仿真时刻暂无进入 J9-J12 区段的车辆。</div>
+        <div v-else class="empty-panel compact">当前仿真时刻暂无进入 {{ sectionSegmentLabel }} 检测区段的车辆。</div>
       </section>
 
       <section class="station-control-block" :class="{ collapsed: isSectionCollapsed('section-lanes') }">

@@ -4612,8 +4612,10 @@ class PlatformStore:
         self._record_station_algorithm_logs(control_run_id, task, result.get("logRows") or {})
         binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
         cases = self._station_priority_algorithm_cases(task, binding, result)
-        commands = self._station_priority_algorithm_commands(result, cases, control_run_id)
-        effects = self._station_priority_algorithm_effects(result, cases, commands)
+        all_case_result = {**result, "decisions": result.get("allDecisions") or result.get("decisions") or []}
+        all_cases = self._station_priority_algorithm_cases(task, binding, all_case_result)
+        commands = self._station_priority_algorithm_commands(result, all_cases, control_run_id)
+        effects = self._station_priority_algorithm_effects(result, all_cases, commands)
         context = self._sumo_control_context_from_perception_stream(scene, stream)
         context.update(
             {
@@ -4627,6 +4629,7 @@ class PlatformStore:
             if isinstance(signal, dict):
                 signal["signalSupplyState"] = result.get("signalSupplyState") or ""
         groups = self._station_priority_classification_groups(cases)
+        all_groups = self._station_priority_classification_groups(all_cases)
         latest_frame = self._station_priority_control_frame(
             task,
             binding,
@@ -4638,7 +4641,7 @@ class PlatformStore:
             all_effects=effects,
             control_cases=cases,
             classification_groups=groups,
-            all_control_cases=cases,
+            all_control_cases=all_cases,
         )
         station_control = ((latest_frame.get("summary") or {}).get("stationControl") or {})
         station_control.update(
@@ -4646,6 +4649,7 @@ class PlatformStore:
                 "runStatus": "running",
                 "pendingRecoveryS": result.get("pendingRecoveryS") or 0.0,
                 "signalSupplyState": result.get("signalSupplyState") or "",
+                "allClassificationGroups": all_groups,
             }
         )
         mirrored = self._mirror_station_algorithm_signal_commands(

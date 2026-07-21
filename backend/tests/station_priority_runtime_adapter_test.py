@@ -14,6 +14,7 @@ from app.station_priority_runtime_adapter import (  # noqa: E402
     PlatformAlgorithmExecutor,
     PlatformTraCIFacade,
     StationPriorityPerceptionProjector,
+    StationPriorityRuntimeSession,
 )
 from app.store import PlatformStore  # noqa: E402
 from bus_priority_control.command import (  # noqa: E402
@@ -23,8 +24,8 @@ from bus_priority_control.command import (  # noqa: E402
     ControlCommand,
 )
 from bus_priority_control.executors.traci_executor import TraCIExecutor  # noqa: E402
-from bus_priority_control.input_context import load_controller_config  # noqa: E402
-from perception_state.models import SignalState  # noqa: E402
+from bus_priority_control.input_context import ControlContext, load_controller_config  # noqa: E402
+from perception_state.models import LaneState, SignalState, VehicleState  # noqa: E402
 
 
 class FakeRuntimeManager:
@@ -337,6 +338,65 @@ def test_runtime_command_view_contract() -> None:
     assert by_type[HOLD_COMMAND]["holdSeconds"] == 12
 
 
+def test_current_classification_only_keeps_active_rear_bus() -> None:
+    decisions = {
+        "pair_15": {
+            "pair_id": "pair_15",
+            "front_bus_id": "v3_target_bus_15",
+            "rear_bus_id": "v3_target_bus_16",
+            "predicted_status": "predicted_early",
+        },
+        "pair_16": {
+            "pair_id": "pair_16",
+            "front_bus_id": "v3_target_bus_16",
+            "rear_bus_id": "v3_target_bus_17",
+            "predicted_status": "predicted_late",
+        },
+        "pair_17": {
+            "pair_id": "pair_17",
+            "front_bus_id": "v3_target_bus_17",
+            "rear_bus_id": "v3_target_bus_18",
+            "predicted_status": "predicted_on_time",
+        },
+    }
+    context = ControlContext(
+        sim_time_s=3000.0,
+        vehicles={
+            "v3_target_bus_16": VehicleState(
+                sim_time_s=3000.0,
+                bus_id="v3_target_bus_16",
+                sequence=16,
+                is_loaded=False,
+                current_stage="arrived_j9_downstream_stop",
+                upstream_stop_arrival_time_s=2500.0,
+                actual_downstream_arrival_s=2800.0,
+            ),
+            "v3_target_bus_17": VehicleState(
+                sim_time_s=3000.0,
+                bus_id="v3_target_bus_17",
+                sequence=17,
+                is_loaded=True,
+                current_stage="arrived_j9_downstream_stop",
+                upstream_stop_arrival_time_s=2650.0,
+                actual_downstream_arrival_s=2950.0,
+            ),
+            "v3_target_bus_18": VehicleState(
+                sim_time_s=3000.0,
+                bus_id="v3_target_bus_18",
+                sequence=18,
+                is_loaded=True,
+                current_stage="between_clearance_and_downstream_stop",
+                upstream_stop_arrival_time_s=2850.0,
+            ),
+        },
+        lane_state=LaneState(sim_time_s=3000.0, lane_key="j9_approach"),
+        signal_state=None,
+        target_bus_ids=["v3_target_bus_16", "v3_target_bus_17", "v3_target_bus_18"],
+    )
+    current = StationPriorityRuntimeSession._active_decisions(decisions, context)
+    assert [row["pair_id"] for row in current] == ["pair_17"]
+
+
 def test_original_compensation_cycle() -> None:
     runtime = FakeRuntimeManager()
     executor, _config = make_executor(runtime)
@@ -362,5 +422,6 @@ if __name__ == "__main__":
     test_extension_gate_and_idempotency()
     test_vehicle_commands_and_idempotency()
     test_runtime_command_view_contract()
+    test_current_classification_only_keeps_active_rear_bus()
     test_original_compensation_cycle()
     print("station priority runtime adapter tests passed")

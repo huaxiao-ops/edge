@@ -582,6 +582,7 @@ export interface StationControlSummary {
   vehicles?: unknown[]
   classifications?: StationControlClassification[]
   classificationGroups?: StationControlClassificationGroup[]
+  allClassificationGroups?: StationControlClassificationGroup[]
   commands?: StationControlCommandRow[]
   effects?: StationControlEffectRow[]
   allClassifications?: StationControlClassification[]
@@ -597,6 +598,7 @@ export interface StationControlSummary {
 
 export interface SectionControlMetricSummary {
   segment: string
+  segmentLabel?: string
   approach: string
   selectedStrategy: string
   fixedExtensionS: number

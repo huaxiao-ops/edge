@@ -29,6 +29,7 @@ SUMOCFG_PATH = SECTION_PRIORITY_ASSET_ROOT / "vissim_net_with_internal_14400.sum
 SECTION_PRIORITY_PLAYBACK_STEP_S = 1.0
 SECTION_PRIORITY_PLAYBACK_SPEED = 1.0
 SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S = 1708.0
+SECTION_PRIORITY_DETECTION_EDGES = {"255", "201", "117"}
 
 
 def is_section_priority_control_task(task: Dict[str, Any], scene: Optional[Dict[str, Any]] = None) -> bool:
@@ -247,7 +248,7 @@ def _build_section_control_summary(
         "playbackTimeCompensationS": SECTION_PRIORITY_PLAYBACK_TIME_COMPENSATION_S,
         "source": "section-priority-control",
         "sourceLabel": "SUMO output",
-        "scope": "J9-J12 全路段（102 -> 117）",
+        "scope": "J11-J12 检测区段（255 -> 117，地图展示 J9-J12 走廊）",
         "strategy": metrics.get("selectedStrategy") or "ext15_queue_first",
         "runStatus": run_status,
         "runMessage": run_message,
@@ -311,7 +312,8 @@ def _section_metrics(
     priority_avg = _to_float(best.get("priority_avg_kph"), _mean_kph(priority_records))
     improvement = _to_float(best.get("improvement_pct"), _percent_gain(baseline_avg, priority_avg))
     return {
-        "segment": "J9_to_J12",
+        "segment": "J11_to_J12",
+        "segmentLabel": "J11-J12",
         "approach": "J12 approach",
         "selectedStrategy": best.get("strategy") or "ext15_queue_first",
         "fixedExtensionS": _to_float(best.get("fixed_extension_s"), 15),
@@ -516,6 +518,8 @@ def _current_vehicle_speed_rows(rows: List[Dict[str, Any]], sim_time: float) -> 
     frame_time, frame_rows = _nearest_timeline_rows(rows, sim_time)
     result = []
     for row in frame_rows:
+        if str(row.get("edge_id") or "") not in SECTION_PRIORITY_DETECTION_EDGES:
+            continue
         speed_mps = _to_float(row.get("speed_mps"), 0)
         vehicle_id = str(row.get("vehicle_id") or "-")
         result.append(

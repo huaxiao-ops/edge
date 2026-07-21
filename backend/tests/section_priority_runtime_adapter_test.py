@@ -142,7 +142,12 @@ def test_original_controller_on_shared_runtime() -> None:
     session = SectionPrioritySession(runtime, 5, 9, "section-run-test")
     first = session.tick(snapshot(100.0, "259", 10.0))
     assert any(row.get("kind") == "lane-guidance" for row in first["commands"])
+    assert first["summary"]["metrics"]["segment"] == "J11_to_J12"
+    assert first["summary"]["metrics"]["segmentLabel"] == "J11-J12"
+    assert first["summary"]["currentVehicleSpeeds"] == []
     second = session.tick(snapshot(110.0, "201", 40.0, lane_index=1))
+    assert [row["vehicleId"] for row in second["summary"]["currentVehicleSpeeds"]] == ["v3_target_bus_01"]
+    assert {row["laneId"] for row in second["summary"]["currentLaneSpeeds"]} == {"201_0", "201_1", "201_2"}
     signal = next(row for row in second["commands"] if row.get("kind") == "green-extension")
     assert signal["requestedSeconds"] == 15
     assert signal["appliedSeconds"] == 15

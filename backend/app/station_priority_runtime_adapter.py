@@ -460,6 +460,7 @@ class StationPriorityRuntimeSession:
         self.latest_decisions: Dict[str, Dict[str, Any]] = {}
         self.commands: Dict[str, Dict[str, Any]] = {}
         self.executions: Dict[str, Dict[str, Any]] = {}
+        self.active_pair_ids: set[str] = set()
         self.last_sim_time = -1.0
 
     @staticmethod
@@ -469,6 +470,28 @@ class StationPriorityRuntimeSession:
             row.get("command_type") or "",
             row.get("bus_id") or "",
         )
+
+    @staticmethod
+    def _active_decisions(
+        decisions: Dict[str, Dict[str, Any]],
+        context: Optional[ControlContext],
+    ) -> List[Dict[str, Any]]:
+        if context is None:
+            return []
+        rows: List[Dict[str, Any]] = []
+        for decision in decisions.values():
+            rear_bus_id = str(decision.get("rear_bus_id") or "")
+            vehicle = context.vehicles.get(rear_bus_id)
+            if vehicle is None or not vehicle.is_loaded:
+                continue
+            if vehicle.upstream_stop_arrival_time_s is None:
+                continue
+            if vehicle.actual_downstream_arrival_s is not None:
+                continue
+            if str(vehicle.current_stage or "") == "arrived_j9_downstream_stop":
+                continue
+            rows.append(dict(decision))
+        return rows
 
     def tick(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         sim_time = float(snapshot.get("simTimeS") or 0.0)
@@ -495,11 +518,22 @@ class StationPriorityRuntimeSession:
         command_rows = []
         for key, command in self.commands.items():
             command_rows.append({**command, **self.executions.get(key, {})})
+        all_decisions = list(self.latest_decisions.values())
+        if context is not None:
+            active_decisions = self._active_decisions(self.latest_decisions, context)
+            self.active_pair_ids = {str(row.get("pair_id") or "") for row in active_decisions}
+        else:
+            active_decisions = [
+                dict(row)
+                for pair_id, row in self.latest_decisions.items()
+                if pair_id in self.active_pair_ids
+            ]
         return {
             "simTimeS": self.last_sim_time,
             "signalSupplyState": str(self.executor.signal_supply_state or ""),
             "pendingRecoveryS": float(self.executor.pending_recovery_s or 0.0),
-            "decisions": list(self.latest_decisions.values()),
+            "decisions": active_decisions,
+            "allDecisions": all_decisions,
             "commands": command_rows,
             "pairRecords": [dict(value, pair_id=key) for key, value in self.loop.pair_records.items()],
             "logRows": drained,

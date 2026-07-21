@@ -273,10 +273,13 @@ function addRuntimeLayers(map: MaplibreMap) {
       'icon-rotate': ['get', 'angle'],
       'icon-rotation-alignment': 'map',
       'icon-pitch-alignment': 'map',
-      'icon-allow-overlap': false,
-      'icon-ignore-placement': false,
-      'icon-padding': 2,
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+      'icon-padding': 0,
       'symbol-sort-key': ['get', 'displayPriority'],
+    },
+    paint: {
+      'icon-opacity': ['interpolate', ['linear'], ['zoom'], 14.5, 0.42, 17, 0.58, 21, 0.72],
     },
   })
   map.addLayer({

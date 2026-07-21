@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 ASSET_ROOT = Path(__file__).resolve().parent / "section_priority_assets"
 ALGORITHM_PATH = ASSET_ROOT / "run_j12_approach_joint_control.py"
 BASELINE_PATH = ASSET_ROOT / "analysis_outputs" / "j12_approach_bus_stats_baseline_current.csv"
+SECTION_DETECTION_EDGES = {"255", "201", "117"}
 
 
 class PlatformSectionTraCIException(RuntimeError):
@@ -494,9 +495,17 @@ class SectionPrioritySession:
             for row in snapshot.get("vehicles") or []
             if isinstance(row, dict)
             and str(row.get("routeId") or "") in self.module.TARGET_ROUTE_IDS
-            and str(row.get("edgeId") or "") in set(self.module.APPROACH_EDGES)
+            and str(row.get("edgeId") or "") in SECTION_DETECTION_EDGES
         ]
-        lanes = [dict(row) for row in snapshot.get("lanes") or [] if isinstance(row, dict)]
+        lanes = [
+            dict(row)
+            for row in snapshot.get("lanes") or []
+            if isinstance(row, dict)
+            and (
+                str(row.get("segment") or "") == "J11-J12"
+                or str(row.get("laneId") or "").split("_", 1)[0] in SECTION_DETECTION_EDGES
+            )
+        ]
         baseline_avg = statistics.mean(float(row.get("avg_speed_kph") or 0.0) for row in self.baseline_records) if self.baseline_records else 0.0
         completed_speeds = [self._speed_from_effect(row) for row in self.effects]
         priority_avg = statistics.mean(completed_speeds) if completed_speeds else 0.0
@@ -509,12 +518,13 @@ class SectionPrioritySession:
             "simTimeS": sim_time,
             "source": "platform-perception-live-section-algorithm",
             "sourceLabel": "平台持续感知 · 原区段算法实时控制",
-            "scope": "J9-J12 全路段（259 -> 117，控制点 J12）",
+            "scope": "J11-J12 检测区段（255 -> 117，控制点 J12；地图展示 J9-J12 走廊）",
             "strategy": self.config.name,
             "runStatus": "running",
             "media": {},
             "metrics": {
-                "segment": "J9_to_J12",
+                "segment": "J11_to_J12",
+                "segmentLabel": "J11-J12",
                 "approach": "J12 approach",
                 "selectedStrategy": self.config.name,
                 "fixedExtensionS": float(self.config.fixed_extension_s),
