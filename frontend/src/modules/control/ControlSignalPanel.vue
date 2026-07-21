@@ -227,6 +227,9 @@ const sectionBaselineStats = computed(() => {
 const sectionBaselineStatus = computed(() => {
   const metrics = sectionMetrics.value
   const status = metrics?.baselineStatus || 'missing'
+  if (status === 'completed' && metrics?.baselineCalibrationStatus === 'invalid') {
+    return '最近校准无效 · 已保留上次基线'
+  }
   const labels: Record<string, string> = {
     missing: '尚无实测基线',
     stale: '基线已过期',
