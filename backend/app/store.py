@@ -5116,6 +5116,10 @@ class PlatformStore:
             "execution": "executions",
             "feedback": "feedback",
             "signal_supply": "signalSupply",
+            "lane_command": "commands",
+            "signal_command": "commands",
+            "section_execution": "executions",
+            "effect": "feedback",
         }
         with self.connect() as conn:
             rows = conn.execute(
@@ -5124,7 +5128,10 @@ class PlatformStore:
                     SELECT id, kind, sim_time_s, entity_id, payload_json, 'audit' AS storage_tier
                     FROM control_runtime_logs
                     WHERE run_id = ? AND task_id = ? AND scene_id = ?
-                      AND kind IN ('candidate', 'decision', 'command', 'execution', 'feedback', 'signal_supply')
+                      AND kind IN (
+                          'candidate', 'decision', 'command', 'execution', 'feedback', 'signal_supply',
+                          'lane_command', 'signal_command', 'section_execution', 'effect'
+                      )
                     UNION ALL
                     SELECT id, kind, sim_time_s, entity_id, payload_json, 'diagnostic' AS storage_tier
                     FROM control_runtime_diagnostics
