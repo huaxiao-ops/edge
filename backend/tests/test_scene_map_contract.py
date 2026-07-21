@@ -12,9 +12,27 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.roadnet_asset import build_uploaded_roadnet_asset
 from app.scene_map import build_scene_map_config, validate_spatial_binding
+from app.adapter import AdapterService
 
 
 class SceneMapContractTest(unittest.TestCase):
+    def test_adapter_injects_runtime_web_map_without_mutating_asset(self) -> None:
+        outer = self
+
+        class Store:
+            @staticmethod
+            def get_sumo_runtime_map_config(scene_id: int) -> dict:
+                outer.assertEqual(scene_id, 9)
+                return {"webMap": {"lanesUrl": "/runtime/lanes.geojson", "bounds": [-1, -1, 1, 1]}}
+
+        asset = {"key": "legacy-sumo", "laneLines": []}
+        service = AdapterService.__new__(AdapterService)
+        service.store = Store()
+        merged = service._scene_map_roadnet_asset(9, asset)
+
+        self.assertEqual(merged["webMap"]["lanesUrl"], "/runtime/lanes.geojson")
+        self.assertNotIn("webMap", asset)
+
     def test_wgs84_geojson_keeps_source_coordinates(self) -> None:
         payload = {
             "type": "FeatureCollection",

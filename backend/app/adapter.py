@@ -44,6 +44,7 @@ class AdapterService:
         scene = self.store.ensure_sumo_scene_roadnet(scene)
 
         roadnet_asset = self.store.get_roadnet_asset(str(scene.get("roadnetId") or ""))
+        map_roadnet_asset = self._scene_map_roadnet_asset(scene_id, roadnet_asset)
         spatial_bindings = self.store.list_spatial_bindings(scene_id)
         semantic_objects = scene.get("semanticObjects") or {}
         readiness = self.readiness(scene, roadnet_asset, spatial_bindings, semantic_objects)
@@ -60,13 +61,32 @@ class AdapterService:
             "readiness": readiness,
             "mapConfig": build_scene_map_config(
                 scene,
-                roadnet_asset,
+                map_roadnet_asset,
                 devices,
                 data_sources,
                 spatial_bindings,
                 semantic_objects,
             ),
         }
+
+    def _scene_map_roadnet_asset(
+        self,
+        scene_id: int,
+        roadnet_asset: Optional[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        if not isinstance(roadnet_asset, dict):
+            return roadnet_asset
+        map_config_getter = getattr(self.store, "get_sumo_runtime_map_config", None)
+        if not callable(map_config_getter):
+            return roadnet_asset
+        try:
+            runtime_map = map_config_getter(scene_id)
+        except Exception:
+            return roadnet_asset
+        web_map = runtime_map.get("webMap") if isinstance(runtime_map, dict) else None
+        if not isinstance(web_map, dict) or not web_map.get("lanesUrl"):
+            return roadnet_asset
+        return {**roadnet_asset, "webMap": web_map}
 
     def build_scene_draft(self, config: Dict[str, Any]) -> Dict[str, Any]:
         roadnet_options = config.get("sceneRoadnetOptions") or []
