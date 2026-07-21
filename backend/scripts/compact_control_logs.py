@@ -49,6 +49,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--vacuum", action="store_true")
     parser.add_argument("--reindex", action="store_true")
+    parser.add_argument("--maintenance-work-mem-mb", type=int, default=16)
     return parser.parse_args()
 
 
@@ -179,9 +180,17 @@ def main() -> int:
 
     if args.vacuum:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.execute(
+                text("SET maintenance_work_mem = '%dMB'" % max(4, min(64, args.maintenance_work_mem_mb)))
+            )
+            connection.execute(text("SET max_parallel_maintenance_workers = 0"))
             connection.execute(text("VACUUM (ANALYZE) control_runtime_logs"))
     if args.reindex:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.execute(
+                text("SET maintenance_work_mem = '%dMB'" % max(4, min(64, args.maintenance_work_mem_mb)))
+            )
+            connection.execute(text("SET max_parallel_maintenance_workers = 0"))
             connection.execute(text("REINDEX TABLE CONCURRENTLY control_runtime_logs"))
     print(
         json.dumps(
