@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import csv
 import copy
+import hashlib
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ from .algorithm_sdk import AlgorithmDataUnavailable
 from .computer import build_runner_registry, execute_runner, initial_job_result, started_job_result
 from .config import SCENE_ROADNET_OPTIONS
 from .control_runtime_log_writer import ControlRuntimeLogWriter
+from .control_evaluation import ControlEvaluationManager
 from .database import DatabaseConnection, PlatformDatabase
 from .database_schema import POSTGRES_SCHEMA_SQL, SQLITE_TELEMETRY_SCHEMA_SQL
 from .control import LIVE_SIGNAL_REPLAY, STATION_PRIORITY_CONTROL_ALGO_KEY, resolve_control_task_runtime, signal_status
@@ -180,6 +182,7 @@ class PlatformStore:
         self._control_task_locks_guard = threading.RLock()
         self._control_task_locks: Dict[int, threading.RLock] = {}
         self._runtime_checkpoint_at: Dict[int, int] = {}
+        self._pending_experiment_context: Dict[int, Dict[str, Any]] = {}
         self._realtime_owner_id = "%s-%s" % (socket.gethostname(), os.getpid())
         self._realtime_lease_at: Dict[int, float] = {}
         self.realtime_bus = HybridRealtimeBus()
@@ -208,6 +211,13 @@ class PlatformStore:
             self.connect,
             json_dumps,
             ensure_diagnostic_partition=self.database.ensure_control_diagnostic_partition,
+        )
+        self.control_evaluations = ControlEvaluationManager(
+            self.connect,
+            json_dumps,
+            json_loads,
+            now_ms,
+            self.database.ensure_control_checkpoint_partition,
         )
         self.recover_interrupted_runtime()
         self.seed_if_empty()
@@ -679,6 +689,7 @@ class PlatformStore:
     def recover_interrupted_runtime(self) -> None:
         now = now_ms()
         message = "服务重启，运行流已停止。"
+        self.control_evaluations.recover_interrupted_runs()
         for task in self.list_control_tasks():
             if str(task.get("status") or "") != "running":
                 continue
@@ -2959,6 +2970,7 @@ class PlatformStore:
             return
         self.realtime_bus.publish_control_tick(frame)
         scene = self.get_scene(scene_id) or {}
+        self._resume_pending_control_experiment(scene_id)
         for task in self.list_control_tasks(scene_id):
             if str(task.get("status") or "") != "running":
                 continue
@@ -3241,13 +3253,19 @@ class PlatformStore:
         )
         return result if isinstance(result, dict) else {}
 
-    def _finalize_control_run(self, task: Dict[str, Any], runtime: Dict[str, Any], status: str) -> None:
+    def _finalize_control_run(self, task: Dict[str, Any], runtime: Dict[str, Any], status: str) -> Dict[str, Any]:
         run_id = str(runtime.get("controlRunId") or "")
         if not run_id:
-            return
+            return {}
         latest_frame = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
         frame_summary = latest_frame.get("summary") if isinstance(latest_frame.get("summary"), dict) else {}
         summary = frame_summary.get("stationControl") or frame_summary.get("sectionControl") or {}
+        evaluation_metrics = self.control_evaluations.finalize_run(
+            run_id,
+            status,
+            float(runtime.get("currentSimTimeS") or runtime.get("simTimeS") or latest_frame.get("simTimeS") or 0.0),
+            summary if isinstance(summary, dict) else {},
+        )
         self.control_runtime_logs.finalize_run(
             run_id,
             int(task.get("id") or runtime.get("taskId") or 0),
@@ -3255,6 +3273,48 @@ class PlatformStore:
             status=status,
             sim_time_s=float(runtime.get("currentSimTimeS") or runtime.get("simTimeS") or latest_frame.get("simTimeS") or 0.0),
             summary=summary if isinstance(summary, dict) else {},
+        )
+        return evaluation_metrics
+
+    def _control_evaluation_fingerprint(self, scene: Dict[str, Any]) -> str:
+        try:
+            return str(self._section_metric_config(int(scene.get("id") or 0)).get("fingerprint") or "")
+        except Exception:
+            semantic = scene.get("semanticObjects") if isinstance(scene.get("semanticObjects"), dict) else {}
+            payload = {
+                "sceneId": scene.get("id"),
+                "roadnetId": scene.get("roadnetId"),
+                "sumo": semantic.get("sumo") or semantic.get("perceptionSumo") or {},
+            }
+            return hashlib.sha256(json_dumps(payload).encode("utf-8")).hexdigest()
+
+    def _start_control_evaluation(
+        self,
+        task: Dict[str, Any],
+        scene: Dict[str, Any],
+        runtime: Dict[str, Any],
+        expected_bus_ids: Iterable[str],
+    ) -> None:
+        run_id = str(runtime.get("controlRunId") or "")
+        if not run_id:
+            return
+        binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
+        parameters = self._station_priority_parameter_values(task, binding)
+        experiment_parameters = runtime.get("experimentParameterValues")
+        if isinstance(experiment_parameters, dict):
+            parameters.update(experiment_parameters)
+        task_binding = task.get("binding") if isinstance(task.get("binding"), dict) else {}
+        manifest = self.algorithm_catalog.get(str(task.get("algoKey") or "")) or {}
+        self.control_evaluations.start_run(
+            run_id=run_id,
+            task=task,
+            manifest=manifest,
+            parameter_values=parameters,
+            parameter_preset=str(runtime.get("experimentParameterPreset") or task_binding.get("parameterPreset") or ""),
+            fingerprint=self._control_evaluation_fingerprint(scene),
+            expected_bus_ids=expected_bus_ids,
+            experiment_id=str(runtime.get("experimentId") or ""),
+            variant_id=str(runtime.get("experimentVariantId") or ""),
         )
 
     @staticmethod
@@ -3793,9 +3853,27 @@ class PlatformStore:
             for task in running_control_tasks:
                 runtime = self.get_runtime(int(task.get("id") or 0))
                 old_control_run_id = str(runtime.get("controlRunId") or "")
-                self._finalize_control_run(task, runtime, "cycle-completed")
+                evaluation_metrics = self._finalize_control_run(task, runtime, "cycle-completed")
+                experiment_context = self._prepare_experiment_next_cycle(task, runtime, evaluation_metrics)
                 self.station_priority_runtime.stop(old_control_run_id)
                 self.section_priority_runtime.stop(old_control_run_id)
+                if experiment_context.get("done"):
+                    self.update_control_task(int(task.get("id") or 0), {"status": "ready"})
+                    runtime.update(
+                        {
+                            "status": "ready",
+                            "updatedAt": now,
+                            "stoppedAt": now,
+                            "controlRunId": "",
+                            "runStatus": "completed",
+                            "runMessage": "参数实验已完成，持续感知保持运行。",
+                            "experimentId": experiment_context.get("experimentId") or "",
+                            "experimentVariantId": "",
+                            "experimentParameterValues": {},
+                        }
+                    )
+                    self._save_runtime(runtime)
+                    continue
                 is_section = self._is_section_priority_control_task(task, scene)
                 next_mode = next_section_modes.get(int(task.get("id") or 0), "control")
                 next_message = (
@@ -3835,6 +3913,7 @@ class PlatformStore:
                         "runMessage": next_message,
                         "sectionCycleMode": next_mode if is_section else runtime.get("sectionCycleMode"),
                         "baselineStatus": "calibrating" if is_section and next_mode == "baseline" else runtime.get("baselineStatus"),
+                        **experiment_context,
                     }
                 )
                 self._save_runtime(runtime)
@@ -3899,6 +3978,8 @@ class PlatformStore:
             "retentionHours": self.control_runtime_logs.policy.diagnostics_retention_hours,
             "droppedPartitions": [],
             "deletedRows": 0,
+            "checkpointSamplesDeleted": 0,
+            "checkpointPartitions": [],
             "consecutiveFailures": 0,
             "alert": False,
         }
@@ -3907,6 +3988,10 @@ class PlatformStore:
                 detail["droppedPartitions"] = self.database.drop_history_partitions_before(
                     cutoff,
                     ("control_runtime_diagnostics",),
+                )
+                detail["checkpointPartitions"] = self.database.drop_history_partitions_before(
+                    timestamp - 30 * 24 * 60 * 60 * 1000,
+                    ("control_checkpoint_samples",),
                 )
             else:
                 with self.connect() as conn:
@@ -3923,6 +4008,8 @@ class PlatformStore:
                         (cutoff,),
                     )
                     detail["deletedRows"] = deleted.rowcount
+            if self.database_backend != "postgresql":
+                detail["checkpointSamplesDeleted"] = self.control_evaluations.cleanup_samples()
         except Exception as exc:
             status = "error"
             detail["error"] = str(exc)
@@ -4559,10 +4646,13 @@ class PlatformStore:
         self._save_runtime(runtime)
         return runtime
 
-    def start_control_task(self, task_id: int) -> Dict[str, Any]:
+    def start_control_task(self, task_id: int, *, experiment_resume: bool = False) -> Dict[str, Any]:
         task = self.get_control_task(task_id)
         if not task:
             raise ValueError("控制任务不存在。")
+        active_experiment = self._active_control_experiment(int(task.get("sceneId") or 0))
+        if active_experiment and not experiment_resume:
+            raise ValueError("当前场景正在执行参数实验，实验完成或取消前不能手动启动控制任务。")
         self._ensure_algorithm_task_registration("control", task)
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
         binding = resolve_control_task_runtime(task, scene)
@@ -4612,6 +4702,344 @@ class PlatformStore:
         }
         self._save_runtime(runtime)
         return runtime
+
+    def list_control_task_runs(self, task_id: int) -> List[Dict[str, Any]]:
+        if not self.get_control_task(task_id):
+            raise ValueError("控制任务不存在。")
+        return self.control_evaluations.list_task_runs(task_id)
+
+    def control_run_analytics(self, run_id: str) -> Dict[str, Any]:
+        return self.control_evaluations.analytics(run_id)
+
+    def control_comparison_view(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        run_ids = payload.get("runIds") if isinstance(payload.get("runIds"), list) else []
+        reference_run_id = str(payload.get("referenceRunId") or "")
+        return self.control_evaluations.comparison(run_ids, reference_run_id)
+
+    def _active_control_experiment(self, scene_id: int) -> Dict[str, Any]:
+        if not scene_id:
+            return {}
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM control_experiments
+                WHERE scene_id = ? AND status IN ('pending', 'running')
+                ORDER BY created_at LIMIT 1
+                """,
+                (int(scene_id),),
+            ).fetchone()
+        return self._control_experiment_from_row(row) if row else {}
+
+    def create_control_experiment(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        base_task_id = int(payload.get("baseTaskId") or 0)
+        base_task = self.get_control_task(base_task_id)
+        if not base_task:
+            raise ValueError("参数实验基准任务不存在。")
+        scene_id = int(base_task.get("sceneId") or 0)
+        if self._active_control_experiment(scene_id):
+            raise ValueError("当前场景已有未完成的参数实验。")
+        variants = payload.get("variants") if isinstance(payload.get("variants"), list) else []
+        if not 2 <= len(variants) <= 4:
+            raise ValueError("参数实验必须包含 2-4 个参数组。")
+        cycles = int(payload.get("cyclesPerVariant") or 1)
+        if cycles not in {1, 3}:
+            raise ValueError("每个参数组仅支持 1 轮或 3 轮完整 cycle。")
+        algorithm_key = str(base_task.get("algoKey") or "")
+        manifest = self.algorithm_catalog.get(algorithm_key) or {}
+        evaluation = manifest.get("evaluation") if isinstance(manifest.get("evaluation"), dict) else {}
+        if not evaluation:
+            raise ValueError("该控制算法未声明参数评价契约。")
+        running = [task for task in self.list_control_tasks(scene_id) if str(task.get("status") or "") == "running"]
+        if running and int(running[0].get("id") or 0) != base_task_id:
+            raise ValueError("当前场景已有其他运行中的控制任务，请先停止后再创建实验。")
+        now = now_ms()
+        experiment_id = "control-exp-%s-%s" % (base_task_id, now)
+        parameter_fields = {
+            str(item.get("key") or ""): item
+            for item in manifest.get("parameterFields") or []
+            if isinstance(item, dict) and item.get("key")
+        }
+        allowed_fields = set(parameter_fields)
+        prepared: List[Dict[str, Any]] = []
+        for index, item in enumerate(variants):
+            if not isinstance(item, dict):
+                raise ValueError("参数组格式无效。")
+            source_task_id = int(item.get("sourceTaskId") or base_task_id)
+            source_task = self.get_control_task(source_task_id)
+            if not source_task or int(source_task.get("sceneId") or 0) != scene_id or str(source_task.get("algoKey") or "") != algorithm_key:
+                raise ValueError("参数组引用的任务必须与基准任务属于同一场景和算法。")
+            source_binding = source_task.get("binding") if isinstance(source_task.get("binding"), dict) else {}
+            values = dict(source_binding.get("parameterValues") or {})
+            overrides = item.get("parameterValues") if isinstance(item.get("parameterValues"), dict) else {}
+            unknown = sorted(set(overrides) - allowed_fields)
+            if unknown:
+                raise ValueError("参数组包含算法未声明字段：%s。" % "、".join(unknown))
+            for key, value in overrides.items():
+                field = parameter_fields[key]
+                try:
+                    numeric_value = float(value)
+                except (TypeError, ValueError):
+                    raise ValueError("参数“%s”必须是数值。" % str(field.get("label") or key))
+                minimum = field.get("min")
+                maximum = field.get("max")
+                if minimum is not None and numeric_value < float(minimum):
+                    raise ValueError("参数“%s”不能小于 %s。" % (str(field.get("label") or key), minimum))
+                if maximum is not None and numeric_value > float(maximum):
+                    raise ValueError("参数“%s”不能大于 %s。" % (str(field.get("label") or key), maximum))
+                overrides[key] = numeric_value
+            values.update(overrides)
+            prepared.append({
+                "variantId": str(item.get("variantId") or "%s-v%s" % (experiment_id, index + 1)),
+                "order": index,
+                "label": str(item.get("label") or "参数组 %s" % (index + 1)),
+                "sourceTaskId": source_task_id,
+                "parameterValues": values,
+                "parameterPreset": str(item.get("parameterPreset") or source_binding.get("parameterPreset") or ""),
+            })
+        reference = str(payload.get("referenceVariantId") or prepared[0]["variantId"])
+        if reference not in {item["variantId"] for item in prepared}:
+            raise ValueError("参考参数组不在实验参数组中。")
+        if not running:
+            # The current cycle is a warm-up run. Experiment variants begin at the next natural cycle.
+            self.start_control_task(base_task_id)
+        scene = self.get_scene(scene_id) or {}
+        fingerprint = self._control_evaluation_fingerprint(scene)
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO control_experiments(
+                    experiment_id, name, scene_id, algorithm_key, algorithm_version,
+                    base_task_id, reference_variant_id, cycles_per_variant, status,
+                    current_variant_index, current_cycle_index, retry_count,
+                    sumo_fingerprint, checkpoint_version, message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, 0, ?, ?, ?, ?, ?)
+                """,
+                (
+                    experiment_id, str(payload.get("name") or "参数实验 %s" % now), scene_id,
+                    algorithm_key, str(manifest.get("version") or ""), base_task_id, reference,
+                    cycles, fingerprint, str(evaluation.get("checkpointVersion") or ""),
+                    "等待下一轮自然 cycle 开始。", now, now,
+                ),
+            )
+            conn.executemany(
+                """
+                INSERT INTO control_experiment_variants(
+                    variant_id, experiment_id, variant_order, label, source_task_id,
+                    parameter_json, parameter_preset, status, completed_cycles,
+                    invalid_cycles, run_ids_json, metrics_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, ?, ?, ?, ?)
+                """,
+                [(
+                    item["variantId"], experiment_id, item["order"], item["label"], item["sourceTaskId"],
+                    json_dumps(item["parameterValues"]), item["parameterPreset"], json_dumps([]), json_dumps({}), now, now,
+                ) for item in prepared],
+            )
+        return self.get_control_experiment(experiment_id)
+
+    def get_control_experiment(self, experiment_id: str) -> Dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM control_experiments WHERE experiment_id = ?", (experiment_id,)).fetchone()
+            if not row:
+                raise ValueError("参数实验不存在。")
+            variants = conn.execute(
+                "SELECT * FROM control_experiment_variants WHERE experiment_id = ? ORDER BY variant_order",
+                (experiment_id,),
+            ).fetchall()
+        result = self._control_experiment_from_row(row)
+        result["variants"] = [self._control_experiment_variant_from_row(item) for item in variants]
+        return result
+
+    def list_control_experiments(self, scene_id: int, algorithm_key: str = "") -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            if algorithm_key:
+                rows = conn.execute(
+                    "SELECT * FROM control_experiments WHERE scene_id = ? AND algorithm_key = ? ORDER BY created_at DESC",
+                    (int(scene_id), algorithm_key),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM control_experiments WHERE scene_id = ? ORDER BY created_at DESC",
+                    (int(scene_id),),
+                ).fetchall()
+        return [self.get_control_experiment(str(row["experiment_id"])) for row in rows]
+
+    def cancel_control_experiment(self, experiment_id: str) -> Dict[str, Any]:
+        experiment = self.get_control_experiment(experiment_id)
+        if experiment.get("status") in {"completed", "cancelled"}:
+            return experiment
+        now = now_ms()
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE control_experiments SET status = 'cancelled', message = ?, completed_at = ?, updated_at = ? WHERE experiment_id = ?",
+                ("实验已取消，持续感知保持运行。", now, now, experiment_id),
+            )
+        task = self.get_control_task(int(experiment.get("baseTaskId") or 0))
+        if task and str(task.get("status") or "") == "running":
+            self.stop_control_task(int(task.get("id") or 0))
+        return self.get_control_experiment(experiment_id)
+
+    def _control_experiment_from_row(self, row: Any) -> Dict[str, Any]:
+        return {
+            "experimentId": row["experiment_id"], "name": row["name"], "sceneId": int(row["scene_id"]),
+            "algorithmKey": row["algorithm_key"], "algorithmVersion": row["algorithm_version"],
+            "baseTaskId": int(row["base_task_id"]), "referenceVariantId": row["reference_variant_id"],
+            "cyclesPerVariant": int(row["cycles_per_variant"]), "status": row["status"],
+            "currentVariantIndex": int(row["current_variant_index"]), "currentCycleIndex": int(row["current_cycle_index"]),
+            "retryCount": int(row["retry_count"]), "sumoFingerprint": row["sumo_fingerprint"],
+            "checkpointVersion": row["checkpoint_version"], "message": row["message"],
+            "createdAt": int(row["created_at"]), "updatedAt": int(row["updated_at"]), "completedAt": row["completed_at"],
+        }
+
+    def _control_experiment_variant_from_row(self, row: Any) -> Dict[str, Any]:
+        return {
+            "variantId": row["variant_id"], "experimentId": row["experiment_id"], "order": int(row["variant_order"]),
+            "label": row["label"], "sourceTaskId": row["source_task_id"],
+            "parameterValues": json_loads(row["parameter_json"], {}), "parameterPreset": row["parameter_preset"],
+            "status": row["status"], "completedCycles": int(row["completed_cycles"]),
+            "invalidCycles": int(row["invalid_cycles"]), "runIds": json_loads(row["run_ids_json"], []),
+            "metrics": json_loads(row["metrics_json"], {}), "updatedAt": int(row["updated_at"]),
+        }
+
+    def _aggregate_experiment_variant_metrics(self, run_ids: List[str]) -> Dict[str, Any]:
+        checkpoint_values: Dict[str, Dict[str, List[float]]] = {}
+        for run_id in run_ids:
+            try:
+                run = self.control_evaluations.analytics(run_id)["run"]
+            except ValueError:
+                continue
+            for checkpoint in (run.get("metrics") or {}).get("checkpoints") or []:
+                key = str(checkpoint.get("checkpointKey") or "")
+                bucket = checkpoint_values.setdefault(key, {"maeS": [], "p90AbsErrorS": [], "biasS": [], "finalErrorS": [], "coverage": []})
+                for field in bucket:
+                    value = checkpoint.get(field)
+                    if value is not None:
+                        bucket[field].append(float(value))
+        return {
+            "checkpoints": [
+                {
+                    "checkpointKey": key,
+                    **{field: sum(values) / len(values) if values else None for field, values in fields.items()},
+                }
+                for key, fields in checkpoint_values.items()
+            ],
+            "completedCycleCount": len(run_ids),
+        }
+
+    def _prepare_experiment_next_cycle(
+        self,
+        task: Dict[str, Any],
+        runtime: Dict[str, Any],
+        evaluation_metrics: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        experiment = self._active_control_experiment(int(task.get("sceneId") or 0))
+        if not experiment or int(experiment.get("baseTaskId") or 0) != int(task.get("id") or 0):
+            return {}
+        experiment_id = str(experiment["experimentId"])
+        current_variant_id = str(runtime.get("experimentVariantId") or "")
+        now = now_ms()
+        with self.connect() as conn:
+            if current_variant_id:
+                variant_row = conn.execute(
+                    "SELECT * FROM control_experiment_variants WHERE variant_id = ? AND experiment_id = ?",
+                    (current_variant_id, experiment_id),
+                ).fetchone()
+                if variant_row:
+                    variant = self._control_experiment_variant_from_row(variant_row)
+                    complete = str(evaluation_metrics.get("cycleResultStatus") or "") == "complete"
+                    run_ids = list(variant.get("runIds") or [])
+                    if complete:
+                        run_id = str(runtime.get("controlRunId") or "")
+                        if run_id and run_id not in run_ids:
+                            run_ids.append(run_id)
+                        completed = int(variant.get("completedCycles") or 0) + 1
+                        status = "completed" if completed >= int(experiment.get("cyclesPerVariant") or 1) else "pending"
+                        conn.execute(
+                            """
+                            UPDATE control_experiment_variants SET completed_cycles = ?, run_ids_json = ?,
+                                metrics_json = ?, status = ?, updated_at = ? WHERE variant_id = ?
+                            """,
+                            (completed, json_dumps(run_ids), json_dumps(self._aggregate_experiment_variant_metrics(run_ids)), status, now, current_variant_id),
+                        )
+                        conn.execute(
+                            "UPDATE control_experiments SET retry_count = 0, current_cycle_index = ?, updated_at = ? WHERE experiment_id = ?",
+                            (completed, now, experiment_id),
+                        )
+                    elif int(experiment.get("retryCount") or 0) < 1:
+                        conn.execute(
+                            "UPDATE control_experiments SET retry_count = 1, message = ?, updated_at = ? WHERE experiment_id = ?",
+                            ("当前 cycle 无效，将在下一轮重试一次。", now, experiment_id),
+                        )
+                        conn.execute(
+                            "UPDATE control_experiment_variants SET status = 'pending', invalid_cycles = invalid_cycles + 1, updated_at = ? WHERE variant_id = ?",
+                            (now, current_variant_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE control_experiment_variants SET status = 'invalid', invalid_cycles = invalid_cycles + 1, updated_at = ? WHERE variant_id = ?",
+                            (now, current_variant_id),
+                        )
+                        conn.execute(
+                            "UPDATE control_experiments SET retry_count = 0, message = ?, updated_at = ? WHERE experiment_id = ?",
+                            ("参数组连续两轮无效，已继续下一组。", now, experiment_id),
+                        )
+            next_row = conn.execute(
+                """
+                SELECT * FROM control_experiment_variants
+                WHERE experiment_id = ? AND status IN ('pending', 'running')
+                ORDER BY variant_order LIMIT 1
+                """,
+                (experiment_id,),
+            ).fetchone()
+            if not next_row:
+                conn.execute(
+                    "UPDATE control_experiments SET status = 'completed', message = ?, completed_at = ?, updated_at = ? WHERE experiment_id = ?",
+                    ("参数实验已完成。", now, now, experiment_id),
+                )
+                return {"done": True, "experimentId": experiment_id}
+            variant = self._control_experiment_variant_from_row(next_row)
+            conn.execute(
+                "UPDATE control_experiment_variants SET status = 'running', updated_at = ? WHERE variant_id = ?",
+                (now, variant["variantId"]),
+            )
+            conn.execute(
+                """
+                UPDATE control_experiments SET status = 'running', current_variant_index = ?,
+                    current_cycle_index = ?, message = ?, updated_at = ? WHERE experiment_id = ?
+                """,
+                (
+                    int(variant["order"]), int(variant["completedCycles"]) + 1,
+                    "正在运行 %s，第 %s/%s 轮。" % (variant["label"], int(variant["completedCycles"]) + 1, experiment["cyclesPerVariant"]),
+                    now, experiment_id,
+                ),
+            )
+        return {
+            "done": False,
+            "experimentId": experiment_id,
+            "experimentVariantId": variant["variantId"],
+            "experimentVariantLabel": variant["label"],
+            "experimentParameterValues": variant["parameterValues"],
+            "experimentParameterPreset": variant["parameterPreset"],
+        }
+
+    def _resume_pending_control_experiment(self, scene_id: int) -> None:
+        experiment = self._active_control_experiment(scene_id)
+        if not experiment:
+            return
+        task_id = int(experiment.get("baseTaskId") or 0)
+        task = self.get_control_task(task_id)
+        if not task or str(task.get("status") or "") == "running":
+            return
+        if any(str(item.get("status") or "") == "running" for item in self.list_control_tasks(scene_id)):
+            return
+        context = self._prepare_experiment_next_cycle(task, {}, {})
+        if not context or context.get("done"):
+            return
+        self._pending_experiment_context[task_id] = context
+        try:
+            self.start_control_task(task_id, experiment_resume=True)
+        except ValueError:
+            # The next fresh frame retries; no experiment state is lost.
+            self._pending_experiment_context.pop(task_id, None)
 
     def control_task_start_issue(self, task: Dict[str, Any]) -> str:
         try:
@@ -4922,7 +5350,7 @@ class PlatformStore:
             raise ValueError("区段保障控制启动前需要持续运行的 SUMO 感知流。")
         stream = self._refresh_sumo_perception_stream(scene, stream)
         control_run_id = "section-control-%s-%s" % (task.get("id"), now)
-        parameter_values = self._station_priority_parameter_values(task, binding)
+        experiment_context = self._pending_experiment_context.pop(int(task.get("id") or 0), {})
         baseline_profile = self._section_baseline_profile(int(scene.get("id") or 0))
         runtime = {
             "taskId": task.get("id"),
@@ -4946,7 +5374,9 @@ class PlatformStore:
             "runStatus": "running",
             "sectionCycleMode": "control",
             "baselineStatus": baseline_profile.get("status") or "missing",
+            **experiment_context,
         }
+        parameter_values = self._runtime_control_parameter_values(task, binding, runtime)
         try:
             self.section_priority_runtime.start(
                 int(scene.get("id") or 0),
@@ -4954,6 +5384,12 @@ class PlatformStore:
                 control_run_id,
                 parameter_values,
                 {},
+            )
+            self._start_control_evaluation(
+                task,
+                scene,
+                runtime,
+                self._section_metric_config(int(scene.get("id") or 0)).get("expectedVehicleIds") or [],
             )
             self._save_runtime(runtime)
             baseline_status = self._ensure_section_baseline_request(task)
@@ -5013,7 +5449,7 @@ class PlatformStore:
                 int(scene.get("id") or 0),
                 int(task.get("id") or 0),
                 control_run_id,
-                self._station_priority_parameter_values(task, binding),
+                self._runtime_control_parameter_values(task, binding, runtime),
                 {},
             )
             runtime.update(
@@ -5023,8 +5459,19 @@ class PlatformStore:
                     "playbackStartedAt": stream.get("startedAt") or now_ms(),
                 }
             )
+            self._start_control_evaluation(
+                task,
+                scene,
+                runtime,
+                self._section_metric_config(int(scene.get("id") or 0)).get("expectedVehicleIds") or [],
+            )
         snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id, frame)
         result = self.section_priority_runtime.tick(control_run_id, snapshot)
+        self.control_evaluations.sample_section(
+            control_run_id,
+            snapshot,
+            self._section_metric_config(int(scene.get("id") or 0)),
+        )
         self.control_runtime_logs.write(
             control_run_id,
             int(task.get("id") or 0),
@@ -5141,6 +5588,7 @@ class PlatformStore:
         context = self._sumo_control_context_from_perception_stream(scene, stream)
         context["controlRunId"] = control_run_id
         current_sim_time = float(context.get("simTimeS") or 0)
+        experiment_context = self._pending_experiment_context.pop(int(task.get("id") or 0), {})
         latest_frame = self._station_priority_control_frame(
             task,
             binding,
@@ -5172,6 +5620,7 @@ class PlatformStore:
             "signalSupplyState": self._station_signal_supply_state(context),
             "runStatus": "running",
             "playbackStartedAt": stream.get("startedAt") or now,
+            **experiment_context,
         }
         try:
             self.station_priority_runtime.start(
@@ -5179,6 +5628,13 @@ class PlatformStore:
                 int(task.get("id") or 0),
                 control_run_id,
                 str(stream.get("runId") or ""),
+                self._runtime_control_parameter_values(task, binding, runtime),
+            )
+            self._start_control_evaluation(
+                task,
+                scene,
+                runtime,
+                self.station_priority_runtime.target_bus_ids(control_run_id),
             )
             self._save_runtime(runtime)
             return self._tick_station_priority_control_task(task, scene, runtime)
@@ -5815,6 +6271,11 @@ class PlatformStore:
                 int(task.get("id") or 0),
                 control_run_id,
                 str(stream.get("runId") or ""),
+                self._runtime_control_parameter_values(
+                    task,
+                    runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene),
+                    runtime,
+                ),
             )
             runtime.update(
                 {
@@ -5823,8 +6284,15 @@ class PlatformStore:
                     "playbackStartedAt": stream.get("startedAt") or now_ms(),
                 }
             )
+            self._start_control_evaluation(
+                task,
+                scene,
+                runtime,
+                self.station_priority_runtime.target_bus_ids(control_run_id),
+            )
         snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id, frame)
         result = self.station_priority_runtime.tick(control_run_id, snapshot)
+        self.control_evaluations.sample_station(control_run_id, result)
         self._record_station_algorithm_logs(control_run_id, task, result.get("logRows") or {})
         binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
         cases = self._station_priority_algorithm_cases(task, binding, result)
@@ -6548,6 +7016,18 @@ class PlatformStore:
         if isinstance(direct_values, dict):
             parameter_values.update(direct_values)
         return parameter_values
+
+    def _runtime_control_parameter_values(
+        self,
+        task: Dict[str, Any],
+        binding: Dict[str, Any],
+        runtime: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        values = self._station_priority_parameter_values(task, binding)
+        overrides = (runtime or {}).get("experimentParameterValues")
+        if isinstance(overrides, dict):
+            values.update(overrides)
+        return values
 
     def _station_priority_param(self, values: Dict[str, Any], keys: Tuple[str, ...], default: float) -> float:
         for key in keys:

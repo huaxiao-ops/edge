@@ -153,6 +153,14 @@
       "fields": ["simTimeS", "phaseIndex", "signalSupplyState", "eventType", "requestedExtensionS", "executedExtensionS", "pendingRecoveryS"]
     },
     {
+      "key": "checkpointEta",
+      "label": "Checkpoint ETA",
+      "contract": "control.checkpoint-eta/v1",
+      "kind": "time-series",
+      "persistence": "sqlite",
+      "renderer": "time-series"
+    },
+    {
       "key": "metrics",
       "label": "进出站保障效果",
       "contract": "control.metric/v1",
@@ -169,6 +177,24 @@
       "renderer": "sumo-runtime-map"
     }
   ],
+  "evaluation": {
+    "checkpointVersion": "station-v3_03-five-stage-v1",
+    "etaSource": "native",
+    "primaryMetric": "etaMaeS",
+    "checkpoints": [
+      {"key": "upstream_arrival", "label": "上游站到达"},
+      {"key": "upstream_departure", "label": "上游站离开"},
+      {"key": "j9_stopline", "label": "J9 停止线"},
+      {"key": "j9_clearance", "label": "J9 冲突区清空"},
+      {"key": "downstream_arrival", "label": "下游虚拟站到达"}
+    ],
+    "metrics": [
+      {"key": "etaMaeS", "label": "ETA 平均绝对误差", "direction": "minimize", "unit": "秒"},
+      {"key": "headwayDeviationS", "label": "下游车头时距偏差", "direction": "minimize", "unit": "秒"},
+      {"key": "recoveryRate", "label": "准点恢复率", "direction": "maximize", "unit": "%"},
+      {"key": "travelTimeS", "label": "通行时间", "direction": "minimize", "unit": "秒"}
+    ]
+  },
   "decisionStrategies": [
     {
       "classification": "on_time",

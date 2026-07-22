@@ -107,6 +107,167 @@ export interface ControlTaskView {
   mapConfig?: ControlRuntimeMapConfig
 }
 
+export interface ControlCheckpointMetric {
+  checkpointKey: string
+  busCount?: number
+  maeS?: number | null
+  p90AbsErrorS?: number | null
+  biasS?: number | null
+  finalErrorS?: number | null
+  coverage?: number | null
+}
+
+export interface ControlRunEvaluation {
+  runId: string
+  taskId: number
+  sceneId: number
+  algorithmKey: string
+  algorithmVersion: string
+  status: string
+  complete: boolean
+  etaSource: 'native' | 'platform-evaluator' | 'none'
+  checkpointVersion: string
+  sumoFingerprint: string
+  experimentId: string
+  variantId: string
+  parameterPreset: string
+  parameters: Record<string, unknown>
+  parameterMetadata: Array<{
+    key: string
+    label: string
+    description: string
+    unit: string
+    min?: number
+    max?: number
+    step?: number
+    value: unknown
+  }>
+  expectedBusIds: string[]
+  metrics: {
+    checkpoints?: ControlCheckpointMetric[]
+    expectedBusCount?: number
+    completedBusCount?: number
+    cycleResultStatus?: string
+    controlCost?: {
+      commandCount?: number
+      acceptedCount?: number
+      acceptanceRate?: number | null
+      greenExtensionTotalS?: number
+      greenExtension?: number
+      speedGuidance?: number
+      stationHold?: number
+      laneChange?: number
+    }
+    distributions?: {
+      travelTimeS?: number[]
+      stoppedTimeS?: number[]
+      queueTimeS?: number[]
+      averageSpeedKph?: number[]
+    }
+    outcome?: {
+      headwayDeviationS?: number | null
+      recoveryRate?: number | null
+      averageSpeedKph?: number | null
+      travelTimeS?: number | null
+      stoppedTimeS?: number | null
+      queueTimeS?: number | null
+      laneChangeHitRate?: number | null
+      laneChangeBenefit?: number | null
+    }
+    classifications?: Record<string, number>
+  }
+  evidence: Record<string, unknown>
+  startedAt: number
+  stoppedAt?: number | null
+  simTimeS: number
+}
+
+export interface ControlEvaluationManifest {
+  checkpointVersion: string
+  etaSource: 'native' | 'platform-evaluator' | 'none'
+  primaryMetric: string
+  checkpoints: Array<{ key: string; label: string }>
+  metrics: Array<{ key: string; label: string; direction: 'minimize' | 'maximize'; unit: string }>
+}
+
+export interface ControlAlgorithmManifest {
+  key: string
+  version: string
+  name: string
+  parameterFields: ControlParameterField[]
+  parameterPresets: ControlParameterPreset[]
+  evaluation?: ControlEvaluationManifest
+}
+
+export interface ControlCheckpointSample {
+  busId: string
+  checkpointKey: string
+  simTimeS: number
+  predictedArrivalSimTimeS: number | null
+  predictionSource: string
+  stage: string
+  payload: Record<string, unknown>
+}
+
+export interface ControlCheckpointResult {
+  busId: string
+  checkpointKey: string
+  actualArrivalSimTimeS: number
+  sampleCount: number
+  maeS: number | null
+  p90AbsErrorS: number | null
+  biasS: number | null
+  finalErrorS: number | null
+  coverage: number | null
+  detail: { errorsS?: number[]; sampleTimesS?: number[] }
+}
+
+export interface ControlRunAnalytics {
+  run: ControlRunEvaluation
+  samples: ControlCheckpointSample[]
+  checkpointResults: ControlCheckpointResult[]
+}
+
+export interface ControlComparison {
+  referenceRunId: string
+  runs: ControlRunEvaluation[]
+  analytics: ControlRunAnalytics[]
+}
+
+export interface ControlExperimentVariant {
+  variantId: string
+  experimentId: string
+  order: number
+  label: string
+  sourceTaskId?: number | null
+  parameterValues: Record<string, unknown>
+  parameterPreset: string
+  status: string
+  completedCycles: number
+  invalidCycles: number
+  runIds: string[]
+  metrics: Record<string, unknown>
+}
+
+export interface ControlExperiment {
+  experimentId: string
+  name: string
+  sceneId: number
+  algorithmKey: string
+  algorithmVersion: string
+  baseTaskId: number
+  referenceVariantId: string
+  cyclesPerVariant: 1 | 3
+  status: string
+  currentVariantIndex: number
+  currentCycleIndex: number
+  retryCount: number
+  sumoFingerprint: string
+  checkpointVersion: string
+  message: string
+  variants: ControlExperimentVariant[]
+}
+
 export interface ControlRuntimeMapJunction {
   junctionId: string
   tlLogicId: string
@@ -900,6 +1061,36 @@ interface SectionBaselineEnvelope {
   error?: string
 }
 
+interface ControlRunsEnvelope {
+  ok: boolean
+  runs?: ControlRunEvaluation[]
+  error?: string
+}
+
+interface ControlAnalyticsEnvelope {
+  ok: boolean
+  analytics?: ControlRunAnalytics
+  error?: string
+}
+
+interface ControlComparisonEnvelope {
+  ok: boolean
+  comparison?: ControlComparison
+  error?: string
+}
+
+interface ControlExperimentEnvelope {
+  ok: boolean
+  experiment?: ControlExperiment
+  error?: string
+}
+
+interface ControlExperimentsEnvelope {
+  ok: boolean
+  experiments?: ControlExperiment[]
+  error?: string
+}
+
 export function createEmptySignalReplay(): LiveSignalReplay {
   return {
     run: {
@@ -1265,4 +1456,116 @@ export async function fetchControlPageView(input: { sceneId?: number | null; act
     throw new Error(payload?.error || `控制页视图接口请求失败: ${response.status}`)
   }
   return payload.view
+}
+
+export async function fetchControlTaskRuns(taskId: number) {
+  const response = await apiFetch(`/api/controller/tasks/${taskId}/runs`, {
+    dedupeKey: `GET /api/controller/tasks/${taskId}/runs`,
+  })
+  const payload = (await response.json().catch(() => null)) as ControlRunsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.runs) {
+    throw new Error(payload?.error || `控制运行列表读取失败: ${response.status}`)
+  }
+  return payload.runs
+}
+
+export async function fetchControlAlgorithmManifest(algorithmKey: string) {
+  const response = await apiFetch(`/api/computer/algorithms/${encodeURIComponent(algorithmKey)}/manifest`, {
+    dedupeKey: `GET /api/computer/algorithms/${algorithmKey}/manifest`,
+  })
+  const payload = (await response.json().catch(() => null)) as {
+    ok?: boolean
+    error?: string
+    manifest?: ControlAlgorithmManifest
+  } | null
+  if (!response.ok || !payload?.ok || !payload.manifest) {
+    throw new Error(payload?.error || `控制算法评价配置读取失败: ${response.status}`)
+  }
+  return payload.manifest
+}
+
+export async function fetchControlRunAnalytics(runId: string) {
+  const response = await apiFetch(`/api/controller/runs/${encodeURIComponent(runId)}/analytics`, {
+    dedupeKey: `GET /api/controller/runs/${runId}/analytics`,
+  })
+  const payload = (await response.json().catch(() => null)) as ControlAnalyticsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.analytics) {
+    throw new Error(payload?.error || `控制运行评价读取失败: ${response.status}`)
+  }
+  return payload.analytics
+}
+
+export async function fetchControlComparison(runIds: string[], referenceRunId: string) {
+  const response = await apiFetch('/api/controller/comparisons/view', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runIds, referenceRunId }),
+  })
+  const payload = (await response.json().catch(() => null)) as ControlComparisonEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.comparison) {
+    throw new Error(payload?.error || `参数对比生成失败: ${response.status}`)
+  }
+  return payload.comparison
+}
+
+export async function createControlExperiment(input: {
+  name: string
+  baseTaskId: number
+  cyclesPerVariant: 1 | 3
+  referenceVariantId?: string
+  variants: Array<{
+    variantId?: string
+    label: string
+    sourceTaskId?: number
+    parameterPreset?: string
+    parameterValues?: Record<string, unknown>
+  }>
+}) {
+  const response = await apiFetch('/api/controller/experiments', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    timeoutMs: 180000,
+  })
+  const payload = (await response.json().catch(() => null)) as ControlExperimentEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.experiment) {
+    throw new Error(payload?.error || `参数实验创建失败: ${response.status}`)
+  }
+  return payload.experiment
+}
+
+export async function fetchControlExperiments(sceneId: number, algorithmKey: string) {
+  const params = new URLSearchParams({ sceneId: String(sceneId), algorithmKey })
+  const response = await apiFetch(`/api/controller/experiments?${params}`, {
+    dedupeKey: `GET /api/controller/experiments/${sceneId}/${algorithmKey}`,
+  })
+  const payload = (await response.json().catch(() => null)) as ControlExperimentsEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.experiments) {
+    throw new Error(payload?.error || `参数实验列表读取失败: ${response.status}`)
+  }
+  return payload.experiments
+}
+
+export async function fetchControlExperiment(experimentId: string) {
+  const response = await apiFetch(`/api/controller/experiments/${encodeURIComponent(experimentId)}`, {
+    dedupeKey: `GET /api/controller/experiments/${experimentId}`,
+  })
+  const payload = (await response.json().catch(() => null)) as ControlExperimentEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.experiment) {
+    throw new Error(payload?.error || `参数实验读取失败: ${response.status}`)
+  }
+  return payload.experiment
+}
+
+export async function cancelControlExperiment(experimentId: string) {
+  const response = await apiFetch(`/api/controller/experiments/${encodeURIComponent(experimentId)}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  const payload = (await response.json().catch(() => null)) as ControlExperimentEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.experiment) {
+    throw new Error(payload?.error || `参数实验取消失败: ${response.status}`)
+  }
+  return payload.experiment
 }

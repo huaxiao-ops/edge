@@ -105,9 +105,50 @@
     },
     "stagePoints": {
       "type": "object"
+    },
+    "evaluation": {
+      "$ref": "#/$defs/evaluation"
     }
   },
   "$defs": {
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkpointVersion", "etaSource", "checkpoints", "metrics"],
+      "properties": {
+        "checkpointVersion": {"type": "string", "minLength": 1},
+        "etaSource": {"enum": ["native", "platform-evaluator", "none"]},
+        "primaryMetric": {"type": "string"},
+        "checkpoints": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label"],
+            "properties": {
+              "key": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+              "label": {"type": "string", "minLength": 1},
+              "description": {"type": "string"}
+            }
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label", "direction"],
+            "properties": {
+              "key": {"type": "string", "minLength": 1},
+              "label": {"type": "string", "minLength": 1},
+              "direction": {"enum": ["minimize", "maximize", "target"]},
+              "unit": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
     "taskType": {
       "type": "object",
       "additionalProperties": false,

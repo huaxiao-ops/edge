@@ -37,6 +37,7 @@ PLATFORM_OUTPUT_CONTRACTS = frozenset(
         "control.feedback/v1",
         "control.signal-supply/v1",
         "control.metric/v1",
+        "control.checkpoint-eta/v1",
         "visual.sumo-runtime-map/v1",
         "computer.artifact/v1",
     }

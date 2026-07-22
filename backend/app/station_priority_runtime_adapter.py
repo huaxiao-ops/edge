@@ -420,13 +420,22 @@ class StationPriorityPerceptionProjector:
 
 
 class StationPriorityRuntimeSession:
-    def __init__(self, runtime_manager: Any, scene_id: int, task_id: int, control_run_id: str, perception_run_id: str) -> None:
+    def __init__(
+        self,
+        runtime_manager: Any,
+        scene_id: int,
+        task_id: int,
+        control_run_id: str,
+        perception_run_id: str,
+        parameter_values: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.scene_id = int(scene_id)
         self.task_id = int(task_id)
         self.control_run_id = str(control_run_id)
         self.perception_run_id = str(perception_run_id)
         self.projector = StationPriorityPerceptionProjector()
         self.ctrl_cfg = load_controller_config(ASSET_ROOT / "config" / "control_model_params.yaml")
+        self._apply_parameter_values(parameter_values or {})
         self.pred_cfg = PredictionConfig(
             on_time_min_s=self.ctrl_cfg.on_time_min_s,
             on_time_max_s=self.ctrl_cfg.on_time_max_s,
@@ -462,6 +471,41 @@ class StationPriorityRuntimeSession:
         self.executions: Dict[str, Dict[str, Any]] = {}
         self.active_pair_ids: set[str] = set()
         self.last_sim_time = -1.0
+
+    def _apply_parameter_values(self, values: Dict[str, Any]) -> None:
+        direct = {
+            "onTimeMinS": "on_time_min_s",
+            "onTimeMaxS": "on_time_max_s",
+            "targetHeadwayS": "target_headway_s",
+            "holdMinExecuteS": "hold_min_execute_s",
+            "holdMaxExtraTotalS": "hold_max_extra_total_s",
+            "greenExtensionSeconds": "fixed_extension_s",
+            "greenCountdownNoRequestS": "green_countdown_no_request_s",
+            "requestLeadMinS": "request_lead_min_s",
+            "requestLeadMaxS": "request_lead_max_s",
+        }
+        speed = {
+            "earlySpeedMinKph": "early_speed_min_mps",
+            "earlySpeedMaxKph": "early_speed_max_mps",
+            "lateSpeedMinKph": "late_speed_min_mps",
+            "lateSpeedMaxKph": "late_speed_max_mps",
+        }
+        for key, attribute in direct.items():
+            if key in values:
+                setattr(self.ctrl_cfg, attribute, float(values[key]))
+        for key, attribute in speed.items():
+            if key in values:
+                setattr(self.ctrl_cfg, attribute, float(values[key]) / 3.6)
+        if "greenExtensionSeconds" in values:
+            extension = float(values["greenExtensionSeconds"])
+            self.ctrl_cfg.max_extension_s = extension
+            self.ctrl_cfg.downstream_phase_reducible_s = extension
+            recovery_total = sum(self.ctrl_cfg.compensation_reduction_s)
+            if recovery_total > 0:
+                self.ctrl_cfg.compensation_reduction_s = tuple(
+                    extension * value / recovery_total
+                    for value in self.ctrl_cfg.compensation_reduction_s
+                )
 
     @staticmethod
     def _command_key(row: Dict[str, Any]) -> str:
@@ -548,10 +592,22 @@ class StationPriorityRuntimeManager:
         self.lock = threading.RLock()
         self.sessions: Dict[str, StationPriorityRuntimeSession] = {}
 
-    def start(self, scene_id: int, task_id: int, control_run_id: str, perception_run_id: str) -> None:
+    def start(
+        self,
+        scene_id: int,
+        task_id: int,
+        control_run_id: str,
+        perception_run_id: str,
+        parameter_values: Optional[Dict[str, Any]] = None,
+    ) -> None:
         with self.lock:
             self.sessions[control_run_id] = StationPriorityRuntimeSession(
-                self.runtime_manager, scene_id, task_id, control_run_id, perception_run_id
+                self.runtime_manager,
+                scene_id,
+                task_id,
+                control_run_id,
+                perception_run_id,
+                parameter_values,
             )
 
     def tick(self, control_run_id: str, snapshot: Dict[str, Any]) -> Dict[str, Any]:
@@ -564,6 +620,11 @@ class StationPriorityRuntimeManager:
     def has(self, control_run_id: str) -> bool:
         with self.lock:
             return str(control_run_id or "") in self.sessions
+
+    def target_bus_ids(self, control_run_id: str) -> List[str]:
+        with self.lock:
+            session = self.sessions.get(str(control_run_id or ""))
+            return list(session.projector.target_bus_ids) if session else []
 
     def stop(self, control_run_id: str) -> None:
         with self.lock:

@@ -104,6 +104,14 @@
       "fields": ["decisionId", "commandKind", "vehicleId", "targetId", "simTimeS", "executionStatus", "feedback"]
     },
     {
+      "key": "checkpointEta",
+      "label": "平台评估 ETA",
+      "contract": "control.checkpoint-eta/v1",
+      "kind": "time-series",
+      "persistence": "sqlite",
+      "renderer": "time-series"
+    },
+    {
       "key": "metrics",
       "label": "区段保障效果",
       "contract": "control.metric/v1",
@@ -120,6 +128,24 @@
       "renderer": "sumo-runtime-map"
     }
   ],
+  "evaluation": {
+    "checkpointVersion": "section-j11-j12-five-stage-v1",
+    "etaSource": "platform-evaluator",
+    "primaryMetric": "travelTimeS",
+    "checkpoints": [
+      {"key": "j11_entry", "label": "J11 检测入口"},
+      {"key": "j12_approach", "label": "J12 进口道"},
+      {"key": "j12_stopline", "label": "J12 停止线"},
+      {"key": "j12_clearance", "label": "J12 清空"},
+      {"key": "downstream_evaluation", "label": "下游评估点"}
+    ],
+    "metrics": [
+      {"key": "etaMaeS", "label": "评估 ETA 平均绝对误差", "direction": "minimize", "unit": "秒"},
+      {"key": "averageSpeedKph", "label": "J11-J12 平均速度", "direction": "maximize", "unit": "km/h"},
+      {"key": "travelTimeS", "label": "区段通行时间", "direction": "minimize", "unit": "秒"},
+      {"key": "queueTimeS", "label": "排队时间", "direction": "minimize", "unit": "秒"}
+    ]
+  },
   "permissions": {
     "readContracts": [
       "perception.object-state/v1",

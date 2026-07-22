@@ -329,6 +329,9 @@ class PlatformDatabase:
     def ensure_control_diagnostic_partition(self, created_at_ms: int) -> None:
         self._ensure_hour_partition("control_runtime_diagnostics", created_at_ms)
 
+    def ensure_control_checkpoint_partition(self, created_at_ms: int) -> None:
+        self._ensure_hour_partition("control_checkpoint_samples", created_at_ms)
+
     def _ensure_hour_partition(self, table: str, created_at_ms: int) -> None:
         if self.backend != "postgresql":
             return

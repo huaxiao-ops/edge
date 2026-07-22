@@ -198,6 +198,68 @@ def register_control_routes(
         runtime = store.get_control_runtime_for_view(task)
         return ok(result={"task": task, "runtime": runtime, "view": task_view(task, feature_key, runtime)})
 
+    @bp.get("/api/controller/tasks/<int:task_id>/runs")
+    def controller_task_runs(task_id: int):
+        try:
+            runs = store.list_control_task_runs(task_id)
+        except ValueError as exc:
+            return error(str(exc), 404)
+        return ok(runs=runs)
+
+    @bp.get("/api/controller/runs/<path:run_id>/analytics")
+    def controller_run_analytics(run_id: str):
+        try:
+            analytics = store.control_run_analytics(run_id)
+        except ValueError as exc:
+            return error(str(exc), 404)
+        return ok(analytics=analytics)
+
+    @bp.post("/api/controller/comparisons/view")
+    def controller_comparison_view():
+        payload = request.get_json(silent=True) or {}
+        try:
+            comparison = store.control_comparison_view(payload)
+        except ValueError as exc:
+            return error(str(exc), 400)
+        return ok(comparison=comparison)
+
+    @bp.post("/api/controller/experiments")
+    def create_controller_experiment():
+        payload = request.get_json(silent=True) or {}
+        try:
+            experiment = store.create_control_experiment(payload)
+        except ValueError as exc:
+            return error(str(exc), 400)
+        return ok(experiment=experiment)
+
+    @bp.get("/api/controller/experiments")
+    def list_controller_experiments():
+        scene_id = request.args.get("sceneId")
+        if scene_id in (None, ""):
+            return error("缺少 sceneId。", 400)
+        return ok(
+            experiments=store.list_control_experiments(
+                int(scene_id),
+                str(request.args.get("algorithmKey") or ""),
+            )
+        )
+
+    @bp.get("/api/controller/experiments/<path:experiment_id>")
+    def controller_experiment(experiment_id: str):
+        try:
+            experiment = store.get_control_experiment(experiment_id)
+        except ValueError as exc:
+            return error(str(exc), 404)
+        return ok(experiment=experiment)
+
+    @bp.post("/api/controller/experiments/<path:experiment_id>/cancel")
+    def cancel_controller_experiment(experiment_id: str):
+        try:
+            experiment = store.cancel_control_experiment(experiment_id)
+        except ValueError as exc:
+            return error(str(exc), 404)
+        return ok(experiment=experiment)
+
     @bp.get("/api/controller/signals/<path:device_id>/status")
     def controller_signal_device_status(device_id: str):
         return ok(status=signal_device_status(device_id))

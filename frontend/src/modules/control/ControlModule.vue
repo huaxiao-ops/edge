@@ -11,6 +11,7 @@ import type {
 } from '../../lib/controlApi'
 import SumoRuntimeMap from '../../stage/SumoRuntimeMap.vue'
 import ControlSignalPanel from './ControlSignalPanel.vue'
+import ControlComparisonWorkbench from './ControlComparisonWorkbench.vue'
 import ControlTaskWorkbench from './ControlTaskWorkbench.vue'
 
 const store = useMonitorStore()
@@ -45,6 +46,7 @@ const CONTROL_PAGE_REFRESH_MS = 3000
 const CONTROL_CUE_DURATION_MS = 3600
 const runtimeMapFrame = ref<SumoRuntimeFrame | null>(null)
 const activeControlCue = ref<ControlVisualCue | null>(null)
+const resultMode = ref<'live' | 'comparison'>('live')
 const seenControlCommandIds = new Set<string>()
 let controlCueTimer: number | null = null
 let controlCueTaskId: number | null = null
@@ -458,9 +460,13 @@ onBeforeUnmount(() => {
                 <span>{{ resultSummary }}</span>
                 <span v-if="perceptionHealthNotice" class="control-health-notice">{{ perceptionHealthNotice }}</span>
               </div>
+              <div class="control-result-modes" role="tablist" aria-label="控制结果模式">
+                <button type="button" :class="{ active: resultMode === 'live' }" @click="resultMode = 'live'">实时结果</button>
+                <button type="button" :class="{ active: resultMode === 'comparison' }" @click="resultMode = 'comparison'">参数对比</button>
+              </div>
             </div>
 
-            <div class="sense-result-grid control-result-grid">
+            <div v-if="resultMode === 'live'" class="sense-result-grid control-result-grid">
               <SumoRuntimeMap
                 :scene-id="activeControlTask?.sceneId"
                 :control-task-id="activeControlTask?.id"
@@ -498,6 +504,13 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <ControlComparisonWorkbench
+              v-else
+              class="control-comparison-stage"
+              :task="activeControlTask"
+              :tasks="controlPageView.tasks"
+            />
+
             <div class="sense-result-footer">
               <span>{{ activeControlTask?.algoName ?? '未选择控制算法' }}</span>
               <span v-for="stat in stageFooterStats" :key="stat.key">{{ stat.label }} {{ stat.value }}</span>
@@ -533,4 +546,21 @@ onBeforeUnmount(() => {
 .control-health-notice {
   color: #ffd27a;
 }
+.control-result-modes {
+  display: inline-flex;
+  border: 1px solid #245a70;
+  background: #082638;
+}
+.control-result-modes button {
+  min-width: 74px;
+  min-height: 26px;
+  border: 0;
+  border-right: 1px solid #245a70;
+  color: #83a9b8;
+  background: transparent;
+  cursor: pointer;
+}
+.control-result-modes button:last-child { border-right: 0; }
+.control-result-modes button.active { color: #fff; background: #0d6b91; }
+.control-comparison-stage { flex: 1; min-height: 0; }
 </style>

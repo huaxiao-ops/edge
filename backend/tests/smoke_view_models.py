@@ -626,6 +626,26 @@ def run_smoke() -> dict[str, Any]:
         "station control should consume the platform perception stream through the live v3_03 adapter",
     )
     assert_true(station_control.get("simTimeS") is not None, "station control should expose simTimeS")
+    station_runs = get_json(client, "/api/controller/tasks/%s/runs" % stale_station_task["id"])["runs"]
+    assert_true(station_runs and station_runs[0].get("runId") == station_control.get("controlRunId"), "run list should expose the active immutable evaluation snapshot")
+    station_analytics = get_json(client, "/api/controller/runs/%s/analytics" % station_control.get("controlRunId"))["analytics"]
+    assert_true((station_analytics.get("run") or {}).get("etaSource") == "native", "station analytics should identify native ETA")
+    station_manifest = get_json(client, "/api/computer/algorithms/station-priority-control/manifest")["manifest"]
+    assert_true((station_manifest.get("evaluation") or {}).get("etaSource") == "native", "algorithm manifest should expose checkpoint evaluation metadata")
+    invalid_experiment = post_json_error(
+        client,
+        "/api/controller/experiments",
+        {
+            "baseTaskId": stale_station_task["id"],
+            "cyclesPerVariant": 1,
+            "variants": [
+                {"label": "reference", "parameterValues": {"greenExtensionSeconds": 8}},
+                {"label": "invalid", "parameterValues": {"greenExtensionSeconds": 80}},
+            ],
+        },
+    )
+    assert_true("固定绿灯延长时长" in invalid_experiment.get("error", ""), "experiment API should validate manifest parameter limits")
+    assert_true(store.get_control_task(stale_station_task["id"])["status"] == "running", "invalid experiment requests must not change the control runtime")
     assert_true(
         all(int(item.get("targetPhase")) == 0 for item in station_control.get("allCommands") or []),
         "station priority commands should target the J9 A green phase",
