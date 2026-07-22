@@ -14,11 +14,11 @@ def capture_from_sqlite(path: str) -> dict:
         return {
             "sensorTaskIds": [
                 int(row["id"])
-                for row in source.execute("SELECT id FROM sensor_tasks WHERE status = 'running' ORDER BY id")
+                for row in source.execute("SELECT id FROM sensor_tasks WHERE status IN ('running', 'queued') ORDER BY id")
             ],
             "controlTaskIds": [
                 int(row["id"])
-                for row in source.execute("SELECT id FROM control_tasks WHERE status = 'running' ORDER BY id")
+                for row in source.execute("SELECT id FROM control_tasks WHERE status IN ('running', 'queued') ORDER BY id")
             ],
         }
     finally:
@@ -34,12 +34,12 @@ def capture_from_api(base_url: str) -> dict:
         "sensorTaskIds": [
             int(task["id"])
             for task in workspace.get("senseTasks") or []
-            if isinstance(task, dict) and str(task.get("status") or "") == "running"
+            if isinstance(task, dict) and str(task.get("status") or "") in {"running", "queued"}
         ],
         "controlTaskIds": [
             int(task["id"])
             for task in workspace.get("controlTasks") or []
-            if isinstance(task, dict) and str(task.get("status") or "") == "running"
+            if isinstance(task, dict) and str(task.get("status") or "") in {"running", "queued"}
         ],
     }
 

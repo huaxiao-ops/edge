@@ -757,18 +757,18 @@ class PlatformStore:
                 (now, now, message),
             )
             conn.execute(
-                "UPDATE sensor_tasks SET status = 'ready', updated_at = ? WHERE status = 'running'",
+                "UPDATE sensor_tasks SET status = 'ready', updated_at = ? WHERE status IN ('running', 'queued')",
                 (now_iso(),),
             )
             conn.execute(
-                "UPDATE control_tasks SET status = 'ready', updated_at = ? WHERE status = 'running'",
+                "UPDATE control_tasks SET status = 'ready', updated_at = ? WHERE status IN ('running', 'queued')",
                 (now_iso(),),
             )
             conn.execute(
                 """
                 UPDATE task_runtime
                 SET status = 'ready', stopped_at = ?, updated_at = ?, error = ?
-                WHERE status = 'running'
+                WHERE status IN ('running', 'queued')
                 """,
                 (now, now, message),
             )
