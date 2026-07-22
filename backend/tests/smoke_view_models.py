@@ -630,8 +630,21 @@ def run_smoke() -> dict[str, Any]:
     assert_true(station_runs and station_runs[0].get("runId") == station_control.get("controlRunId"), "run list should expose the active immutable evaluation snapshot")
     station_analytics = get_json(client, "/api/controller/runs/%s/analytics" % station_control.get("controlRunId"))["analytics"]
     assert_true((station_analytics.get("run") or {}).get("etaSource") == "native", "station analytics should identify native ETA")
+    station_expected_buses = (station_analytics.get("run") or {}).get("expectedBusIds") or []
+    assert_true(station_expected_buses, "station analytics should expose the target bus set")
+    station_eta_impact = get_json(
+        client,
+        "/api/controller/runs/%s/eta-impact?busId=%s&checkpointKey=downstream_arrival"
+        % (station_control.get("controlRunId"), station_expected_buses[0]),
+    )["impact"]
+    assert_true(station_eta_impact.get("sceneId") == sumo_scene_id, "ETA impact should preserve the authoritative scene binding")
+    assert_true(station_eta_impact.get("busId") == station_expected_buses[0], "ETA impact should preserve the selected bus")
     station_manifest = get_json(client, "/api/computer/algorithms/station-priority-control/manifest")["manifest"]
     assert_true((station_manifest.get("evaluation") or {}).get("etaSource") == "native", "algorithm manifest should expose checkpoint evaluation metadata")
+    assert_true(
+        ((station_manifest.get("evaluation") or {}).get("punctuality") or {}).get("checkpointKey") == "downstream_arrival",
+        "station manifest should declare the dynamic punctuality target",
+    )
     invalid_experiment = post_json_error(
         client,
         "/api/controller/experiments",

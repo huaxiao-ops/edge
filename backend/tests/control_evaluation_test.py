@@ -30,7 +30,17 @@ def loads(value, fallback):
 def manifest(key: str, source: str):
     return {
         "version": "1.0.0",
-        "evaluation": {"etaSource": source, "checkpointVersion": "%s-v1" % key},
+        "evaluation": {
+            "etaSource": source,
+            "checkpointVersion": "%s-v1" % key,
+            "punctuality": {
+                "checkpointKey": "downstream_arrival",
+                "mode": "headway-band",
+                "minimumParameter": "onTimeMinS",
+                "maximumParameter": "onTimeMaxS",
+                "targetParameter": "targetHeadwayS",
+            } if key == "station" else {},
+        },
         "parameterFields": [{"key": "targetHeadwayS", "label": "目标车头时距", "unit": "秒"}],
     }
 
@@ -40,6 +50,23 @@ def main() -> None:
         database = PlatformDatabase(Path(temp) / "evaluation.sqlite3")
         with database.connect() as conn:
             conn.executescript(SQLITE_TELEMETRY_SCHEMA_SQL)
+            conn.execute(
+                """
+                CREATE TABLE control_runtime_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    task_id INTEGER NOT NULL,
+                    scene_id INTEGER,
+                    kind TEXT NOT NULL,
+                    sim_time_s REAL NOT NULL,
+                    entity_id TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(run_id, kind, sim_time_s, entity_id)
+                )
+                """
+            )
         manager = ControlEvaluationManager(database.connect, dumps, loads, lambda: int(time.time() * 1000))
         task = {"id": 7, "sceneId": 5, "algoKey": "station-priority-control"}
         for index in range(2):
@@ -48,7 +75,11 @@ def main() -> None:
                 run_id=run_id,
                 task=task,
                 manifest=manifest("station", "native"),
-                parameter_values={"targetHeadwayS": 180 + index * 10},
+                parameter_values={
+                    "onTimeMinS": 150,
+                    "onTimeMaxS": 210,
+                    "targetHeadwayS": 180 + index * 10,
+                },
                 parameter_preset="variant-%s" % index,
                 fingerprint="same-fingerprint",
                 expected_bus_ids=["bus-1"],
@@ -130,7 +161,7 @@ def main() -> None:
             run_id="interrupted-run",
             task=task,
             manifest=manifest("station", "native"),
-            parameter_values={"targetHeadwayS": 180},
+            parameter_values={"onTimeMinS": 150, "onTimeMaxS": 210, "targetHeadwayS": 180},
             parameter_preset="restart-test",
             fingerprint="same-fingerprint",
             expected_bus_ids=["bus-1"],
@@ -144,24 +175,82 @@ def main() -> None:
             run_id="sampling-run",
             task=task,
             manifest=manifest("station", "native"),
-            parameter_values={"targetHeadwayS": 180},
+            parameter_values={"onTimeMinS": 150, "onTimeMaxS": 210, "targetHeadwayS": 180},
             parameter_preset="sampling-test",
             fingerprint="same-fingerprint",
             expected_bus_ids=["bus-1"],
         )
-        for sim_time in (1, 2, 5):
+        for sim_time in (1, 2, 3, 5):
             manager.sample_station("sampling-run", {
                 "vehicles": [{"bus_id": "bus-1"}],
                 "logRows": {
                     "eta": [{
                         "bus_id": "bus-1", "sim_time_s": sim_time, "current_stage": "approach",
                         "eta_upstream_stop_arrival_s": 11, "eta_upstream_stop_departure_s": 22,
-                        "eta_stopline_s": 31, "eta_clearance_s": 36, "eta_j9_downstream_stop_s": 53,
+                        "eta_stopline_s": 31, "eta_clearance_s": 36, "eta_j9_downstream_stop_s": 330 - sim_time,
                     }],
-                    "decision": [{"bus_id": "bus-1", "sourceDecisionId": "same-decision"}],
+                    "headway": [{
+                        "rear_bus_id": "bus-1", "sim_time_s": sim_time,
+                        "front_reference_time_s": 100, "predicted_headway_s": 230 - sim_time,
+                        "predicted_status": "predicted_late",
+                    }],
+                    "command": [{
+                        "bus_id": "bus-1", "sim_time_s": sim_time,
+                        "source_decision_id": "same-decision", "command_id": "speed-command",
+                        "command_type": "SPEED_GUIDANCE" if sim_time == 2 else "MONITOR_ONLY",
+                    }],
                 },
             })
-        assert len(manager.analytics("sampling-run")["samples"]) == 10
+        sampling_analytics = manager.analytics("sampling-run")
+        assert len(sampling_analytics["samples"]) == 20
+        downstream_samples = [
+            row for row in sampling_analytics["samples"] if row["checkpointKey"] == "downstream_arrival"
+        ]
+        assert downstream_samples[0]["payload"]["targetMinArrivalSimTimeS"] == 250
+        assert downstream_samples[0]["payload"]["targetMaxArrivalSimTimeS"] == 310
+        assert downstream_samples[0]["payload"]["targetArrivalSimTimeS"] == 280
+        assert downstream_samples[0]["payload"]["punctualityStatus"] == "late"
+        now = int(time.time() * 1000)
+        with database.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO control_runtime_logs(
+                    run_id, task_id, scene_id, kind, sim_time_s, entity_id,
+                    payload_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "sampling-run", 7, 5, "command", 2, "bus-1",
+                    dumps({
+                        "bus_id": "bus-1", "source_decision_id": "same-decision",
+                        "command_id": "speed-command", "command_type": "SPEED_GUIDANCE",
+                        "status": "pending",
+                    }), now, now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO control_runtime_logs(
+                    run_id, task_id, scene_id, kind, sim_time_s, entity_id,
+                    payload_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "sampling-run", 7, 5, "execution", 2, "bus-1",
+                    dumps({
+                        "bus_id": "bus-1", "source_decision_id": "same-decision",
+                        "command_id": "speed-command", "command_type": "SPEED_GUIDANCE",
+                        "status": "accepted", "accepted": True,
+                    }), now + 1, now + 1,
+                ),
+            )
+        eta_impact = manager.eta_impact("sampling-run", "bus-1", "downstream_arrival")
+        assert eta_impact["samples"][0]["targetMinArrivalSimTimeS"] == 250
+        assert eta_impact["samples"][0]["deviationToBandS"] == 19
+        assert len(eta_impact["commandEvents"]) == 1
+        assert eta_impact["commandEvents"][0]["label"] == "速度引导"
+        assert eta_impact["commandEvents"][0]["executionStatus"] == "applied"
+        assert len(manager.eta_impact("sampling-run", "bus-1", "downstream_arrival", 2)["samples"]) == 2
         manager.recover_interrupted_runs()
 
         class Runtime:
@@ -175,7 +264,7 @@ def main() -> None:
         assert session.ctrl_cfg.fixed_extension_s == 12
         assert session.ctrl_cfg.late_speed_max_mps == 10
 
-    print(json.dumps({"ok": True, "comparisonRuns": 2, "parameterInjection": True, "restartRecovery": True, "fiveSecondSampling": True, "crossContextRehydration": True}))
+    print(json.dumps({"ok": True, "comparisonRuns": 2, "parameterInjection": True, "restartRecovery": True, "etaImpact": True, "commandBurstSampling": True, "crossContextRehydration": True}))
 
 
 if __name__ == "__main__":

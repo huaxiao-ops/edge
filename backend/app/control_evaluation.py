@@ -59,7 +59,10 @@ class EvaluationSession:
     eta_source: str
     checkpoint_version: str
     expected_bus_ids: set[str]
-    last_sample_bucket: Dict[str, int] = field(default_factory=dict)
+    parameters: Dict[str, Any] = field(default_factory=dict)
+    punctuality: Dict[str, Any] = field(default_factory=dict)
+    last_sample_bucket: Dict[str, tuple[int, int]] = field(default_factory=dict)
+    high_frequency_until_s: Dict[str, float] = field(default_factory=dict)
     last_semantic_state: Dict[str, tuple[str, str]] = field(default_factory=dict)
     seen_trigger_tokens: set[str] = field(default_factory=set)
     actuals: Dict[tuple[str, str], float] = field(default_factory=dict)
@@ -113,6 +116,7 @@ class ControlEvaluationManager:
         evaluation = manifest.get("evaluation") if isinstance(manifest.get("evaluation"), dict) else {}
         eta_source = str(evaluation.get("etaSource") or "none")
         checkpoint_version = str(evaluation.get("checkpointVersion") or "control-checkpoints-v1")
+        punctuality = dict(evaluation.get("punctuality") or {}) if isinstance(evaluation.get("punctuality"), dict) else {}
         fields = manifest.get("parameterFields") if isinstance(manifest.get("parameterFields"), list) else []
         metadata = [
             {
@@ -140,6 +144,8 @@ class ControlEvaluationManager:
             eta_source=eta_source,
             checkpoint_version=checkpoint_version,
             expected_bus_ids=expected,
+            parameters=dict(parameter_values),
+            punctuality=punctuality,
         )
         with self.lock:
             self.sessions[str(run_id)] = session
@@ -162,7 +168,7 @@ class ControlEvaluationManager:
                     str(experiment_id or "") or None, str(variant_id or "") or None,
                     str(parameter_preset or ""), self.json_dumps(dict(parameter_values)),
                     self.json_dumps(metadata), self.json_dumps(sorted(expected)),
-                    self.json_dumps({}), self.json_dumps({}), now, now, now,
+                    self.json_dumps({}), self.json_dumps({"punctuality": punctuality}), now, now, now,
                 ),
             )
 
@@ -198,6 +204,7 @@ class ControlEvaluationManager:
                 (run_id,),
             ).fetchall()
         expected = self.json_loads(row["expected_bus_ids_json"], [])
+        evidence = self.json_loads(row["evidence_json"], {})
         session = EvaluationSession(
             run_id=run_id,
             task_id=int(row["task_id"] or 0),
@@ -206,8 +213,10 @@ class ControlEvaluationManager:
             eta_source=str(row["eta_source"] or "none"),
             checkpoint_version=str(row["checkpoint_version"] or "control-checkpoints-v1"),
             expected_bus_ids={str(item) for item in expected or [] if str(item)},
+            parameters=dict(self.json_loads(row["parameter_json"], {})),
+            punctuality=dict(evidence.get("punctuality") or {}) if isinstance(evidence, dict) else {},
             last_sample_bucket={
-                str(item["bus_id"]): int(float(item["max_sim_time_s"] or 0) // SAMPLE_INTERVAL_S)
+                str(item["bus_id"]): (int(SAMPLE_INTERVAL_S), int(float(item["max_sim_time_s"] or 0) // SAMPLE_INTERVAL_S))
                 for item in sample_rows
             },
             actuals={
@@ -224,7 +233,32 @@ class ControlEvaluationManager:
             return
         log_rows = result.get("logRows") if isinstance(result.get("logRows"), dict) else {}
         eta_rows = [row for row in log_rows.get("eta") or [] if isinstance(row, dict)]
+        headway_rows = [row for row in log_rows.get("headway") or [] if isinstance(row, dict)]
+        command_rows = [
+            row for row in log_rows.get("command") or []
+            if isinstance(row, dict) and str(row.get("command_type") or row.get("commandType") or "").upper() != "MONITOR_ONLY"
+        ]
         vehicles = [row for row in result.get("vehicles") or [] if isinstance(row, dict)]
+        latest_headway_by_bus: Dict[str, Dict[str, Any]] = {}
+        for row in headway_rows:
+            bus_id = str(row.get("rear_bus_id") or row.get("bus_id") or row.get("busId") or "")
+            if not bus_id:
+                continue
+            previous = latest_headway_by_bus.get(bus_id)
+            if previous is None or (_number(row.get("sim_time_s")) or 0.0) >= (_number(previous.get("sim_time_s")) or 0.0):
+                latest_headway_by_bus[bus_id] = row
+        triggered_buses: set[str] = set()
+        for row in command_rows:
+            bus_id = self._control_row_bus_id(row)
+            sim_time = _number(row.get("sim_time_s") or row.get("simTimeS"))
+            token = self._control_trigger_token(row, bus_id)
+            if not bus_id or sim_time is None or token in session.seen_trigger_tokens:
+                continue
+            session.seen_trigger_tokens.add(token)
+            session.high_frequency_until_s[bus_id] = max(
+                session.high_frequency_until_s.get(bus_id, 0.0), sim_time + 60.0,
+            )
+            triggered_buses.add(bus_id)
         actual_changed_buses: set[str] = set()
         for vehicle in vehicles:
             bus_id = str(vehicle.get("bus_id") or vehicle.get("busId") or "")
@@ -236,33 +270,33 @@ class ControlEvaluationManager:
                 if actual is not None:
                     if self._set_actual(session, bus_id, key, actual):
                         actual_changed_buses.add(bus_id)
-        trigger_rows = [
-            row for row in (list(log_rows.get("decision") or []) + list(log_rows.get("command") or []))
-            if isinstance(row, dict)
-        ]
         samples: List[Dict[str, Any]] = []
         for row in eta_rows:
             bus_id = str(row.get("bus_id") or row.get("busId") or "")
             sim_time = _number(row.get("sim_time_s") or row.get("simTimeS"))
             if not bus_id or sim_time is None:
                 continue
-            bucket = int(sim_time // SAMPLE_INTERVAL_S)
+            sample_interval = 1.0 if sim_time <= session.high_frequency_until_s.get(bus_id, -1.0) else SAMPLE_INTERVAL_S
+            bucket_key = (int(sample_interval), int(sim_time // sample_interval))
             stage = str(row.get("current_stage") or row.get("stage") or "")
             classification = str(row.get("classification") or row.get("predicted_status") or "")
             semantic_state = (stage, classification)
             semantic_changed = session.last_semantic_state.get(bus_id) not in {None, semantic_state}
             session.last_semantic_state[bus_id] = semantic_state
-            new_trigger = self._consume_new_trigger(session, trigger_rows, bus_id)
-            immediate = bus_id in actual_changed_buses or semantic_changed or new_trigger
-            if not immediate and session.last_sample_bucket.get(bus_id) == bucket:
+            immediate = bus_id in actual_changed_buses or semantic_changed or bus_id in triggered_buses
+            if not immediate and session.last_sample_bucket.get(bus_id) == bucket_key:
                 continue
-            session.last_sample_bucket[bus_id] = bucket
+            session.last_sample_bucket[bus_id] = bucket_key
+            headway = latest_headway_by_bus.get(bus_id) or {}
             for key, _label, eta_field, _actual_field in STATION_CHECKPOINTS:
                 if (bus_id, key) in session.actuals:
                     continue
                 predicted = _number(row.get(eta_field))
                 if predicted is None:
                     continue
+                payload = {"confidence": row.get("confidence_level"), "source": row.get("prediction_source")}
+                if key == str(session.punctuality.get("checkpointKey") or ""):
+                    payload.update(self._station_punctuality_payload(session, headway, predicted))
                 samples.append({
                     "busId": bus_id,
                     "checkpointKey": key,
@@ -270,9 +304,74 @@ class ControlEvaluationManager:
                     "predictedArrivalSimTimeS": predicted,
                     "predictionSource": "native",
                     "stage": stage,
-                    "payload": {"confidence": row.get("confidence_level"), "source": row.get("prediction_source")},
+                    "payload": payload,
                 })
         self._persist_samples(session, samples)
+
+    @staticmethod
+    def _control_row_bus_id(row: Mapping[str, Any]) -> str:
+        return str(
+            row.get("bus_id") or row.get("busId") or row.get("rear_bus_id")
+            or row.get("vehicle_id") or row.get("vehicleId") or ""
+        )
+
+    @staticmethod
+    def _control_trigger_token(row: Mapping[str, Any], bus_id: str = "") -> str:
+        return str(
+            row.get("sourceDecisionId") or row.get("source_decision_id")
+            or row.get("decision_id") or row.get("decisionId")
+            or row.get("commandId") or row.get("command_id")
+            or "%s:%s:%s" % (
+                bus_id,
+                row.get("sim_time_s") or row.get("simTimeS") or "",
+                row.get("command_type") or row.get("commandType") or row.get("kind") or "",
+            )
+        )
+
+    @staticmethod
+    def _station_punctuality_payload(
+        session: EvaluationSession,
+        headway: Mapping[str, Any],
+        predicted_arrival_s: float,
+    ) -> Dict[str, Any]:
+        config = session.punctuality
+        front_reference_raw = headway.get("front_reference_time_s")
+        if front_reference_raw in (None, ""):
+            front_reference_raw = headway.get("frontReferenceTimeS")
+        front_reference = _number(front_reference_raw)
+        minimum = _number(session.parameters.get(str(config.get("minimumParameter") or "")))
+        maximum = _number(session.parameters.get(str(config.get("maximumParameter") or "")))
+        target = _number(session.parameters.get(str(config.get("targetParameter") or "")))
+        predicted_headway_raw = headway.get("predicted_headway_s")
+        if predicted_headway_raw in (None, ""):
+            predicted_headway_raw = headway.get("predictedHeadwayS")
+        predicted_headway = _number(predicted_headway_raw)
+        payload: Dict[str, Any] = {
+            "frontReferenceTimeS": front_reference,
+            "predictedHeadwayS": predicted_headway,
+        }
+        if front_reference is None or minimum is None or maximum is None or target is None:
+            return payload
+        target_min = front_reference + minimum
+        target_max = front_reference + maximum
+        target_arrival = front_reference + target
+        if predicted_arrival_s < target_min:
+            status = "early"
+            deviation = predicted_arrival_s - target_min
+        elif predicted_arrival_s > target_max:
+            status = "late"
+            deviation = predicted_arrival_s - target_max
+        else:
+            status = "on_time"
+            deviation = 0.0
+        payload.update({
+            "targetMinArrivalSimTimeS": target_min,
+            "targetMaxArrivalSimTimeS": target_max,
+            "targetArrivalSimTimeS": target_arrival,
+            "punctualityStatus": status,
+            "deviationToBandS": deviation,
+        })
+        return payload
 
     def sample_section(
         self,
@@ -321,14 +420,15 @@ class ControlEvaluationManager:
                 if pos >= 8.0:
                     self._set_actual(session, bus_id, "downstream_evaluation", sim_time)
             bucket = int(sim_time // SAMPLE_INTERVAL_S)
+            bucket_key = (int(SAMPLE_INTERVAL_S), bucket)
             semantic_state = (edge, str(vehicle.get("laneId") or ""))
             semantic_changed = session.last_semantic_state.get(bus_id) not in {None, semantic_state}
             session.last_semantic_state[bus_id] = semantic_state
             control_rows = snapshot.get("control") if isinstance(snapshot.get("control"), list) else []
             new_trigger = self._consume_new_trigger(session, control_rows, bus_id)
-            if not semantic_changed and not new_trigger and session.last_sample_bucket.get(bus_id) == bucket:
+            if not semantic_changed and not new_trigger and session.last_sample_bucket.get(bus_id) == bucket_key:
                 continue
-            session.last_sample_bucket[bus_id] = bucket
+            session.last_sample_bucket[bus_id] = bucket_key
             remaining = self._section_remaining_distances(edge, pos, l255, l201)
             queue_delay = min(60.0, queue_count * 1.5)
             for checkpoint_key, distance in remaining.items():
@@ -638,6 +738,183 @@ class ControlEvaluationManager:
             "samples": [self._sample_row(item) for item in samples],
             "checkpointResults": [self._result_row(item) for item in results],
         }
+
+    def eta_impact(
+        self,
+        run_id: str,
+        bus_id: str,
+        checkpoint_key: str = "downstream_arrival",
+        since_sim_time_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        run_id = str(run_id or "")
+        bus_id = str(bus_id or "")
+        checkpoint_key = str(checkpoint_key or "downstream_arrival")
+        if not run_id or not bus_id:
+            raise ValueError("ETA 联动查询缺少运行 ID 或公交 ID。")
+        with self.connect() as conn:
+            run_row = conn.execute(
+                "SELECT * FROM control_run_evaluations WHERE run_id = ?", (run_id,),
+            ).fetchone()
+            if not run_row:
+                raise ValueError("控制运行评价不存在。")
+            if str(run_row["algorithm_key"] or "") != "station-priority-control":
+                raise ValueError("ETA 指令联动第一版仅支持进出站保障。")
+            sample_sql = """
+                SELECT * FROM control_checkpoint_samples
+                WHERE run_id = ? AND bus_id = ? AND checkpoint_key = ?
+            """
+            sample_params: List[Any] = [run_id, bus_id, checkpoint_key]
+            if since_sim_time_s is not None:
+                sample_sql += " AND sim_time_s > ?"
+                sample_params.append(float(since_sim_time_s))
+            sample_sql += " ORDER BY sim_time_s"
+            sample_rows = conn.execute(sample_sql, tuple(sample_params)).fetchall()
+            result_row = conn.execute(
+                """
+                SELECT * FROM control_checkpoint_results
+                WHERE run_id = ? AND bus_id = ? AND checkpoint_key = ?
+                """,
+                (run_id, bus_id, checkpoint_key),
+            ).fetchone()
+            log_rows = conn.execute(
+                """
+                SELECT id, kind, sim_time_s, entity_id, payload_json
+                FROM control_runtime_logs
+                WHERE run_id = ? AND kind IN ('command', 'execution', 'feedback')
+                ORDER BY sim_time_s, id
+                """,
+                (run_id,),
+            ).fetchall()
+        expected_bus_ids = self.json_loads(run_row["expected_bus_ids_json"], [])
+        if bus_id not in {str(item) for item in expected_bus_ids or []} and not sample_rows:
+            raise ValueError("当前公交不属于该控制运行。")
+        samples = []
+        for row in sample_rows:
+            normalized = self._sample_row(row)
+            payload = normalized.get("payload") if isinstance(normalized.get("payload"), dict) else {}
+            samples.append({
+                **normalized,
+                "frontReferenceTimeS": _number(payload.get("frontReferenceTimeS")),
+                "targetMinArrivalSimTimeS": _number(payload.get("targetMinArrivalSimTimeS")),
+                "targetMaxArrivalSimTimeS": _number(payload.get("targetMaxArrivalSimTimeS")),
+                "targetArrivalSimTimeS": _number(payload.get("targetArrivalSimTimeS")),
+                "predictedHeadwayS": _number(payload.get("predictedHeadwayS")),
+                "punctualityStatus": str(payload.get("punctualityStatus") or ""),
+                "deviationToBandS": _number(payload.get("deviationToBandS")),
+            })
+        return {
+            "runId": run_id,
+            "taskId": int(run_row["task_id"] or 0),
+            "sceneId": int(run_row["scene_id"] or 0),
+            "busId": bus_id,
+            "checkpointKey": checkpoint_key,
+            "etaSource": str(run_row["eta_source"] or "native"),
+            "samples": samples,
+            "commandEvents": self._eta_command_events(log_rows, bus_id),
+            "actualArrivalSimTimeS": float(result_row["actual_arrival_sim_time_s"]) if result_row else None,
+        }
+
+    def _eta_command_events(self, rows: Iterable[Mapping[str, Any]], bus_id: str) -> List[Dict[str, Any]]:
+        grouped: Dict[str, Dict[str, Any]] = {}
+        action_labels = {
+            "HOLD_AT_STOP": "驻站等待",
+            "HOLD_COMMAND": "驻站等待",
+            "hold": "驻站等待",
+            "SPEED_GUIDANCE": "速度引导",
+            "SPEED_GUIDANCE_COMMAND": "速度引导",
+            "LOW_SPEED_GUIDANCE": "低速引导",
+            "SIGNAL_PRIORITY_REQUEST": "绿灯延长",
+            "PRIORITY_EXTENSION": "绿灯延长",
+            "signal_request_only": "绿灯延长",
+        }
+        prepared: List[tuple[Mapping[str, Any], Dict[str, Any], str, str, str]] = []
+        source_bus_ids: Dict[str, str] = {}
+        command_bus_ids: Dict[str, str] = {}
+        for row in rows:
+            payload = self.json_loads(row["payload_json"], {})
+            if not isinstance(payload, dict):
+                continue
+            command_id = str(payload.get("command_id") or payload.get("commandId") or "")
+            source_decision_id = str(
+                payload.get("source_decision_id") or payload.get("sourceDecisionId")
+                or payload.get("decision_id") or payload.get("decisionId") or ""
+            )
+            row_bus_id = self._control_row_bus_id(payload)
+            if not row_bus_id and str(row["kind"] or "") == "command":
+                row_bus_id = str(row["entity_id"] or "")
+            if row_bus_id:
+                if source_decision_id:
+                    source_bus_ids[source_decision_id] = row_bus_id
+                if command_id:
+                    command_bus_ids[command_id] = row_bus_id
+            prepared.append((row, payload, row_bus_id, command_id, source_decision_id))
+        for row, payload, row_bus_id, command_id, source_decision_id in prepared:
+            row_bus_id = row_bus_id or source_bus_ids.get(source_decision_id, "") or command_bus_ids.get(command_id, "")
+            if row_bus_id != bus_id:
+                continue
+            action = str(
+                payload.get("command_type") or payload.get("commandType")
+                or payload.get("control_action") or payload.get("actionType") or ""
+            )
+            if action.upper() == "MONITOR_ONLY":
+                continue
+            group_key = source_decision_id or command_id or "%s:%s" % (row["sim_time_s"], action)
+            event = grouped.setdefault(group_key, {
+                "sourceDecisionId": source_decision_id,
+                "commandIds": [],
+                "triggerSimTimeS": float(row["sim_time_s"] or 0.0),
+                "executionSimTimeS": None,
+                "kinds": [],
+                "labels": [],
+                "statuses": [],
+                "acceptedValues": [],
+            })
+            event["triggerSimTimeS"] = min(event["triggerSimTimeS"], float(row["sim_time_s"] or 0.0))
+            kind = str(row["kind"] or "")
+            if kind in {"execution", "feedback"}:
+                event["executionSimTimeS"] = float(row["sim_time_s"] or 0.0) if event["executionSimTimeS"] is None else min(
+                    event["executionSimTimeS"], float(row["sim_time_s"] or 0.0),
+                )
+            if command_id and command_id not in event["commandIds"]:
+                event["commandIds"].append(command_id)
+            if kind and kind not in event["kinds"]:
+                event["kinds"].append(kind)
+            label = action_labels.get(action, action) if action else ""
+            if label and label not in event["labels"]:
+                event["labels"].append(label)
+            status = str(payload.get("execution_status") or payload.get("status") or "")
+            if status:
+                event["statuses"].append(status)
+            accepted = payload.get("accepted_flag", payload.get("accepted"))
+            if accepted is not None:
+                event["acceptedValues"].append(self._optional_bool(accepted))
+        result: List[Dict[str, Any]] = []
+        for event in grouped.values():
+            statuses = {str(item).lower() for item in event.pop("statuses")}
+            accepted_values = event.pop("acceptedValues")
+            if False in accepted_values or statuses.intersection({"rejected", "failed", "stub_not_sent"}):
+                execution_status = "rejected"
+                accepted: Optional[bool] = False
+            elif True in accepted_values or statuses.intersection({"accepted", "accepted_pending", "applied", "done", "assumed_accepted"}):
+                execution_status = "applied"
+                accepted = True
+            else:
+                execution_status = "pending"
+                accepted = None
+            labels = event.pop("labels")
+            result.append({
+                **event,
+                "label": " + ".join(labels) if labels else "控制指令",
+                "executionStatus": execution_status,
+                "accepted": accepted,
+            })
+        return sorted(result, key=lambda item: float(item.get("triggerSimTimeS") or 0.0))
+
+    @staticmethod
+    def _optional_bool(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "accepted", "applied", "done"}
+        return bool(value)
 
     def comparison(self, run_ids: Iterable[str], reference_run_id: str) -> Dict[str, Any]:
         unique = list(dict.fromkeys(str(item) for item in run_ids if str(item)))

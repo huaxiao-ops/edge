@@ -186,6 +186,13 @@ export interface ControlEvaluationManifest {
   checkpointVersion: string
   etaSource: 'native' | 'platform-evaluator' | 'none'
   primaryMetric: string
+  punctuality?: {
+    checkpointKey: string
+    mode: 'headway-band'
+    minimumParameter: string
+    maximumParameter: string
+    targetParameter: string
+  }
   checkpoints: Array<{ key: string; label: string }>
   metrics: Array<{ key: string; label: string; direction: 'minimize' | 'maximize'; unit: string }>
 }
@@ -226,6 +233,39 @@ export interface ControlRunAnalytics {
   run: ControlRunEvaluation
   samples: ControlCheckpointSample[]
   checkpointResults: ControlCheckpointResult[]
+}
+
+export interface ControlEtaImpactSample extends ControlCheckpointSample {
+  frontReferenceTimeS: number | null
+  targetMinArrivalSimTimeS: number | null
+  targetMaxArrivalSimTimeS: number | null
+  targetArrivalSimTimeS: number | null
+  predictedHeadwayS: number | null
+  punctualityStatus: 'early' | 'on_time' | 'late' | ''
+  deviationToBandS: number | null
+}
+
+export interface ControlEtaCommandEvent {
+  sourceDecisionId: string
+  commandIds: string[]
+  triggerSimTimeS: number
+  executionSimTimeS: number | null
+  kinds: string[]
+  label: string
+  executionStatus: 'pending' | 'applied' | 'rejected'
+  accepted: boolean | null
+}
+
+export interface ControlEtaImpact {
+  runId: string
+  taskId: number
+  sceneId: number
+  busId: string
+  checkpointKey: string
+  etaSource: string
+  samples: ControlEtaImpactSample[]
+  commandEvents: ControlEtaCommandEvent[]
+  actualArrivalSimTimeS: number | null
 }
 
 export interface ControlComparison {
@@ -1073,6 +1113,12 @@ interface ControlAnalyticsEnvelope {
   error?: string
 }
 
+interface ControlEtaImpactEnvelope {
+  ok: boolean
+  impact?: ControlEtaImpact
+  error?: string
+}
+
 interface ControlComparisonEnvelope {
   ok: boolean
   comparison?: ControlComparison
@@ -1493,6 +1539,29 @@ export async function fetchControlRunAnalytics(runId: string) {
     throw new Error(payload?.error || `控制运行评价读取失败: ${response.status}`)
   }
   return payload.analytics
+}
+
+export async function fetchControlEtaImpact(input: {
+  runId: string
+  busId: string
+  checkpointKey?: string
+  since?: number
+  signal?: AbortSignal
+}) {
+  const params = new URLSearchParams({
+    busId: input.busId,
+    checkpointKey: input.checkpointKey || 'downstream_arrival',
+  })
+  if (typeof input.since === 'number' && Number.isFinite(input.since)) params.set('since', String(input.since))
+  const response = await apiFetch(`/api/controller/runs/${encodeURIComponent(input.runId)}/eta-impact?${params}`, {
+    dedupeKey: `GET /api/controller/runs/${input.runId}/eta-impact/${input.busId}`,
+    signal: input.signal,
+  })
+  const payload = (await response.json().catch(() => null)) as ControlEtaImpactEnvelope | null
+  if (!response.ok || !payload?.ok || !payload.impact) {
+    throw new Error(payload?.error || `控制指令 ETA 联动读取失败: ${response.status}`)
+  }
+  return payload.impact
 }
 
 export async function fetchControlComparison(runIds: string[], referenceRunId: string) {

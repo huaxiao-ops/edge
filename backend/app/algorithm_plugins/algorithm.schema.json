@@ -119,6 +119,18 @@
         "checkpointVersion": {"type": "string", "minLength": 1},
         "etaSource": {"enum": ["native", "platform-evaluator", "none"]},
         "primaryMetric": {"type": "string"},
+        "punctuality": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["checkpointKey", "mode", "minimumParameter", "maximumParameter", "targetParameter"],
+          "properties": {
+            "checkpointKey": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+            "mode": {"enum": ["headway-band"]},
+            "minimumParameter": {"type": "string", "minLength": 1},
+            "maximumParameter": {"type": "string", "minLength": 1},
+            "targetParameter": {"type": "string", "minLength": 1}
+          }
+        },
         "checkpoints": {
           "type": "array",
           "minItems": 1,

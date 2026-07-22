@@ -4715,6 +4715,20 @@ class PlatformStore:
     def control_run_analytics(self, run_id: str) -> Dict[str, Any]:
         return self.control_evaluations.analytics(run_id)
 
+    def control_run_eta_impact(
+        self,
+        run_id: str,
+        bus_id: str,
+        checkpoint_key: str = "downstream_arrival",
+        since_sim_time_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        return self.control_evaluations.eta_impact(
+            run_id,
+            bus_id,
+            checkpoint_key,
+            since_sim_time_s,
+        )
+
     def control_comparison_view(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         run_ids = payload.get("runIds") if isinstance(payload.get("runIds"), list) else []
         reference_run_id = str(payload.get("referenceRunId") or "")

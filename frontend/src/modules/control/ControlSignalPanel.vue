@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type {
   ControlEffectCandidate,
   ControlTaskFeature,
@@ -11,6 +11,7 @@ import type {
   StationControlEffectRow,
   StationControlSummary,
 } from '../../lib/controlApi'
+import ControlEtaImpactChart from './ControlEtaImpactChart.vue'
 
 const props = defineProps<{
   feature: ControlTaskFeature
@@ -29,6 +30,8 @@ const props = defineProps<{
   sectionControl?: SectionControlSummary | null
   activeCue?: ControlVisualCue | null
   taskId?: number | null
+  runId?: string
+  running?: boolean
   baselineBusy?: boolean
 }>()
 
@@ -50,6 +53,47 @@ const allEffectRows = computed(() => props.stationControl?.allEffects ?? [])
 const stationCommandRows = computed(() => {
   if (stationResultScope.value === 'all' && allCommandRows.value.length) return allCommandRows.value
   return props.stationControl?.commands ?? props.commandRows
+})
+const selectedEtaBusId = ref('')
+const selectedEtaCommandKey = ref('')
+const selectedEtaRunId = ref('')
+const stationEtaBusOptions = computed(() => {
+  const values = new Set<string>()
+  stationCommandRows.value.forEach((row) => row.busId && values.add(row.busId))
+  classificationGroups.value.forEach((group) => group.rows.forEach((row) => row.busId && values.add(row.busId)))
+  return [...values]
+})
+
+function etaCommandKey(row: StationControlCommandRow) {
+  return row.sourceDecisionId || row.commandId
+}
+
+function selectEtaCommand(row: StationControlCommandRow) {
+  selectedEtaBusId.value = row.busId
+  selectedEtaCommandKey.value = etaCommandKey(row)
+}
+
+watch(
+  () => [props.runId, stationEtaBusOptions.value.join('|'), stationCommandRows.value.map(etaCommandKey).join('|')],
+  () => {
+    if (selectedEtaRunId.value !== (props.runId || '')) {
+      selectedEtaRunId.value = props.runId || ''
+      const latestCommand = stationCommandRows.value[stationCommandRows.value.length - 1]
+      selectedEtaBusId.value = latestCommand?.busId || stationEtaBusOptions.value[0] || ''
+      selectedEtaCommandKey.value = latestCommand ? etaCommandKey(latestCommand) : ''
+    } else if (!stationEtaBusOptions.value.includes(selectedEtaBusId.value)) {
+      const latestCommand = stationCommandRows.value[stationCommandRows.value.length - 1]
+      selectedEtaBusId.value = latestCommand?.busId || stationEtaBusOptions.value[0] || ''
+      selectedEtaCommandKey.value = latestCommand ? etaCommandKey(latestCommand) : ''
+    }
+  },
+  { immediate: true },
+)
+
+watch(() => props.activeCue, (cue) => {
+  if (!cue?.busId) return
+  selectedEtaBusId.value = cue.busId
+  selectedEtaCommandKey.value = cue.sourceDecisionId || cue.commandId
 })
 const stationEffectRows = computed(() => {
   if (stationResultScope.value === 'all' && allEffectRows.value.length) return allEffectRows.value
@@ -428,6 +472,16 @@ function isActiveBus(value?: string) {
             @click="toggleSection('station-commands')"
           >{{ isSectionCollapsed('station-commands') ? '▸' : '▾' }}</button>
         </div>
+        <ControlEtaImpactChart
+          :run-id="runId || ''"
+          :bus-id="selectedEtaBusId"
+          :bus-options="stationEtaBusOptions"
+          :selected-command-key="selectedEtaCommandKey"
+          :active-cue="activeCue"
+          :running="running"
+          @select-bus="selectedEtaBusId = $event"
+          @select-command="selectedEtaCommandKey = $event"
+        />
         <div v-if="stationCommandRows.length" class="table-wrap station-control-table">
           <table class="data-table">
             <thead>
@@ -442,7 +496,11 @@ function isActiveBus(value?: string) {
               <tr
                 v-for="row in stationCommandRows"
                 :key="row.commandId"
-                :class="{ 'control-command-flash': isActiveCommand(row) }"
+                :class="{
+                  'control-command-flash': isActiveCommand(row),
+                  'control-command-selected': etaCommandKey(row) === selectedEtaCommandKey,
+                }"
+                @click="selectEtaCommand(row)"
               >
                 <td><span class="control-candidate-id">{{ row.busId }}</span></td>
                 <td>

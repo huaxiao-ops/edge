@@ -214,6 +214,18 @@ def register_control_routes(
             return error(str(exc), 404)
         return ok(analytics=analytics)
 
+    @bp.get("/api/controller/runs/<path:run_id>/eta-impact")
+    def controller_run_eta_impact(run_id: str):
+        bus_id = str(request.args.get("busId") or "")
+        checkpoint_key = str(request.args.get("checkpointKey") or "downstream_arrival")
+        since_raw = request.args.get("since")
+        try:
+            since = float(since_raw) if since_raw not in (None, "") else None
+            impact = store.control_run_eta_impact(run_id, bus_id, checkpoint_key, since)
+        except ValueError as exc:
+            return error(str(exc), 400)
+        return ok(impact=impact)
+
     @bp.post("/api/controller/comparisons/view")
     def controller_comparison_view():
         payload = request.get_json(silent=True) or {}

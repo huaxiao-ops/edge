@@ -181,6 +181,13 @@
     "checkpointVersion": "station-v3_03-five-stage-v1",
     "etaSource": "native",
     "primaryMetric": "etaMaeS",
+    "punctuality": {
+      "checkpointKey": "downstream_arrival",
+      "mode": "headway-band",
+      "minimumParameter": "onTimeMinS",
+      "maximumParameter": "onTimeMaxS",
+      "targetParameter": "targetHeadwayS"
+    },
     "checkpoints": [
       {"key": "upstream_arrival", "label": "上游站到达"},
       {"key": "upstream_departure", "label": "上游站离开"},
