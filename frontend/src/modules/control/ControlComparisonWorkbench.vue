@@ -7,10 +7,12 @@ import {
   fetchControlAlgorithmManifest,
   fetchControlComparison,
   fetchControlExperiments,
+  fetchControlRunAnalytics,
   fetchControlTaskRuns,
   type ControlComparison,
   type ControlAlgorithmManifest,
   type ControlExperiment,
+  type ControlRunAnalytics,
   type ControlRunEvaluation,
 } from '../../lib/controlApi'
 
@@ -25,6 +27,9 @@ const runs = ref<ControlRunEvaluation[]>([])
 const selectedRunIds = ref<string[]>([])
 const referenceRunId = ref('')
 const comparison = ref<ControlComparison | null>(null)
+const previewAnalytics = ref<ControlRunAnalytics | null>(null)
+const previewLoading = ref(false)
+const previewRequestId = ref(0)
 const selectedBusId = ref('')
 const metricKey = ref<'maeS' | 'p90AbsErrorS' | 'biasS' | 'coverage'>('maeS')
 const showExperiment = ref(false)
@@ -138,9 +143,38 @@ const comparisonMetricRows = computed(() => {
   })
 })
 const matrixColumns = computed(() => `minmax(170px, 1.3fr) repeat(${Math.max(1, comparison.value?.runs.length ?? 1)}, minmax(120px, 1fr))`)
+const previewCheckpointRows = computed(() => {
+  const analytics = previewAnalytics.value
+  if (!analytics) return []
+  const grouped = new Map<string, typeof analytics.samples>()
+  analytics.samples.forEach((sample) => {
+    const rows = grouped.get(sample.checkpointKey) ?? []
+    rows.push(sample)
+    grouped.set(sample.checkpointKey, rows)
+  })
+  return [...grouped].map(([checkpointKey, samples]) => {
+    const latest = [...samples].sort((left, right) => right.simTimeS - left.simTimeS)[0]
+    return {
+      checkpointKey,
+      sampleCount: samples.length,
+      busCount: new Set(samples.map((sample) => sample.busId)).size,
+      latestSimTimeS: latest.simTimeS,
+      latestPredictionS: latest.predictedArrivalSimTimeS,
+      remainingS: latest.predictedArrivalSimTimeS == null
+        ? null
+        : Math.max(0, latest.predictedArrivalSimTimeS - latest.simTimeS),
+    }
+  })
+})
 
 function runLabel(run: ControlRunEvaluation) {
-  const suffix = run.complete ? '完整' : `进行中 ${run.metrics.completedBusCount ?? 0}/${run.metrics.expectedBusCount ?? 0}`
+  const labels: Record<string, string> = {
+    running: '进行中', interrupted: '已中断', stopped: '已停止', error: '失败', cancelled: '已取消',
+  }
+  const progress = run.status === 'running'
+    ? ` · ${run.metrics.completedBusCount ?? 0}/${run.metrics.expectedBusCount ?? run.expectedBusIds.length}`
+    : ''
+  const suffix = run.complete ? '完整' : `${labels[run.status] ?? run.status}${progress}`
   return `${run.parameterPreset || run.runId.slice(-10)} · ${suffix}`
 }
 
@@ -186,11 +220,13 @@ function colorFor(index: number) {
 async function loadRuns() {
   if (!props.task?.id) {
     runs.value = []
+    previewAnalytics.value = null
     return
   }
   loading.value = true
   error.value = ''
   comparison.value = null
+  previewAnalytics.value = null
   try {
     algorithmManifest.value = await fetchControlAlgorithmManifest(props.task.algoKey)
     const taskIds = compatibleTaskOptions.value.map((task) => task.id)
@@ -202,10 +238,29 @@ async function loadRuns() {
     selectedRunIds.value = defaults
     referenceRunId.value = defaults[0] ?? ''
     initializeVariants()
+    const livePreview = previewRuns.value.find((run) => run.status === 'running') ?? previewRuns.value[0]
+    if (livePreview) await openPreview(livePreview)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '运行列表读取失败。'
   } finally {
     loading.value = false
+  }
+}
+
+async function openPreview(run: ControlRunEvaluation) {
+  const requestId = ++previewRequestId.value
+  previewLoading.value = true
+  error.value = ''
+  comparison.value = null
+  try {
+    const analytics = await fetchControlRunAnalytics(run.runId)
+    if (requestId === previewRequestId.value) previewAnalytics.value = analytics
+  } catch (cause) {
+    if (requestId === previewRequestId.value) {
+      error.value = cause instanceof Error ? cause.message : '趋势预览读取失败。'
+    }
+  } finally {
+    if (requestId === previewRequestId.value) previewLoading.value = false
   }
 }
 
@@ -365,7 +420,16 @@ onMounted(loadRuns)
           <span>{{ runLabel(run) }}</span><small>{{ run.algorithmVersion }} · {{ new Date(run.startedAt).toLocaleString() }}</small>
         </button>
         <div v-if="previewRuns.length" class="aside-title preview"><strong>趋势预览</strong><span>不排名</span></div>
-        <div v-for="run in previewRuns.slice(0, 3)" :key="run.runId" class="run-preview">{{ runLabel(run) }}</div>
+        <button
+          v-for="run in previewRuns.slice(0, 5)"
+          :key="run.runId"
+          type="button"
+          class="run-preview"
+          :class="{ selected: previewAnalytics?.run.runId === run.runId }"
+          @click="openPreview(run)"
+        >
+          <span>{{ runLabel(run) }}</span><small>{{ new Date(run.startedAt).toLocaleString() }}</small>
+        </button>
         <label class="reference-select">参考运行
           <select v-model="referenceRunId"><option v-for="run in selectedRuns" :key="run.runId" :value="run.runId">{{ runLabel(run) }}</option></select>
         </label>
@@ -373,7 +437,31 @@ onMounted(loadRuns)
       </aside>
 
       <main class="comparison-main">
-        <div v-if="!comparison" class="comparison-empty">
+        <section v-if="!comparison && previewAnalytics" class="comparison-section preview-panel">
+          <header>
+            <div>
+              <strong>当前运行 ETA 趋势</strong>
+              <span>{{ previewAnalytics.run.etaSource === 'platform-evaluator' ? '平台独立评价，不参与算法决策' : '算法原生 ETA' }}</span>
+            </div>
+            <b>{{ previewLoading ? '刷新中' : `仿真 ${Math.max(0, ...previewAnalytics.samples.map((row) => row.simTimeS)).toFixed(1)}s` }}</b>
+          </header>
+          <div class="preview-summary">
+            <article><span>ETA 样本</span><strong>{{ previewAnalytics.samples.length }}</strong></article>
+            <article><span>已锁定 checkpoint</span><strong>{{ previewAnalytics.checkpointResults.length }}</strong></article>
+            <article><span>涉及公交</span><strong>{{ new Set(previewAnalytics.samples.map((row) => row.busId)).size }}</strong></article>
+            <article><span>运行状态</span><strong>{{ runLabel(previewAnalytics.run).split(' · ').slice(-1)[0] }}</strong></article>
+          </div>
+          <div v-if="previewCheckpointRows.length" class="preview-checkpoints">
+            <article v-for="row in previewCheckpointRows" :key="row.checkpointKey">
+              <div><strong>{{ checkpointLabelMap.get(row.checkpointKey) || row.checkpointKey }}</strong><span>{{ row.busCount }} 辆 · {{ row.sampleCount }} 次预测</span></div>
+              <b>{{ row.remainingS == null ? '-' : `最新预计还需 ${row.remainingS.toFixed(1)}s` }}</b>
+              <i><span :style="{ width: `${Math.min(100, Math.max(3, row.sampleCount * 4))}%` }"></span></i>
+            </article>
+          </div>
+          <div v-else class="preview-waiting">目标公交尚未进入首个评价 checkpoint，运行继续后会自动出现 ETA 趋势。</div>
+        </section>
+
+        <div v-else-if="!comparison" class="comparison-empty">
           <strong>{{ loading ? '正在读取评价数据' : '选择 2-4 个完整运行' }}</strong>
           <span>运行必须属于同场景、同算法版本、同 SUMO 指纹和同 checkpoint 定义。</span>
         </div>
@@ -499,11 +587,12 @@ button { padding: 0 10px; cursor: pointer; } button:disabled { cursor: not-allow
 .comparison-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 260px) 1fr; gap: 10px; }
 .run-selector { min-height: 0; overflow: auto; padding: 8px; border: 1px solid #17465b; background: #071e2c; }
 .aside-title { display: flex; justify-content: space-between; padding: 7px 4px; color: #9ddbe8; }.aside-title.preview { margin-top: 8px; border-top: 1px solid #17465b; }
-.run-option { width: 100%; height: auto; padding: 8px; margin-bottom: 6px; text-align: left; display: flex; flex-direction: column; gap: 4px; }.run-option.selected { border-color: #28c9d8; background: #0c4157; }.run-option small, .run-preview { color: #759cac; font-size: 10px; }.run-preview { padding: 6px; }
+.run-option { width: 100%; height: auto; padding: 8px; margin-bottom: 6px; text-align: left; display: flex; flex-direction: column; gap: 4px; }.run-option.selected { border-color: #28c9d8; background: #0c4157; }.run-option small, .run-preview { color: #759cac; font-size: 10px; }.run-preview { width: 100%; height: auto; margin-bottom: 5px; padding: 7px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; }.run-preview.selected { color: #d8f8ff; border-color: #28c9d8; background: #0b3548; }.run-preview small { color: #658b9b; }
 .reference-select { display: grid; gap: 5px; margin-top: 12px; font-size: 11px; }.compare-button { width: 100%; margin-top: 8px; color: #00181f; font-weight: 700; background: #36c8d8; }
 .comparison-main { min-width: 0; min-height: 0; overflow: auto; display: grid; align-content: start; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .comparison-empty { grid-column: 1 / -1; min-height: 260px; display: grid; place-content: center; gap: 8px; text-align: center; border: 1px dashed #275568; color: #78a4b6; }.comparison-empty strong { color: #dcebf3; }
 .comparison-section { min-width: 0; border: 1px solid #1b5268; background: #092332; }.comparison-section > header { min-height: 38px; padding: 0 10px; border-bottom: 1px solid #1b5268; background: #0c3042; }
+.preview-panel { grid-column: 1 / -1; }.preview-panel > header b { color: #8fbbc9; font-size: 10px; }.preview-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 8px; padding: 10px; }.preview-summary article { padding: 10px; border-left: 3px solid #25b7c9; background: #071d2a; }.preview-summary span { display: block; color: #769eae; font-size: 10px; }.preview-summary strong { display: block; margin-top: 4px; color: #effbff; font-size: 17px; }.preview-checkpoints { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; padding: 0 10px 10px; }.preview-checkpoints article { padding: 9px; background: #061b28; }.preview-checkpoints article > div { display: flex; justify-content: space-between; gap: 8px; }.preview-checkpoints span, .preview-checkpoints b { color: #759cab; font-size: 10px; }.preview-checkpoints b { display: block; margin: 7px 0; color: #b9e8ef; }.preview-checkpoints i { display: block; height: 5px; background: #123443; }.preview-checkpoints i span { display: block; height: 100%; background: #29c9b0; }.preview-waiting { padding: 28px; text-align: center; color: #789dab; }
 .parameter-matrix, .metric-heatmap, .eta-chart { grid-column: 1 / -1; }.matrix-table, .heat-table { overflow: auto; }.matrix-row, .heat-row { display: grid; grid-template-columns: minmax(170px, 1.3fr) repeat(4, minmax(120px, 1fr)); border-bottom: 1px solid #133c4d; }.matrix-row > *, .heat-row > * { padding: 7px 9px; border-right: 1px solid #133c4d; }.matrix-header, .heat-header { color: #9ad8e5; background: #061b28; }.matrix-row .changed { color: #ffd16d; background: #3c3218; }.heat-row > span:not(:first-child) { display: flex; justify-content: space-between; gap: 6px; }.heat-row .best { color: #b9f4dc; background: #123e35; }.heat-row .reference { box-shadow: inset 0 0 0 1px #3f8399; }.heat-row small { color: #82a9b8; }
 .checkpoint-chart { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; padding: 10px; }.checkpoint-chart article { padding: 8px; background: #061b28; }.checkpoint-chart article > strong { display: block; margin-bottom: 7px; color: #a8dce8; }.metric-bar-row { display: grid; grid-template-columns: 100px 1fr 58px; align-items: center; gap: 7px; min-height: 24px; font-size: 10px; }.metric-bar-row i { display: block; min-width: 2px; height: 8px; }.metric-bar-row b { text-align: right; }
 .timeline-list { padding: 10px; display: grid; gap: 6px; background: #061b28; }.timeline-row { display: grid; grid-template-columns: 120px 1fr 58px; align-items: center; gap: 8px; font-size: 10px; }.timeline-row i { display: block; min-width: 2px; max-width: 100%; height: 7px; }.timeline-row b { text-align: right; }
