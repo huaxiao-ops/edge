@@ -332,15 +332,21 @@ class RedisRealtimeBus:
         # new data.  A persister restart must not strand the first-frame marker
         # behind an unacknowledged Stream entry.
         rows = self.client.xreadgroup(group, consumer, {stream: "0"}, count=count, block=1)
-        if not rows:
-            rows = self.client.xreadgroup(group, consumer, {stream: ">"}, count=count, block=block_ms)
-        values: List[tuple[str, Dict[str, Any]]] = []
-        for _, entries in rows or []:
-            for message_id, payload in entries:
-                encoded = str(payload.get("envelope") or "")
-                if encoded:
-                    values.append((str(message_id), decode_stream_envelope(encoded)))
-        return values
+
+        def decode_rows(source: Any) -> List[tuple[str, Dict[str, Any]]]:
+            values: List[tuple[str, Dict[str, Any]]] = []
+            for _, entries in source or []:
+                for message_id, payload in entries or []:
+                    encoded = str(payload.get("envelope") or "")
+                    if encoded:
+                        values.append((str(message_id), decode_stream_envelope(encoded)))
+            return values
+
+        values = decode_rows(rows)
+        if values:
+            return values
+        rows = self.client.xreadgroup(group, consumer, {stream: ">"}, count=count, block=block_ms)
+        return decode_rows(rows)
 
     def ack_persistence_frames(self, shard: int, group: str, message_ids: List[str]) -> None:
         if not message_ids:
