@@ -3,7 +3,29 @@ from __future__ import annotations
 import os
 import time
 
-from app.realtime_bus import HybridRealtimeBus, LatestFrameWorker, LocalRealtimeBus, SceneFanoutHub
+from app.realtime_bus import (
+    HybridRealtimeBus,
+    LatestFrameWorker,
+    LocalRealtimeBus,
+    SceneFanoutHub,
+    decode_stream_envelope,
+    encode_stream_envelope,
+)
+
+
+def test_control_stream_envelope_round_trip_and_compression() -> None:
+    envelope = {
+        "sceneId": 5,
+        "runId": "run-a",
+        "sequence": 12,
+        "vehicles": [
+            {"vehicleId": "background-%s" % index, "speedMps": 12.5, "laneId": "201_0"}
+            for index in range(1000)
+        ],
+    }
+    encoded = encode_stream_envelope(envelope)
+    assert decode_stream_envelope(encoded) == envelope
+    assert len(encoded) < len(str(envelope)) // 4
 
 
 def test_local_latest_and_single_slot_subscription() -> None:
@@ -99,6 +121,7 @@ def test_latest_frame_worker_coalesces_slow_writes() -> None:
 
 
 if __name__ == "__main__":
+    test_control_stream_envelope_round_trip_and_compression()
     test_local_latest_and_single_slot_subscription()
     test_scene_fanout_uses_one_upstream()
     test_command_epoch_expiry_and_idempotency()

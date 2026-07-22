@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import os
@@ -7,6 +8,7 @@ import queue
 import threading
 import time
 import uuid
+import zlib
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
@@ -17,6 +19,15 @@ def _now_ms() -> int:
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def encode_stream_envelope(value: Dict[str, Any]) -> str:
+    raw = _json(value).encode("utf-8")
+    return base64.b64encode(zlib.compress(raw, level=3)).decode("ascii")
+
+
+def decode_stream_envelope(value: str) -> Dict[str, Any]:
+    return json.loads(zlib.decompress(base64.b64decode(value)).decode("utf-8"))
 
 
 class RealtimeSubscription:
@@ -216,11 +227,12 @@ class RedisRealtimeBus:
     def publish_control_tick(self, envelope: Dict[str, Any]) -> None:
         scene_id = int(envelope.get("sceneId") or 0)
         raw = _json(envelope)
+        stream_envelope = encode_stream_envelope(envelope)
         pipe = self.client.pipeline(transaction=False)
         pipe.setex(f"{self.prefix}:scene:{scene_id}:control:latest", 10, raw)
         pipe.xadd(
             f"{self.prefix}:scene:{scene_id}:control:ticks",
-            {"envelope": raw},
+            {"encoding": "zlib+base64", "envelope": stream_envelope},
             maxlen=600,
             approximate=True,
         )
