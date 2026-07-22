@@ -7479,13 +7479,22 @@ button.task-card-main {
   content: '';
 }
 
-.runtime-stream-state.stale {
+.runtime-stream-state.delayed {
   color: #a75b29;
 }
 
-.runtime-stream-state.stale::before {
+.runtime-stream-state.delayed::before {
   background: #f29b4b;
   box-shadow: 0 0 0 3px rgba(242, 155, 75, 0.16);
+}
+
+.runtime-stream-state.interrupted {
+  color: #a93a48;
+}
+
+.runtime-stream-state.interrupted::before {
+  background: #d94b5c;
+  box-shadow: 0 0 0 3px rgba(217, 75, 92, 0.16);
 }
 
 .runtime-map-media {

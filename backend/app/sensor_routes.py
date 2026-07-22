@@ -34,6 +34,16 @@ def register_sensor_routes(
         except ValueError as exc:
             return error(str(exc), 409)
         control_task_id = request.args.get("controlTaskId")
+        control_stream_task_id: Optional[int] = None
+        if control_task_id not in (None, ""):
+            try:
+                candidate_task_id = int(control_task_id)
+                control_task = store.get_control_task(candidate_task_id)
+                if control_task and int(control_task.get("sceneId") or 0) == scene_id:
+                    control_stream_task_id = candidate_task_id
+                    store.latest_control_stream_summary(candidate_task_id)
+            except (TypeError, ValueError):
+                control_stream_task_id = None
         last_event_id = str(request.headers.get("Last-Event-ID") or "")
 
         def events():
@@ -47,14 +57,8 @@ def register_sensor_routes(
                         continue
                     payload = dict(frame)
                     payload["events"] = store.latest_sumo_station_events(scene_id, float(payload.get("simTimeS") or 0))
-                    if control_task_id not in (None, ""):
-                        try:
-                            runtime = store.get_runtime(int(control_task_id))
-                            latest = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
-                            summary = latest.get("summary") if isinstance(latest.get("summary"), dict) else {}
-                            payload["control"] = summary.get("sectionControl") or summary.get("stationControl") or {}
-                        except (TypeError, ValueError):
-                            payload["control"] = {}
+                    if control_stream_task_id is not None:
+                        payload["control"] = store.latest_control_stream_summary(control_stream_task_id)
                     event_id = str(payload.get("eventId") or "%s:%s" % (payload.get("runId") or "sumo", payload.get("sequence") or 0))
                     if event_id == delivered_event_id:
                         continue

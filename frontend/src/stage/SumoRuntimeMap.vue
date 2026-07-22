@@ -28,6 +28,8 @@ const BACKGROUND_VEHICLE_MIN_TRANSITION_MS = 100
 const BACKGROUND_VEHICLE_MAX_TRANSITION_MS = 1800
 const BACKGROUND_VEHICLE_RENDER_INTERVAL_MS = 1000 / 20
 const BACKGROUND_VEHICLE_VIEWPORT_PADDING_RATIO = 0.18
+const STREAM_DELAYED_AFTER_MS = 5000
+const STREAM_INTERRUPTED_AFTER_MS = 15000
 
 interface BackgroundVehicleTrack {
   vehicle: SumoRuntimeVehicle
@@ -65,6 +67,7 @@ const error = ref('')
 const mapReady = ref(false)
 const lastFrameAt = ref(0)
 const staleClock = ref(Date.now())
+const streamRecovering = ref(false)
 const speedRate = ref<1 | 2 | 4>(2)
 const speedRateBusy = ref(false)
 const signalCache = new Map<string, { signal: SumoRuntimeSignal; receivedAt: number }>()
@@ -82,12 +85,18 @@ let mapRenderRequestId = 0
 let lastMapRenderAttemptAt = 0
 let mapFetchController: AbortController | null = null
 let mapRetryTimer: number | null = null
+let eventSourceKey = ''
+let eventSourceGeneration = 0
 const MAP_RETRY_DELAYS_MS = [500, 1500, 3000]
 
 const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl))
-const streamStale = computed(() => props.running && lastFrameAt.value > 0 && staleClock.value - lastFrameAt.value > 1500)
+const streamAgeMs = computed(() => lastFrameAt.value > 0 ? Math.max(0, staleClock.value - lastFrameAt.value) : 0)
+const streamDelayed = computed(() => props.running && lastFrameAt.value > 0 && streamAgeMs.value > STREAM_DELAYED_AFTER_MS)
+const streamInterrupted = computed(() => props.running && lastFrameAt.value > 0 && streamAgeMs.value > STREAM_INTERRUPTED_AFTER_MS)
 const streamLabel = computed(() => {
-  if (streamStale.value) return '数据中断'
+  if (streamInterrupted.value) return '数据中断'
+  if (streamDelayed.value) return '数据延迟，控制已保持'
+  if (streamRecovering.value && !latestFrame.value) return '连接实时流'
   if (props.running && latestFrame.value) return 'TraCI 实时'
   if (props.running) return '连接实时流'
   return '静态配时预览'
@@ -1298,39 +1307,54 @@ async function setSpeedRate(value: 1 | 2 | 4) {
 }
 
 function openStream() {
-  closeStream()
-  if (!props.running || !props.sceneId || document.hidden) return
+  if (!props.running || !props.sceneId || document.hidden) {
+    closeStream()
+    return
+  }
   const params = new URLSearchParams()
   if (props.controlTaskId) params.set('controlTaskId', String(props.controlTaskId))
   const base = getMonitorApiBaseUrl()
   const url = `${base}/api/sensor/scenes/${props.sceneId}/runtime/stream?${params}`
+  const nextStreamKey = `${props.sceneId}:${props.controlTaskId ?? 0}`
+  if (eventSourceRef.value && eventSourceKey === nextStreamKey) return
+  closeStream()
+  const generation = eventSourceGeneration
+  const expectedSceneId = props.sceneId
   const source = new EventSource(url)
+  eventSourceKey = nextStreamKey
+  streamRecovering.value = false
   source.addEventListener('frame', (event) => {
+    if (generation !== eventSourceGeneration || source !== eventSourceRef.value) return
     try {
       const frame = JSON.parse((event as MessageEvent).data) as SumoRuntimeFrame
-      if (frame.sceneId !== props.sceneId) return
+      if (frame.sceneId !== expectedSceneId) return
       latestFrame.value = frame
       if ([1, 2, 4].includes(Number(frame.speedRate))) {
         speedRate.value = Number(frame.speedRate) as 1 | 2 | 4
       }
       lastFrameAt.value = Date.now()
       staleClock.value = lastFrameAt.value
+      streamRecovering.value = false
       error.value = ''
       updateRuntimeSources(frame)
       emit('frame', frame)
     } catch {
-      error.value = '实时帧解析失败'
+      streamRecovering.value = true
     }
   })
   source.onerror = () => {
-    if (props.running && !document.hidden) error.value = '实时连接恢复中'
+    if (generation !== eventSourceGeneration || source !== eventSourceRef.value) return
+    if (props.running && !document.hidden) streamRecovering.value = true
   }
   eventSourceRef.value = source
 }
 
 function closeStream() {
+  eventSourceGeneration += 1
   eventSourceRef.value?.close()
   eventSourceRef.value = null
+  eventSourceKey = ''
+  streamRecovering.value = false
 }
 
 function handleVisibility() {
@@ -1349,18 +1373,16 @@ function escapeHtml(value: string) {
 }
 
 watch(
-  [() => props.mapConfig?.webMap?.lanesUrl, () => props.sceneId, () => props.controlTaskId],
-  async ([, sceneId, controlTaskId], [, previousSceneId, previousControlTaskId]) => {
+  [() => props.mapConfig?.webMap?.lanesUrl, () => props.sceneId],
+  async ([, sceneId], [, previousSceneId]) => {
     const sceneChanged = sceneId !== previousSceneId
-    const taskChanged = controlTaskId !== previousControlTaskId
-    if (sceneChanged || taskChanged) {
+    if (sceneChanged) {
       resetBackgroundVehicles()
       latestFrame.value = null
       lastFrameAt.value = 0
       signalCache.clear()
       signalSourceFingerprint = ''
     }
-    closeStream()
     await nextTick()
     if (sceneChanged && mapRef.value && mapReady.value && !hasMap.value) {
       clearLayers(mapRef.value)
@@ -1369,12 +1391,17 @@ watch(
       initMap()
       await renderMap()
     }
-    await loadRuntimeSettings()
-    openStream()
   },
 )
 
-watch([() => props.running, () => props.controlTaskId], () => {
+watch([() => props.running, () => props.sceneId, () => props.controlTaskId], ([, sceneId, taskId], [, previousSceneId, previousTaskId]) => {
+  if (sceneId !== previousSceneId || taskId !== previousTaskId) {
+    resetBackgroundVehicles()
+    latestFrame.value = null
+    lastFrameAt.value = 0
+    signalCache.clear()
+    signalSourceFingerprint = ''
+  }
   if (!props.running) resetBackgroundVehicles()
   void loadRuntimeSettings()
   openStream()
@@ -1437,7 +1464,7 @@ onBeforeUnmount(() => {
           <button type="button" title="向右旋转 15 度" aria-label="向右旋转 15 度" @click="rotateMap(15)">↷</button>
         </div>
       </div>
-      <i :class="['runtime-stream-state', { stale: streamStale }]">{{ streamLabel }}</i>
+      <i :class="['runtime-stream-state', { delayed: streamDelayed && !streamInterrupted, interrupted: streamInterrupted }]">{{ streamLabel }}</i>
     </div>
     <div class="sense-visual-media control-simulation-media runtime-map-media">
       <div ref="containerRef" class="runtime-map-canvas"></div>

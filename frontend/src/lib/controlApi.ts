@@ -189,6 +189,11 @@ export interface SumoRuntimeFrame {
   simTimeS: number
   streamStatus: string
   speedRate?: number
+  runtimePerformance?: {
+    lastPersistDurationMs?: number
+    maxPersistDurationMs?: number
+    lastPublishGapMs?: number
+  }
   timestamp: number
   vehicles: SumoRuntimeVehicle[]
   signals: SumoRuntimeSignal[]

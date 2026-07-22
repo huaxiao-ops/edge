@@ -335,6 +335,10 @@ class SceneSumoRuntime:
         self.map_config = build_runtime_map_config(scene, repo_root, upload_root)
         self.speed_rate = SUMO_RUNTIME_DEFAULT_SPEED_RATE
         self.subscribed_vehicle_ids: set[str] = set()
+        self.last_persist_duration_ms = 0.0
+        self.max_persist_duration_ms = 0.0
+        self.last_publish_gap_ms = 0.0
+        self.last_publish_monotonic = 0.0
 
     def start(self) -> None:
         self.thread.start()
@@ -377,6 +381,10 @@ class SceneSumoRuntime:
             "speedRate": speed_rate,
             "allowedSpeedRates": list(SUMO_RUNTIME_SPEED_RATES),
             "running": self.thread.is_alive() and not self.stop_event.is_set(),
+            "subscriberCount": self.subscriber_count(),
+            "lastPersistDurationMs": round(self.last_persist_duration_ms, 3),
+            "maxPersistDurationMs": round(self.max_persist_duration_ms, 3),
+            "lastPublishGapMs": round(self.last_publish_gap_ms, 3),
         }
 
     def set_speed_rate(self, value: Any) -> Dict[str, Any]:
@@ -511,7 +519,16 @@ class SceneSumoRuntime:
         return result
 
     def _publish(self, frame: Dict[str, Any]) -> None:
+        published_at = time.monotonic()
         with self.lock:
+            if self.last_publish_monotonic:
+                self.last_publish_gap_ms = max(0.0, (published_at - self.last_publish_monotonic) * 1000.0)
+            self.last_publish_monotonic = published_at
+            frame["runtimePerformance"] = {
+                "lastPersistDurationMs": round(self.last_persist_duration_ms, 3),
+                "maxPersistDurationMs": round(self.max_persist_duration_ms, 3),
+                "lastPublishGapMs": round(self.last_publish_gap_ms, 3),
+            }
             self.latest_frame = frame
             subscribers = list(self.subscribers)
         for subscription in subscribers:
@@ -644,7 +661,14 @@ class SceneSumoRuntime:
                     last_persist_sim = sim_time
                     if frame is None:
                         frame = self._build_frame(connection, sequence)
-                    self.on_persist(frame)
+                    persist_started = time.monotonic()
+                    try:
+                        self.on_persist(frame)
+                    finally:
+                        persist_duration_ms = max(0.0, (time.monotonic() - persist_started) * 1000.0)
+                        with self.lock:
+                            self.last_persist_duration_ms = persist_duration_ms
+                            self.max_persist_duration_ms = max(self.max_persist_duration_ms, persist_duration_ms)
                 cycle_reason = _sumo_cycle_completion_reason(
                     target_vehicle_ids,
                     completed_target_vehicle_ids,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import csv
+import copy
 import os
 import re
 import shutil
@@ -167,6 +168,8 @@ class PlatformStore:
         self._sumo_station_presence: Dict[str, set[str]] = {}
         self._sumo_control_zone_presence: Dict[str, set[str]] = {}
         self._latest_sumo_station_events: Dict[int, List[Dict[str, Any]]] = {}
+        self._control_stream_cache_lock = threading.RLock()
+        self._control_stream_cache: Dict[int, Dict[str, Any]] = {}
         self._control_task_locks_guard = threading.RLock()
         self._control_task_locks: Dict[int, threading.RLock] = {}
         self.perception_engine = PerceptionEngine(static_root)
@@ -4153,6 +4156,28 @@ class PlatformStore:
             for item in self._latest_sumo_station_events.get(int(scene_id), [])
             if float(sim_time_s or 0) - float(item.get("simTimeS") or 0) <= 5.0
         ]
+
+    @staticmethod
+    def _control_stream_summary(runtime: Dict[str, Any]) -> Dict[str, Any]:
+        latest = runtime.get("latestFrame") if isinstance(runtime.get("latestFrame"), dict) else {}
+        summary = latest.get("summary") if isinstance(latest.get("summary"), dict) else {}
+        control = summary.get("sectionControl") or summary.get("stationControl") or {}
+        return dict(control) if isinstance(control, dict) else {}
+
+    def latest_control_stream_summary(self, task_id: int) -> Dict[str, Any]:
+        """Return the latest control overlay without querying PostgreSQL per SSE frame."""
+        task_id = int(task_id or 0)
+        if not task_id:
+            return {}
+        with self._control_stream_cache_lock:
+            cached = self._control_stream_cache.get(task_id)
+        if cached is not None:
+            return copy.deepcopy(cached)
+        runtime = self.get_runtime(task_id)
+        summary = self._control_stream_summary(runtime)
+        with self._control_stream_cache_lock:
+            self._control_stream_cache[task_id] = copy.deepcopy(summary)
+        return summary
 
     def _perceived_payloads_at_time(
         self,
@@ -8638,6 +8663,10 @@ class PlatformStore:
                     json_dumps(runtime_extra),
                 ),
             )
+        control_summary = self._control_stream_summary(runtime)
+        if control_summary:
+            with self._control_stream_cache_lock:
+                self._control_stream_cache[int(runtime.get("taskId") or 0)] = copy.deepcopy(control_summary)
 
 
 def check_endpoint(endpoint: str, proto: str = "") -> Dict[str, Any]:
