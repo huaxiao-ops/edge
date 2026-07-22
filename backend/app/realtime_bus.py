@@ -504,15 +504,19 @@ class HybridRealtimeBus:
         return self.local.latest_control_tick(scene_id)
 
     def latest_runtime(self, task_id: int) -> Dict[str, Any]:
-        local = self.local.latest_runtime(task_id)
-        if local:
-            return local
         if self._redis_available and self.redis:
             try:
-                return self.redis.latest_runtime(task_id)
+                runtime = self.redis.latest_runtime(task_id)
+                if runtime:
+                    # In the multi-process runtime, the API process can retain
+                    # an older local startup snapshot while the scene runner is
+                    # publishing the authoritative control runtime to Redis.
+                    # Prefer the shared snapshot and use local state only when
+                    # Redis is unavailable or has not received one yet.
+                    return runtime
             except Exception as exc:
                 self._mark_failed(exc)
-        return {}
+        return self.local.latest_runtime(task_id)
 
     def subscribe(self, scene_id: int) -> RealtimeSubscription:
         if self._redis_available and self.redis:

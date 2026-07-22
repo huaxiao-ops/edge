@@ -102,6 +102,29 @@ def test_command_epoch_expiry_and_idempotency() -> None:
             os.environ["CLAWTLC_REALTIME_BUS"] = previous
 
 
+def test_hybrid_runtime_prefers_shared_snapshot_over_stale_local_cache() -> None:
+    previous = os.environ.get("CLAWTLC_REALTIME_BUS")
+    os.environ["CLAWTLC_REALTIME_BUS"] = "local"
+    try:
+        bus = HybridRealtimeBus()
+
+        class SharedRuntime:
+            @staticmethod
+            def latest_runtime(task_id: int):
+                return {"taskId": task_id, "controlRunId": "runner-current", "status": "running"}
+
+        bus.local.publish_runtime({"taskId": 7, "controlRunId": "api-stale", "status": "queued"})
+        bus.redis = SharedRuntime()
+        bus._redis_available = True
+        assert bus.latest_runtime(7)["controlRunId"] == "runner-current"
+        bus.close()
+    finally:
+        if previous is None:
+            os.environ.pop("CLAWTLC_REALTIME_BUS", None)
+        else:
+            os.environ["CLAWTLC_REALTIME_BUS"] = previous
+
+
 def test_latest_frame_worker_coalesces_slow_writes() -> None:
     handled = []
 
@@ -125,5 +148,6 @@ if __name__ == "__main__":
     test_local_latest_and_single_slot_subscription()
     test_scene_fanout_uses_one_upstream()
     test_command_epoch_expiry_and_idempotency()
+    test_hybrid_runtime_prefers_shared_snapshot_over_stale_local_cache()
     test_latest_frame_worker_coalesces_slow_writes()
     print("realtime bus tests passed")
