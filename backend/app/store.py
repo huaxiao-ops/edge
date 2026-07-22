@@ -95,6 +95,15 @@ CONTROL_REQUIRED_PERCEPTIONS: Tuple[Tuple[str, str], ...] = (
     ("事件感知", "sumo-event-perception"),
     ("状态感知", "sumo-state-perception"),
 )
+CONTROL_RUNTIME_ID_OFFSET = 1_000_000_000
+
+
+def control_runtime_storage_id(task_id: int) -> int:
+    return CONTROL_RUNTIME_ID_OFFSET + int(task_id)
+
+
+def control_runtime_key(task_id: int) -> str:
+    return "control:%s" % int(task_id)
 
 
 def now_ms() -> int:
@@ -746,7 +755,7 @@ class PlatformStore:
         for task in self.list_control_tasks():
             if str(task.get("status") or "") != "running":
                 continue
-            self._finalize_control_run(task, self.get_runtime(int(task.get("id") or 0)), "interrupted")
+            self._finalize_control_run(task, self.get_control_runtime(int(task.get("id") or 0)), "interrupted")
         with self.connect() as conn:
             conn.execute(
                 """
@@ -1778,7 +1787,8 @@ class PlatformStore:
         if task_id <= 0:
             return False
         with self.connect() as conn:
-            if conn.execute("SELECT 1 FROM task_runtime WHERE task_id = ? LIMIT 1", (task_id,)).fetchone():
+            runtime_task_id = control_runtime_storage_id(task_id) if kind == "control" else task_id
+            if conn.execute("SELECT 1 FROM task_runtime WHERE task_id = ? LIMIT 1", (runtime_task_id,)).fetchone():
                 return True
             if conn.execute("SELECT 1 FROM result_records WHERE task_id = ? LIMIT 1", (task_id,)).fetchone():
                 return True
@@ -1987,7 +1997,7 @@ class PlatformStore:
 
     def delete_control_task(self, task_id: int) -> None:
         with self.connect() as conn:
-            conn.execute("DELETE FROM task_runtime WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM task_runtime WHERE task_id = ?", (control_runtime_storage_id(task_id),))
             result = conn.execute("DELETE FROM control_tasks WHERE id = ?", (task_id,))
             if result.rowcount <= 0:
                 raise ValueError("控制任务不存在。")
@@ -2511,7 +2521,7 @@ class PlatformStore:
                     task=task,
                     scene=scene or {},
                     binding=binding,
-                    runtime=self.get_runtime(task_id),
+                    runtime=self.get_control_runtime(task_id),
                 )
             )
         task = self.update_sensor_task(task_id, {"status": "running"})
@@ -3102,7 +3112,7 @@ class PlatformStore:
             if str(task.get("status") or "") != "running":
                 continue
             try:
-                runtime = self.get_runtime(int(task.get("id") or 0))
+                runtime = self.get_control_runtime(int(task.get("id") or 0))
                 if self._is_section_priority_control_task(task, scene) and str(
                     runtime.get("sectionCycleMode") or "control"
                 ) == "baseline":
@@ -3112,7 +3122,7 @@ class PlatformStore:
             except Exception as exc:
                 message = "控制任务消费 SUMO 实时帧失败：%s" % exc
                 self.update_control_task(int(task.get("id") or 0), {"status": "error"})
-                runtime = self.get_runtime(int(task.get("id") or 0))
+                runtime = self.get_control_runtime(int(task.get("id") or 0))
                 self._finalize_control_run(task, runtime, "error")
                 self._stop_control_plugin(task, runtime)
                 runtime.update(
@@ -3317,7 +3327,7 @@ class PlatformStore:
         task_id = int(task.get("id") or runtime.get("taskId") or 0)
         with self._control_task_lock(task_id):
             current_task = self.get_control_task(task_id)
-            current_runtime = self.get_runtime(task_id)
+            current_runtime = self.get_control_runtime(task_id)
             if not current_task or not self._control_task_is_running(current_task, current_runtime):
                 return current_runtime
             expected_run_id = str(runtime.get("controlRunId") or "")
@@ -3551,7 +3561,7 @@ class PlatformStore:
             raise ValueError("仅区段保障控制任务支持实测基线校准。")
         if int(cycle_count) not in {1, 3}:
             raise ValueError("基线校准仅支持 1 轮或 3 轮。")
-        runtime = self.get_runtime(task_id)
+        runtime = self.get_control_runtime(task_id)
         if not self._control_task_is_running(task, runtime):
             raise ValueError("请先启动区段保障控制任务，再安排下一轮基线校准。")
         current = self._section_baseline_request(task_id)
@@ -3607,7 +3617,7 @@ class PlatformStore:
         task = self._running_section_task_for_scene(scene_id)
         if not task:
             return
-        runtime = self.get_runtime(int(task.get("id") or 0))
+        runtime = self.get_control_runtime(int(task.get("id") or 0))
         mode = str(runtime.get("sectionCycleMode") or "control")
         tracker = self._section_cycle_trackers.get(run_id)
         if tracker is None:
@@ -3988,7 +3998,7 @@ class PlatformStore:
                 )
                 self._save_runtime(runtime)
             for task in running_control_tasks:
-                runtime = self.get_runtime(int(task.get("id") or 0))
+                runtime = self.get_control_runtime(int(task.get("id") or 0))
                 old_control_run_id = str(runtime.get("controlRunId") or "")
                 evaluation_metrics = self._finalize_control_run(task, runtime, "cycle-completed")
                 experiment_context = self._prepare_experiment_next_cycle(task, runtime, evaluation_metrics)
@@ -4418,7 +4428,7 @@ class PlatformStore:
                     (now_iso(), scene_id),
                 )
         for task_id in failed_control_task_ids:
-            runtime = self.get_runtime(task_id)
+            runtime = self.get_control_runtime(task_id)
             runtime.update(
                 {
                     "status": "error",
@@ -4479,7 +4489,7 @@ class PlatformStore:
             cached = self._control_stream_cache.get(task_id)
         if cached is not None:
             return copy.deepcopy(cached)
-        runtime = self.get_runtime(task_id)
+        runtime = self.get_control_runtime(task_id)
         summary = self._control_stream_summary(runtime)
         with self._control_stream_cache_lock:
             self._control_stream_cache[task_id] = copy.deepcopy(summary)
@@ -4764,7 +4774,7 @@ class PlatformStore:
                     str(task.get("algoKey") or ""),
                     task=task,
                     scene=scene or {},
-                    runtime=self.get_runtime(task_id),
+                    runtime=self.get_control_runtime(task_id),
                     stop=stop_runtime,
                 )
             )
@@ -4797,7 +4807,7 @@ class PlatformStore:
         if issue:
             raise ValueError(issue)
         self.update_control_task(task_id, {"status": "queued"})
-        runtime = self.get_runtime(task_id)
+        runtime = self.get_control_runtime(task_id)
         runtime.update(
             {
                 "taskId": task_id,
@@ -4844,7 +4854,7 @@ class PlatformStore:
                     task=task,
                     scene=scene or {},
                     binding=binding,
-                    runtime=self.get_runtime(task_id),
+                    runtime=self.get_control_runtime(task_id),
                 )
             )
         computer_job = self._run_computer_job_for_control_task(task, binding)
@@ -4854,6 +4864,7 @@ class PlatformStore:
         computer_error = "" if computer_job.get("status") in {"succeeded", "done", "queued", "running"} else (computer_job.get("message") or "Computer job 执行失败。")
         runtime = {
             "taskId": task_id,
+            "runtimeKind": "control",
             "status": "running" if not computer_error else "ready",
             "startedAt": now_ms(),
             "updatedAt": now_ms(),
@@ -5238,7 +5249,7 @@ class PlatformStore:
         return ""
 
     def _save_control_task_start_error(self, task_id: int, message: str) -> Dict[str, Any]:
-        runtime = self.get_runtime(task_id)
+        runtime = self.get_control_runtime(task_id)
         runtime.update(
             {
                 "status": "ready",
@@ -5260,7 +5271,7 @@ class PlatformStore:
                 continue
             if current_id and str(item.get("id") or "") == current_id:
                 continue
-            runtime = self.get_runtime(int(item.get("id")))
+            runtime = self.get_control_runtime(int(item.get("id")))
             if self._control_task_is_running(item, runtime) or str(item.get("status") or "") == "running" or str(runtime.get("status") or "") == "running":
                 raise ValueError(
                     "同一场景同一时间只能运行一个控制任务；当前正在运行「%s」，请先停止后再启动新的控制任务。"
@@ -5377,6 +5388,7 @@ class PlatformStore:
         task = self.update_sensor_task(task_id, {"status": "running"})
         runtime = {
             "taskId": task_id,
+            "runtimeKind": "control",
             "status": "running",
             "startedAt": now,
             "updatedAt": now,
@@ -5534,6 +5546,7 @@ class PlatformStore:
         baseline_profile = self._section_baseline_profile(int(scene.get("id") or 0))
         runtime = {
             "taskId": task.get("id"),
+            "runtimeKind": "control",
             "status": "running",
             "startedAt": now,
             "updatedAt": now,
@@ -5735,7 +5748,7 @@ class PlatformStore:
         scene = self.get_scene(int(task["sceneId"])) if task.get("sceneId") else None
         if not self._is_section_priority_control_task(task, scene):
             raise ValueError("仅区段保障控制任务支持重跑。")
-        runtime = self.get_runtime(task_id)
+        runtime = self.get_control_runtime(task_id)
         if not scene or not self._control_task_is_running(task, runtime):
             raise ValueError("区段保障持续模式需要先启动任务；运行中重置会创建新的 controlRunId。")
         self.section_priority_runtime.stop(str(runtime.get("controlRunId") or ""))
@@ -5784,6 +5797,7 @@ class PlatformStore:
         )
         runtime = {
             "taskId": task.get("id"),
+            "runtimeKind": "control",
             "status": "running",
             "startedAt": now,
             "updatedAt": now,
@@ -5834,7 +5848,7 @@ class PlatformStore:
             raise
 
     def get_control_runtime_for_view(self, task: Dict[str, Any]) -> Dict[str, Any]:
-        runtime = self.get_runtime(int(task.get("id") or 0))
+        runtime = self.get_control_runtime(int(task.get("id") or 0))
         scene = self.get_scene(int(task.get("sceneId") or 0)) if task.get("sceneId") else None
         if (
             str(task.get("status") or "") == "running"
@@ -7976,7 +7990,7 @@ class PlatformStore:
         task = self.get_control_task(task_id)
         if not task:
             raise ValueError("控制任务不存在。")
-        runtime = self.get_runtime(task_id)
+        runtime = self.get_control_runtime(task_id)
         if not self._control_task_is_running(task, runtime):
             runtime.update(
                 {
@@ -8063,7 +8077,7 @@ class PlatformStore:
             task = self.get_control_task(task_id)
             if not task:
                 raise ValueError("控制任务不存在。")
-            runtime = self.get_runtime(task_id)
+            runtime = self.get_control_runtime(task_id)
             if not self._control_task_is_running(task, runtime):
                 runtime.update(
                     {
@@ -8118,14 +8132,34 @@ class PlatformStore:
                         "error": str(snapshot.get("error") or ""),
                         "detectionSummary": snapshot.get("detectionSummary"),
                     }
-        cached_runtime = self.realtime_bus.latest_runtime(task_id)
+        return self._load_runtime(task_id, task_id, str(task_id), "sensor")
+
+    def get_control_runtime(self, task_id: int) -> Dict[str, Any]:
+        """Read a control runtime without colliding with same-numbered sensor tasks."""
+        return self._load_runtime(
+            task_id,
+            control_runtime_storage_id(task_id),
+            control_runtime_key(task_id),
+            "control",
+        )
+
+    def _load_runtime(
+        self,
+        public_task_id: int,
+        storage_task_id: int,
+        runtime_key: str,
+        runtime_kind: str,
+    ) -> Dict[str, Any]:
+        cached_runtime = self.realtime_bus.latest_runtime(runtime_key)
         if cached_runtime:
             return cached_runtime
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM task_runtime WHERE task_id = ?", (task_id,)).fetchone()
+            row = conn.execute("SELECT * FROM task_runtime WHERE task_id = ?", (storage_task_id,)).fetchone()
         if not row:
             return {
-                "taskId": task_id,
+                "taskId": public_task_id,
+                "runtimeKey": runtime_key,
+                "runtimeKind": runtime_kind,
                 "status": "ready",
                 "startedAt": None,
                 "updatedAt": None,
@@ -8138,7 +8172,9 @@ class PlatformStore:
         runtime_extra = json_loads(row["runtime_json"], {}) if "runtime_json" in row.keys() else {}
         runtime = {
             **(runtime_extra if isinstance(runtime_extra, dict) else {}),
-            "taskId": row["task_id"],
+            "taskId": public_task_id,
+            "runtimeKey": runtime_key,
+            "runtimeKind": runtime_kind,
             "status": row["status"],
             "startedAt": row["started_at"],
             "updatedAt": row["updated_at"],
@@ -9428,13 +9464,18 @@ class PlatformStore:
 
     def _save_runtime(self, runtime: Dict[str, Any], *, checkpoint: bool = True) -> None:
         task_id = int(runtime.get("taskId") or 0)
+        runtime_kind = str(runtime.get("runtimeKind") or "sensor")
+        storage_task_id = control_runtime_storage_id(task_id) if runtime_kind == "control" else task_id
+        runtime_key = control_runtime_key(task_id) if runtime_kind == "control" else str(task_id)
+        runtime["runtimeKind"] = runtime_kind
+        runtime["runtimeKey"] = runtime_key
         self.realtime_bus.publish_runtime(runtime)
         control_summary = self._control_stream_summary(runtime)
         if control_summary:
             with self._control_stream_cache_lock:
                 self._control_stream_cache[task_id] = copy.deepcopy(control_summary)
         timestamp = now_ms()
-        if not checkpoint and timestamp - int(self._runtime_checkpoint_at.get(task_id) or 0) < 5000:
+        if not checkpoint and timestamp - int(self._runtime_checkpoint_at.get(storage_task_id) or 0) < 5000:
             return
         fixed_keys = {
             "taskId",
@@ -9458,7 +9499,7 @@ class PlatformStore:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    task_id,
+                    storage_task_id,
                     runtime.get("status") or "ready",
                     runtime.get("startedAt"),
                     runtime.get("updatedAt"),
@@ -9470,7 +9511,7 @@ class PlatformStore:
                     json_dumps(runtime_extra),
                 ),
             )
-        self._runtime_checkpoint_at[task_id] = timestamp
+        self._runtime_checkpoint_at[storage_task_id] = timestamp
 
 
 def check_endpoint(endpoint: str, proto: str = "") -> Dict[str, Any]:

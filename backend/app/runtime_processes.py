@@ -89,7 +89,7 @@ class SceneRunnerProcess:
                     self._active_control_ids.add(int(task["id"]))
                 except Exception as exc:
                     self.store.update_control_task(int(task["id"]), {"status": "ready"})
-                    runtime = self.store.get_runtime(int(task["id"]))
+                    runtime = self.store.get_control_runtime(int(task["id"]))
                     runtime.update({"status": "ready", "error": str(exc), "runMessage": str(exc)})
                     self.store._save_runtime(runtime)
             self._stop_inactive_controls(execution.scene_id)
@@ -103,7 +103,7 @@ class SceneRunnerProcess:
         for task_id in list(self._active_control_ids - active_task_ids):
             task = self.store.get_control_task(task_id)
             if task:
-                runtime = self.store.get_runtime(task_id)
+                runtime = self.store.get_control_runtime(task_id)
                 self.store._stop_control_plugin(task, runtime)
             self._active_control_ids.discard(task_id)
 

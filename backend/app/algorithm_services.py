@@ -729,7 +729,7 @@ class PlatformAlgorithmCommandBus:
     def _ensure_active_control_session(self) -> None:
         if str(self.scope.task.get("status") or "") != "running":
             raise RuntimeError("控制任务当前未运行，拒绝下发命令。")
-        current = self.scope.store.get_runtime(self.scope.task_id)
+        current = self.scope.store.get_control_runtime(self.scope.task_id)
         current_run_id = str(current.get("controlRunId") or "")
         if self.scope.control_run_id and current_run_id != self.scope.control_run_id:
             raise RuntimeError("控制会话已切换，拒绝旧插件会话下发命令。")

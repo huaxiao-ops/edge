@@ -70,7 +70,7 @@ class LocalRealtimeBus:
         self._lock = threading.RLock()
         self._frames: Dict[int, Dict[str, Any]] = {}
         self._control_ticks: Dict[int, Dict[str, Any]] = {}
-        self._runtimes: Dict[int, Dict[str, Any]] = {}
+        self._runtimes: Dict[str, Dict[str, Any]] = {}
         self._subscribers: Dict[int, List[RealtimeSubscription]] = {}
         self._commands: Dict[str, Dict[str, Any]] = {}
         self._acks: Dict[str, Dict[str, Any]] = {}
@@ -109,14 +109,14 @@ class LocalRealtimeBus:
         return dict(envelope.get("payload") or {}) if envelope else {}
 
     def publish_runtime(self, runtime: Dict[str, Any]) -> None:
-        task_id = int(runtime.get("taskId") or 0)
-        if task_id:
+        task_key = str(runtime.get("runtimeKey") or runtime.get("taskId") or "")
+        if task_key:
             with self._lock:
-                self._runtimes[task_id] = copy.deepcopy(runtime)
+                self._runtimes[task_key] = copy.deepcopy(runtime)
 
-    def latest_runtime(self, task_id: int) -> Dict[str, Any]:
+    def latest_runtime(self, task_id: Any) -> Dict[str, Any]:
         with self._lock:
-            return copy.deepcopy(self._runtimes.get(int(task_id)) or {})
+            return copy.deepcopy(self._runtimes.get(str(task_id)) or {})
 
     def subscribe(self, scene_id: int) -> RealtimeSubscription:
         scene_id = int(scene_id)
@@ -262,12 +262,12 @@ class RedisRealtimeBus:
         pipe.execute()
 
     def publish_runtime(self, runtime: Dict[str, Any]) -> None:
-        task_id = int(runtime.get("taskId") or 0)
-        if task_id:
-            self.client.setex(f"{self.prefix}:task:{task_id}:runtime", 15, _json(runtime))
+        task_key = str(runtime.get("runtimeKey") or runtime.get("taskId") or "")
+        if task_key:
+            self.client.setex(f"{self.prefix}:task:{task_key}:runtime", 15, _json(runtime))
 
-    def latest_runtime(self, task_id: int) -> Dict[str, Any]:
-        raw = self.client.get(f"{self.prefix}:task:{int(task_id)}:runtime")
+    def latest_runtime(self, task_id: Any) -> Dict[str, Any]:
+        raw = self.client.get(f"{self.prefix}:task:{str(task_id)}:runtime")
         return json.loads(raw) if raw else {}
 
     def latest_frame(self, scene_id: int) -> Dict[str, Any]:
@@ -503,7 +503,7 @@ class HybridRealtimeBus:
     def latest_control_tick(self, scene_id: int) -> Dict[str, Any]:
         return self.local.latest_control_tick(scene_id)
 
-    def latest_runtime(self, task_id: int) -> Dict[str, Any]:
+    def latest_runtime(self, task_id: Any) -> Dict[str, Any]:
         if self._redis_available and self.redis:
             try:
                 runtime = self.redis.latest_runtime(task_id)
