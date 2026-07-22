@@ -49,7 +49,7 @@ def run_tests() -> None:
         tick_entered = threading.Event()
         release_tick = threading.Event()
 
-        def blocking_tick(_task, _scene, current_runtime):
+        def blocking_tick(_task, _scene, current_runtime, _frame=None):
             tick_entered.set()
             assert release_tick.wait(timeout=5)
             current_runtime.update({"status": "running", "runStatus": "running"})

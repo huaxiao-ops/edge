@@ -4647,6 +4647,10 @@ class PlatformStore:
         return runtime
 
     def start_control_task(self, task_id: int, *, experiment_resume: bool = False) -> Dict[str, Any]:
+        with self._control_task_lock(task_id):
+            return self._start_control_task_locked(task_id, experiment_resume=experiment_resume)
+
+    def _start_control_task_locked(self, task_id: int, *, experiment_resume: bool = False) -> Dict[str, Any]:
         task = self.get_control_task(task_id)
         if not task:
             raise ValueError("控制任务不存在。")

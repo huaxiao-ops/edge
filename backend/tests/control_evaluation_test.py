@@ -98,6 +98,35 @@ def main() -> None:
         assert section_metrics["cycleResultStatus"] == "complete"
 
         manager.start_run(
+            run_id="rehydrated-section-run",
+            task=section_task,
+            manifest=manifest("section", "platform-evaluator"),
+            parameter_values={},
+            parameter_preset="section",
+            fingerprint="section-fingerprint",
+            expected_bus_ids=["target_bus_2"],
+        )
+        rehydrated_manager = ControlEvaluationManager(
+            database.connect, dumps, loads, lambda: int(time.time() * 1000)
+        )
+        rehydrated_manager.sample_section(
+            "rehydrated-section-run",
+            {
+                "simTimeS": 15,
+                "vehicles": [{
+                    "vehicleId": "target_bus_2", "targetBus": True, "edgeId": "255",
+                    "lanePositionM": 25, "speedMps": 8,
+                }],
+                "lanes": [], "signals": [],
+            },
+            config,
+        )
+        rehydrated_analytics = rehydrated_manager.analytics("rehydrated-section-run")
+        assert len(rehydrated_analytics["samples"]) == 4
+        assert len(rehydrated_analytics["checkpointResults"]) == 1
+        rehydrated_manager.finalize_run("rehydrated-section-run", "stopped", 15, {})
+
+        manager.start_run(
             run_id="interrupted-run",
             task=task,
             manifest=manifest("station", "native"),
@@ -146,7 +175,7 @@ def main() -> None:
         assert session.ctrl_cfg.fixed_extension_s == 12
         assert session.ctrl_cfg.late_speed_max_mps == 10
 
-    print(json.dumps({"ok": True, "comparisonRuns": 2, "parameterInjection": True, "restartRecovery": True, "fiveSecondSampling": True}))
+    print(json.dumps({"ok": True, "comparisonRuns": 2, "parameterInjection": True, "restartRecovery": True, "fiveSecondSampling": True, "crossContextRehydration": True}))
 
 
 if __name__ == "__main__":

@@ -167,8 +167,56 @@ class ControlEvaluationManager:
             )
 
     def _session(self, run_id: str) -> Optional[EvaluationSession]:
+        run_id = str(run_id)
         with self.lock:
-            return self.sessions.get(str(run_id))
+            cached = self.sessions.get(run_id)
+        if cached:
+            return cached
+
+        # Control ticks can arrive from a different runtime context than the
+        # request that started the run. Rehydrate the small mutable cursor from
+        # PostgreSQL instead of silently dropping ETA samples.
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM control_run_evaluations WHERE run_id = ? AND status = 'running'",
+                (run_id,),
+            ).fetchone()
+            if not row:
+                return None
+            actual_rows = conn.execute(
+                """
+                SELECT bus_id, checkpoint_key, actual_arrival_sim_time_s
+                FROM control_checkpoint_results WHERE run_id = ?
+                """,
+                (run_id,),
+            ).fetchall()
+            sample_rows = conn.execute(
+                """
+                SELECT bus_id, MAX(sim_time_s) AS max_sim_time_s
+                FROM control_checkpoint_samples WHERE run_id = ? GROUP BY bus_id
+                """,
+                (run_id,),
+            ).fetchall()
+        expected = self.json_loads(row["expected_bus_ids_json"], [])
+        session = EvaluationSession(
+            run_id=run_id,
+            task_id=int(row["task_id"] or 0),
+            scene_id=int(row["scene_id"] or 0),
+            algorithm_key=str(row["algorithm_key"] or ""),
+            eta_source=str(row["eta_source"] or "none"),
+            checkpoint_version=str(row["checkpoint_version"] or "control-checkpoints-v1"),
+            expected_bus_ids={str(item) for item in expected or [] if str(item)},
+            last_sample_bucket={
+                str(item["bus_id"]): int(float(item["max_sim_time_s"] or 0) // SAMPLE_INTERVAL_S)
+                for item in sample_rows
+            },
+            actuals={
+                (str(item["bus_id"]), str(item["checkpoint_key"])): float(item["actual_arrival_sim_time_s"])
+                for item in actual_rows
+            },
+        )
+        with self.lock:
+            return self.sessions.setdefault(run_id, session)
 
     def sample_station(self, run_id: str, result: Mapping[str, Any]) -> None:
         session = self._session(run_id)
