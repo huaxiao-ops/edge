@@ -150,6 +150,12 @@ class PlatformStore:
         )
         self.database_backend = self.database.backend
         self._storage_metrics_lock = threading.RLock()
+        self._storage_status_cache_lock = threading.RLock()
+        self._storage_status_cache: Dict[str, Any] = {}
+        self._storage_status_cache_at = 0.0
+        self._workspace_cache_lock = threading.RLock()
+        self._workspace_cache: Dict[str, Any] = {}
+        self._workspace_cache_at = 0.0
         self._storage_metrics: Dict[str, Any] = {
             "lastPersistAt": None,
             "lastMaintenanceAt": None,
@@ -213,6 +219,16 @@ class PlatformStore:
         return self.database.connect()
 
     def storage_status(self) -> Dict[str, Any]:
+        with self._storage_status_cache_lock:
+            now = time.monotonic()
+            if self._storage_status_cache and now - self._storage_status_cache_at < 1.0:
+                return self._storage_status_cache
+            status = self._build_storage_status()
+            self._storage_status_cache = status
+            self._storage_status_cache_at = now
+            return status
+
+    def _build_storage_status(self) -> Dict[str, Any]:
         database = self.database.health()
         with self._storage_metrics_lock:
             metrics = dict(self._storage_metrics)
@@ -694,6 +710,16 @@ class PlatformStore:
             )
 
     def workspace(self) -> Dict[str, Any]:
+        with self._workspace_cache_lock:
+            now = time.monotonic()
+            if self._workspace_cache and now - self._workspace_cache_at < 1.0:
+                return self._workspace_cache
+            workspace = self._build_workspace()
+            self._workspace_cache = workspace
+            self._workspace_cache_at = now
+            return workspace
+
+    def _build_workspace(self) -> Dict[str, Any]:
         scenes = self._filter_workspace_scenes(self.list_scenes())
         scene_ids = {scene.get("id") for scene in scenes}
         return {
