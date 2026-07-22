@@ -30,6 +30,8 @@ if [ -f "$REDIS_ENV" ]; then
 fi
 export CLAWTLC_STATIC_ROOT="${CLAWTLC_STATIC_ROOT:-$ROOT_DIR/frontend/public}"
 export CLAWTLC_UPLOAD_ROOT="${CLAWTLC_UPLOAD_ROOT:-$ROOT_DIR/backend/instance/uploads}"
+export CLAWTLC_PROCESS_ROLE="${CLAWTLC_PROCESS_ROLE:-api}"
+export CLAWTLC_RECOVER_INTERRUPTED_RUNTIME="${CLAWTLC_RECOVER_INTERRUPTED_RUNTIME:-1}"
 if [ -d /usr/share/sumo ]; then
   export SUMO_HOME="${SUMO_HOME:-/usr/share/sumo}"
 elif [ -d "$HOME/.local/sumo-native-test/share/sumo" ]; then

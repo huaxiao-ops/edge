@@ -28,7 +28,8 @@ from .database_schema import POSTGRES_SCHEMA_SQL, SQLITE_TELEMETRY_SCHEMA_SQL
 from .control import LIVE_SIGNAL_REPLAY, STATION_PRIORITY_CONTROL_ALGO_KEY, resolve_control_task_runtime, signal_status
 from .devices import get_signal_controller
 from .perception_engine import PerceptionEngine
-from .realtime_bus import HybridRealtimeBus, LatestFrameWorker, RealtimeCommandRuntimeProxy, SceneFanoutHub
+from .realtime_bus import HybridRealtimeBus, RealtimeCommandRuntimeProxy, SceneFanoutHub, ShardedLatestFrameWorker
+from .scene_execution import SceneExecutionRepository
 from .roadnet_asset import build_uploaded_roadnet_asset
 from .section_priority import (
     SECTION_PRIORITY_CONTROL_ALGO_KEY,
@@ -151,6 +152,7 @@ class PlatformStore:
             database_url or os.getenv("CLAWTLC_DATABASE_URL", ""),
         )
         self.database_backend = self.database.backend
+        self.process_role = os.getenv("CLAWTLC_PROCESS_ROLE", "monolith").strip().lower() or "monolith"
         self._storage_metrics_lock = threading.RLock()
         self._storage_status_cache_lock = threading.RLock()
         self._storage_status_cache: Dict[str, Any] = {}
@@ -185,15 +187,25 @@ class PlatformStore:
         self._pending_experiment_context: Dict[int, Dict[str, Any]] = {}
         self._realtime_owner_id = "%s-%s" % (socket.gethostname(), os.getpid())
         self._realtime_lease_at: Dict[int, float] = {}
+        self._scene_execution_epoch: Dict[int, Dict[str, Any]] = {}
         self.realtime_bus = HybridRealtimeBus()
         self.scene_fanout = SceneFanoutHub(self.realtime_bus)
         self.perception_engine = PerceptionEngine(static_root)
-        self.persistence_worker = LatestFrameWorker(self._persist_live_sumo_frame)
-        self.control_tick_worker = LatestFrameWorker(self._process_live_sumo_control_frame)
+        worker_count = max(1, int(os.getenv("CLAWTLC_SCENE_PIPELINE_WORKERS", "2") or 2))
+        self.persistence_worker = ShardedLatestFrameWorker(
+            self._persist_live_sumo_frame, worker_count, "sumo-persistence"
+        )
+        self.control_tick_worker = ShardedLatestFrameWorker(
+            self._process_live_sumo_control_frame, worker_count, "sumo-control"
+        )
         self.sumo_runtime = SumoRuntimeManager(
             repo_root=self.repo_root,
             upload_root=upload_root,
-            on_persist=self.persistence_worker.submit,
+            on_persist=(
+                self._publish_persist_frame
+                if self.process_role == "scene-runner"
+                else self.persistence_worker.submit
+            ),
             on_publish=self._publish_live_sumo_frame,
             on_control_tick=self.control_tick_worker.submit,
             external_subscriber_count=self.scene_fanout.client_count,
@@ -206,7 +218,9 @@ class PlatformStore:
         self.algorithm_catalog = get_algorithm_catalog()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
-        self.init_schema()
+        if self.process_role in {"api", "monolith"}:
+            self.init_schema()
+        self.scene_executions = SceneExecutionRepository(self.connect)
         self.control_runtime_logs = ControlRuntimeLogWriter(
             self.connect,
             json_dumps,
@@ -219,11 +233,13 @@ class PlatformStore:
             now_ms,
             self.database.ensure_control_checkpoint_partition,
         )
-        self.recover_interrupted_runtime()
-        self.seed_if_empty()
-        self.audit_task_scene_bindings()
-        self.sync_algorithm_catalog()
-        self.ensure_sumo_scene_roadnets()
+        if self.process_role == "monolith" or os.getenv("CLAWTLC_RECOVER_INTERRUPTED_RUNTIME", "").strip().lower() in {"1", "true", "yes", "on"}:
+            self.recover_interrupted_runtime()
+        if self.process_role in {"api", "monolith"}:
+            self.seed_if_empty()
+            self.audit_task_scene_bindings()
+            self.sync_algorithm_catalog()
+            self.ensure_sumo_scene_roadnets()
 
     def connect(self) -> DatabaseConnection:
         return self.database.connect()
@@ -303,7 +319,24 @@ class PlatformStore:
                 "persistence": self.persistence_worker.status(),
                 "controlConsumer": self.control_tick_worker.status(),
             },
+            "sceneExecutions": self.scene_execution_status(),
         }
+
+    def scene_execution_status(self) -> Dict[str, Any]:
+        if not hasattr(self, "scene_executions"):
+            return {"active": [], "queued": []}
+        active = []
+        queued = []
+        for execution in self.scene_executions.active():
+            payload = execution.as_dict()
+            liveness = self.realtime_bus.latest_liveness(execution.scene_id)
+            frame_at = int(liveness.get("frameTimestamp") or 0)
+            payload["realtimeFrameAgeMs"] = max(0, now_ms() - frame_at) if frame_at else None
+            payload["persistedFrameAgeMs"] = max(0, now_ms() - int(execution.updated_at or 0)) if execution.first_frame_persisted_at else None
+            active.append(payload)
+        for execution in self.scene_executions.queued():
+            queued.append(execution.as_dict(self.scene_executions.queue_position(execution)))
+        return {"active": active, "queued": queued}
 
     def _control_storage_sizes(self) -> Dict[str, Any]:
         if self.database_backend != "postgresql":
@@ -525,6 +558,26 @@ class PlatformStore:
                     source TEXT NOT NULL DEFAULT 'sumo-perception',
                     error TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS scene_execution_sessions (
+                    execution_id TEXT PRIMARY KEY,
+                    scene_id INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    requested_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    speed_rate REAL NOT NULL DEFAULT 2,
+                    token_cost REAL NOT NULL DEFAULT 1,
+                    owner_id TEXT NOT NULL DEFAULT '',
+                    runner_slot INTEGER,
+                    execution_epoch INTEGER NOT NULL DEFAULT 0,
+                    run_id TEXT NOT NULL DEFAULT '',
+                    message TEXT NOT NULL DEFAULT '',
+                    first_frame_persisted_at INTEGER,
+                    last_persisted_sequence INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_scene_execution_sessions_status
+                ON scene_execution_sessions(status, requested_at);
+                CREATE INDEX IF NOT EXISTS idx_scene_execution_sessions_scene
+                ON scene_execution_sessions(scene_id, updated_at DESC);
                 CREATE TABLE IF NOT EXISTS perceived_object_state (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     run_id TEXT NOT NULL,
@@ -718,6 +771,14 @@ class PlatformStore:
                 WHERE status = 'running'
                 """,
                 (now, now, message),
+            )
+            conn.execute(
+                """
+                UPDATE scene_execution_sessions
+                SET status = 'stopped', updated_at = ?, message = ?
+                WHERE status IN ('queued', 'starting', 'running', 'cycle-transition', 'stopping')
+                """,
+                (now, message),
             )
 
     def workspace(self) -> Dict[str, Any]:
@@ -2437,6 +2498,8 @@ class PlatformStore:
             )
             self._save_runtime(runtime)
             raise ValueError(runtime["error"])
+        if self.process_role == "api" and self._is_sumo_sensor_task(task, scene):
+            return self._queue_sumo_sensor_task(task_id, task, scene, binding)
         manifest = self.algorithm_catalog.get(str(task.get("algoKey") or ""))
         plugin = self.algorithm_catalog.plugin(str(task.get("algoKey") or ""))
         if manifest and manifest.get("runnerMode") == "sensor-stream" and plugin is not None:
@@ -2485,6 +2548,37 @@ class PlatformStore:
             or requested in {"场景文件", "场景文件数据"}
             or is_sumo_perception_algorithm(task.get("algoKey"))
         )
+
+    def _queue_sumo_sensor_task(
+        self,
+        task_id: int,
+        task: Dict[str, Any],
+        scene: Optional[Dict[str, Any]],
+        binding: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        if not scene:
+            raise ValueError("SUMO 感知任务未绑定场景。")
+        execution = self.scene_executions.request(int(scene.get("id") or 0))
+        self.update_sensor_task(task_id, {"status": "queued"})
+        runtime = self.get_runtime(task_id)
+        runtime.update(
+            {
+                "taskId": task_id,
+                "status": "queued",
+                "updatedAt": now_ms(),
+                "stoppedAt": None,
+                "source": "scene-scheduler",
+                "error": "",
+                "binding": binding,
+                "streamStatus": "queued",
+                "executionId": execution.execution_id,
+                "queuePosition": self.scene_executions.queue_position(execution),
+                "runMessage": execution.message,
+            }
+        )
+        self._save_runtime(runtime)
+        self.realtime_bus.publish_execution(execution.as_dict(self.scene_executions.queue_position(execution)))
+        return runtime
 
     def _active_sumo_perception_stream(self, scene_id: int) -> Dict[str, Any]:
         with self.connect() as conn:
@@ -2783,7 +2877,13 @@ class PlatformStore:
         stream = self._active_sumo_perception_stream(scene_id)
         if not stream:
             return {}
-        if now_ms() - int(stream.get("updatedAt") or 0) > SUMO_PERCEPTION_FRESHNESS_MS:
+        liveness = self.realtime_bus.latest_liveness(scene_id)
+        same_run = str(liveness.get("runId") or "") == str(stream.get("runId") or "")
+        frame_at = int(liveness.get("frameTimestamp") or 0)
+        if not same_run or now_ms() - frame_at > SUMO_PERCEPTION_FRESHNESS_MS:
+            return {}
+        execution = self.scene_executions.active_for_scene(scene_id) if hasattr(self, "scene_executions") else None
+        if execution and str(execution.run_id or "") == str(stream.get("runId") or "") and not execution.first_frame_persisted_at:
             return {}
         return stream
 
@@ -2836,12 +2936,9 @@ class PlatformStore:
                 "lastFrameAt": None,
                 "message": "SUMO 感知流已停止。",
             }
-        realtime_frame = self.realtime_bus.latest_frame(scene_id)
-        realtime_matches = bool(realtime_frame) and str(realtime_frame.get("runId") or "") == str(stream.get("runId") or "")
-        updated_at = max(
-            int(stream.get("updatedAt") or 0),
-            int(realtime_frame.get("timestamp") or 0) if realtime_matches else 0,
-        )
+        liveness = self.realtime_bus.latest_liveness(scene_id)
+        realtime_matches = str(liveness.get("runId") or "") == str(stream.get("runId") or "")
+        updated_at = int(liveness.get("frameTimestamp") or 0) if realtime_matches else 0
         age_ms = max(0, now - updated_at) if updated_at else SUMO_PERCEPTION_FAILED_MS + 1
         if not realtime_matches and not self._sumo_stream_has_snapshot(str(stream.get("runId") or "")):
             status = "waiting" if age_ms <= SUMO_PERCEPTION_FAILED_MS else "failed"
@@ -2951,6 +3048,17 @@ class PlatformStore:
         if not scene_id:
             return
         now = time.monotonic()
+        cached_execution = self._scene_execution_epoch.get(scene_id) or {}
+        if now - float(cached_execution.get("checkedAt") or 0) >= 3.0:
+            execution = self.scene_executions.active_for_scene(scene_id)
+            cached_execution = {
+                "runId": str((execution.run_id if execution else "") or ""),
+                "epoch": int((execution.execution_epoch if execution else 0) or 0),
+                "checkedAt": now,
+            }
+            self._scene_execution_epoch[scene_id] = cached_execution
+        if str(cached_execution.get("runId") or "") == str(frame.get("runId") or ""):
+            frame["executionEpoch"] = cached_execution.get("epoch") or 0
         last_lease = float(self._realtime_lease_at.get(scene_id) or 0.0)
         if now - last_lease >= 3.0:
             if not self.realtime_bus.acquire_scene_lease(scene_id, self._realtime_owner_id, ttl_s=10):
@@ -2958,11 +3066,30 @@ class PlatformStore:
             self._realtime_lease_at[scene_id] = now
         self.realtime_bus.publish_frame(frame)
 
+    def _publish_persist_frame(self, frame: Dict[str, Any]) -> None:
+        """Send runner frames to a stable persister shard without blocking TraCI.
+
+        Redis is the normal transport.  During a Redis outage the runner keeps
+        a local latest-frame fallback so that a single-process deployment stays
+        correct even though cross-process durability is temporarily unavailable.
+        """
+        scene_id = int(frame.get("sceneId") or 0)
+        shard_count = max(1, int(os.getenv("CLAWTLC_PERSIST_SHARDS", "4") or 4))
+        if scene_id and self.realtime_bus.submit_persistence_frame(frame, scene_id % shard_count):
+            return
+        self.persistence_worker.submit(frame)
+
     def _process_live_sumo_control_frame(self, frame: Dict[str, Any]) -> None:
         run_id = str(frame.get("runId") or "")
         scene_id = int(frame.get("sceneId") or 0)
         if not run_id or not scene_id:
             return
+        if self.process_role == "scene-runner":
+            execution = self.scene_executions.active_for_scene(scene_id)
+            if not execution or str(execution.run_id or "") != run_id:
+                return
+            if int(frame.get("executionEpoch") or 0) not in {0, int(execution.execution_epoch or 0)}:
+                return
         latest = self.realtime_bus.latest_local_frame(scene_id)
         if latest and str(latest.get("runId") or "") != run_id:
             return
@@ -3107,6 +3234,16 @@ class PlatformStore:
                 "UPDATE perception_stream_runs SET updated_at = ?, sim_time_s = ?, error = '' WHERE run_id = ?",
                 (timestamp, sim_time, run_id),
             )
+        if hasattr(self, "scene_executions"):
+            execution = self.scene_executions.active_for_scene(scene_id)
+            if execution and str(execution.run_id or "") == run_id:
+                self.scene_executions.update(
+                    execution.execution_id,
+                    "running",
+                    message="SUMO 感知流运行中。",
+                    first_frame_persisted=True,
+                    last_persisted_sequence=int(frame.get("sequence") or 0),
+                )
         self._maintain_perception_storage(timestamp)
         self._maintain_control_storage(timestamp)
         self._update_cycle_accumulator(run_id, scene_id, vehicles, lane_stats, signals, events, sim_time, timestamp)
@@ -4647,8 +4784,33 @@ class PlatformStore:
         return runtime
 
     def start_control_task(self, task_id: int, *, experiment_resume: bool = False) -> Dict[str, Any]:
+        if self.process_role == "api":
+            return self._queue_control_task_start(task_id)
         with self._control_task_lock(task_id):
             return self._start_control_task_locked(task_id, experiment_resume=experiment_resume)
+
+    def _queue_control_task_start(self, task_id: int) -> Dict[str, Any]:
+        task = self.get_control_task(task_id)
+        if not task:
+            raise ValueError("控制任务不存在。")
+        issue = self.control_task_start_issue(task)
+        if issue:
+            raise ValueError(issue)
+        self.update_control_task(task_id, {"status": "queued"})
+        runtime = self.get_runtime(task_id)
+        runtime.update(
+            {
+                "taskId": task_id,
+                "status": "queued",
+                "updatedAt": now_ms(),
+                "source": "scene-scheduler",
+                "error": "",
+                "runStatus": "queued",
+                "runMessage": "等待场景 runner 启动控制会话。",
+            }
+        )
+        self._save_runtime(runtime)
+        return runtime
 
     def _start_control_task_locked(self, task_id: int, *, experiment_resume: bool = False) -> Dict[str, Any]:
         task = self.get_control_task(task_id)

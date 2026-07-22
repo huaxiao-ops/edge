@@ -45,6 +45,8 @@ def create_app() -> Flask:
 
 
 def _maybe_start_computer_worker(store: PlatformStore):
+    if os.environ.get("CLAWTLC_PROCESS_ROLE", "monolith").strip().lower() not in {"api", "monolith"}:
+        return None
     enabled = os.environ.get("CLAWTLC_COMPUTER_WORKER", "").strip().lower() in {"1", "true", "yes", "on"}
     if not enabled:
         return None

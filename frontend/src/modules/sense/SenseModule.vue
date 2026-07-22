@@ -202,6 +202,7 @@ const resultPanelReadyLabel = computed(() => {
 
 function getStatusLabel(status: string) {
   if (status === 'done') return '已完成'
+  if (status === 'queued') return '排队中'
   if (status === 'running') return '运行中'
   return '待运行'
 }

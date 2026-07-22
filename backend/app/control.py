@@ -311,6 +311,7 @@ CONTROL_EFFECT_CANDIDATES: List[Dict[str, str]] = [
 
 CONTROL_STATUS_LABELS = {
     "ready": "待运行",
+    "queued": "排队中",
     "running": "运行中",
     "done": "已完成",
 }

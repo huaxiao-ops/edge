@@ -4,10 +4,13 @@ set -euo pipefail
 ROOT_DIR="${CLAWTLC_PLATFORM_DIR:-/data/ClawTLC/clawtlc-platform}"
 BACKEND_PORT="${CLAWTLC_BACKEND_PORT:-5010}"
 FRONTEND_PORT="${CLAWTLC_FRONTEND_PORT:-5011}"
+RUNNER_COUNT="${CLAWTLC_RUNNER_COUNT:-4}"
+PERSIST_SHARDS="${CLAWTLC_PERSIST_SHARDS:-4}"
 LOG_DIR="$ROOT_DIR/backend/instance"
 RUNTIME_STATE_FILE="$LOG_DIR/deploy-runtime-state.json"
 TMPDIR="${TMPDIR:-/data/tmp}"
 RUNTIME_STATE_CAPTURED=0
+DISTRIBUTED_RUNTIME=1
 
 export TMPDIR
 export PATH="$HOME/.local/bin:$PATH"
@@ -27,7 +30,8 @@ cd "$ROOT_DIR"
 git pull --ff-only
 
 if ! bash "$ROOT_DIR/deploy/redis-183.sh"; then
-  echo "warning: Redis is unavailable; backend will start in local realtime mode" >&2
+  echo "warning: Redis is unavailable; falling back to the monolith runtime" >&2
+  DISTRIBUTED_RUNTIME=0
 fi
 
 cd "$ROOT_DIR/backend"
@@ -91,6 +95,13 @@ stop_port() {
 
 stop_pidfile "$LOG_DIR/backend-$BACKEND_PORT.pid"
 stop_pidfile "$LOG_DIR/frontend-$FRONTEND_PORT.pid"
+stop_pidfile "$LOG_DIR/scheduler.pid"
+for slot in $(seq 0 $((RUNNER_COUNT - 1))); do
+  stop_pidfile "$LOG_DIR/scene-runner-$slot.pid"
+done
+for shard in $(seq 0 $((PERSIST_SHARDS - 1))); do
+  stop_pidfile "$LOG_DIR/persister-$shard.pid"
+done
 stop_port "$BACKEND_PORT"
 stop_port "$FRONTEND_PORT"
 
@@ -101,7 +112,11 @@ if docker ps --format '{{.Names}}' | grep -qx clawtlc-redis; then
 fi
 
 cd "$ROOT_DIR"
-nohup deploy/run-backend.sh > "$LOG_DIR/backend-$BACKEND_PORT.log" 2>&1 &
+BACKEND_ROLE="api"
+if [ "$DISTRIBUTED_RUNTIME" -ne 1 ]; then
+  BACKEND_ROLE="monolith"
+fi
+nohup env CLAWTLC_PROCESS_ROLE="$BACKEND_ROLE" deploy/run-backend.sh > "$LOG_DIR/backend-$BACKEND_PORT.log" 2>&1 &
 echo $! > "$LOG_DIR/backend-$BACKEND_PORT.pid"
 nohup deploy/run-frontend.sh > "$LOG_DIR/frontend-$FRONTEND_PORT.log" 2>&1 &
 echo $! > "$LOG_DIR/frontend-$FRONTEND_PORT.pid"
@@ -125,10 +140,35 @@ wait_for_url \
   "backend" \
   "http://127.0.0.1:$BACKEND_PORT/api/health" \
   "$LOG_DIR/backend-$BACKEND_PORT.log"
+
+# The API applies migrations and catalog/roadnet initialization.  Start the
+# runtime roles only after that durable control plane is ready.
+if [ "$DISTRIBUTED_RUNTIME" -eq 1 ]; then
+  nohup deploy/run-runtime.sh scheduler 0 > "$LOG_DIR/scheduler.log" 2>&1 &
+  echo $! > "$LOG_DIR/scheduler.pid"
+  for slot in $(seq 0 $((RUNNER_COUNT - 1))); do
+    nohup deploy/run-runtime.sh scene-runner "$slot" > "$LOG_DIR/scene-runner-$slot.log" 2>&1 &
+    echo $! > "$LOG_DIR/scene-runner-$slot.pid"
+  done
+  for shard in $(seq 0 $((PERSIST_SHARDS - 1))); do
+    nohup deploy/run-runtime.sh persister "$shard" > "$LOG_DIR/persister-$shard.log" 2>&1 &
+    echo $! > "$LOG_DIR/persister-$shard.pid"
+  done
+fi
 wait_for_url \
   "frontend" \
   "http://127.0.0.1:$FRONTEND_PORT/" \
   "$LOG_DIR/frontend-$FRONTEND_PORT.log"
+
+if [ "$DISTRIBUTED_RUNTIME" -eq 1 ]; then
+  for pidfile in "$LOG_DIR/scheduler.pid" "$LOG_DIR"/scene-runner-*.pid "$LOG_DIR"/persister-*.pid; do
+    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+      echo "runtime process did not remain running: $pidfile" >&2
+      exit 1
+    fi
+  done
+fi
 
 if [ "$RUNTIME_STATE_CAPTURED" -eq 1 ]; then
   "$ROOT_DIR/backend/.venv/bin/python" "$ROOT_DIR/backend/scripts/resume_runtime_tasks.py" \

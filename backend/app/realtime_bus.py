@@ -224,6 +224,29 @@ class RedisRealtimeBus:
         pipe.publish(f"{self.prefix}:scene:{scene_id}:frames", raw)
         pipe.execute()
 
+    def publish_liveness(self, payload: Dict[str, Any], ttl_s: int = 35) -> None:
+        scene_id = int(payload.get("sceneId") or 0)
+        if not scene_id:
+            return
+        self.client.setex(f"{self.prefix}:scene:{scene_id}:liveness", max(1, ttl_s), _json(payload))
+
+    def latest_liveness(self, scene_id: int) -> Dict[str, Any]:
+        raw = self.client.get(f"{self.prefix}:scene:{int(scene_id)}:liveness")
+        return json.loads(raw) if raw else {}
+
+    def publish_execution(self, execution: Dict[str, Any]) -> None:
+        scene_id = int(execution.get("sceneId") or 0)
+        if scene_id:
+            self.client.setex(f"{self.prefix}:scene:{scene_id}:execution", 120, _json(execution))
+
+    def acquire_scheduler_lease(self, owner_id: str, ttl_s: int = 10) -> bool:
+        key = f"{self.prefix}:scheduler:leader"
+        current = self.client.get(key)
+        if current == owner_id:
+            self.client.expire(key, ttl_s)
+            return True
+        return bool(self.client.set(key, owner_id, nx=True, ex=ttl_s))
+
     def publish_control_tick(self, envelope: Dict[str, Any]) -> None:
         scene_id = int(envelope.get("sceneId") or 0)
         raw = _json(envelope)
@@ -275,6 +298,55 @@ class RedisRealtimeBus:
             self.client.expire(key, ttl_s)
             return True
         return bool(self.client.set(key, owner_id, nx=True, ex=ttl_s))
+
+    def submit_persistence_frame(self, shard: int, frame: Dict[str, Any]) -> None:
+        """Append a compressed persistence frame to its stable scene shard.
+
+        The persister intentionally coalesces frames by scene before writing to
+        PostgreSQL.  The stream therefore preserves ordering and recovery
+        evidence without allowing a slow database to backpressure TraCI.
+        """
+        self.client.xadd(
+            f"{self.prefix}:persistence:{int(shard)}",
+            {"encoding": "zlib+base64", "envelope": encode_stream_envelope(frame)},
+            maxlen=512,
+            approximate=True,
+        )
+
+    def consume_persistence_frames(
+        self,
+        shard: int,
+        group: str,
+        consumer: str,
+        *,
+        count: int = 16,
+        block_ms: int = 500,
+    ) -> List[tuple[str, Dict[str, Any]]]:
+        stream = f"{self.prefix}:persistence:{int(shard)}"
+        try:
+            self.client.xgroup_create(stream, group, id="0", mkstream=True)
+        except Exception as exc:
+            if "BUSYGROUP" not in str(exc):
+                raise
+        # Reclaim pending entries for the stable shard consumer before reading
+        # new data.  A persister restart must not strand the first-frame marker
+        # behind an unacknowledged Stream entry.
+        rows = self.client.xreadgroup(group, consumer, {stream: "0"}, count=count, block=1)
+        if not rows:
+            rows = self.client.xreadgroup(group, consumer, {stream: ">"}, count=count, block=block_ms)
+        values: List[tuple[str, Dict[str, Any]]] = []
+        for _, entries in rows or []:
+            for message_id, payload in entries:
+                encoded = str(payload.get("envelope") or "")
+                if encoded:
+                    values.append((str(message_id), decode_stream_envelope(encoded)))
+        return values
+
+    def ack_persistence_frames(self, shard: int, group: str, message_ids: List[str]) -> None:
+        if not message_ids:
+            return
+        stream = f"{self.prefix}:persistence:{int(shard)}"
+        self.client.xack(stream, group, *message_ids)
 
     def subscribe(self, scene_id: int) -> RealtimeSubscription:
         subscription = RealtimeSubscription()
@@ -336,6 +408,8 @@ class HybridRealtimeBus:
         self._last_failed_at: Optional[int] = None
         self._pending_frames: Dict[int, Dict[str, Any]] = {}
         self._pending_events: queue.Queue = queue.Queue(maxsize=1024)
+        self._liveness: Dict[int, Dict[str, Any]] = {}
+        self._executions: Dict[int, Dict[str, Any]] = {}
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._connect_redis(initial=True)
@@ -344,11 +418,57 @@ class HybridRealtimeBus:
 
     def publish_frame(self, frame: Dict[str, Any]) -> Dict[str, Any]:
         envelope = self.local.publish_frame(frame)
+        self.publish_liveness(
+            {
+                "sceneId": envelope["sceneId"],
+                "runId": envelope["runId"],
+                "executionEpoch": frame.get("executionEpoch") or "",
+                "sequence": envelope["sequence"],
+                "simTimeS": envelope["simTimeS"],
+                "frameTimestamp": envelope["emittedAt"],
+            }
+        )
         if self.requested_mode != "local":
             with self._lock:
                 self._pending_frames[int(envelope["sceneId"])] = envelope
             self._wake.set()
         return envelope
+
+    def publish_liveness(self, payload: Dict[str, Any]) -> None:
+        scene_id = int(payload.get("sceneId") or 0)
+        if not scene_id:
+            return
+        body = {**dict(payload), "updatedAt": _now_ms()}
+        with self._lock:
+            self._liveness[scene_id] = body
+        self._enqueue("liveness", body)
+
+    def latest_liveness(self, scene_id: int) -> Dict[str, Any]:
+        if self._redis_available and self.redis:
+            try:
+                value = self.redis.latest_liveness(scene_id)
+                if value:
+                    return value
+            except Exception as exc:
+                self._mark_failed(exc)
+        with self._lock:
+            return copy.deepcopy(self._liveness.get(int(scene_id)) or {})
+
+    def publish_execution(self, execution: Dict[str, Any]) -> None:
+        scene_id = int(execution.get("sceneId") or 0)
+        if not scene_id:
+            return
+        with self._lock:
+            self._executions[scene_id] = copy.deepcopy(execution)
+        self._enqueue("execution", dict(execution))
+
+    def acquire_scheduler_lease(self, owner_id: str, ttl_s: int = 10) -> bool:
+        if self._redis_available and self.redis:
+            try:
+                return self.redis.acquire_scheduler_lease(owner_id, ttl_s)
+            except Exception as exc:
+                self._mark_failed(exc)
+        return self.local.acquire_scene_lease(-1, owner_id, ttl_s)
 
     def publish_control_tick(self, frame: Dict[str, Any]) -> Dict[str, Any]:
         envelope = self.local.publish_control_tick(frame)
@@ -433,6 +553,44 @@ class HybridRealtimeBus:
             except Exception as exc:
                 self._mark_failed(exc)
         return True
+
+    def submit_persistence_frame(self, frame: Dict[str, Any], shard: int) -> bool:
+        """Return False when the caller must use its in-process fallback."""
+        if not (self._redis_available and self.redis):
+            return False
+        try:
+            started = time.monotonic()
+            self.redis.submit_persistence_frame(shard, frame)
+            self._last_redis_latency_ms = (time.monotonic() - started) * 1000.0
+            return True
+        except Exception as exc:
+            self._mark_failed(exc)
+            return False
+
+    def consume_persistence_frames(
+        self,
+        shard: int,
+        group: str,
+        consumer: str,
+        *,
+        count: int = 16,
+        block_ms: int = 500,
+    ) -> List[tuple[str, Dict[str, Any]]]:
+        if not (self._redis_available and self.redis):
+            return []
+        try:
+            return self.redis.consume_persistence_frames(shard, group, consumer, count=count, block_ms=block_ms)
+        except Exception as exc:
+            self._mark_failed(exc)
+            return []
+
+    def ack_persistence_frames(self, shard: int, group: str, message_ids: List[str]) -> None:
+        if not (self._redis_available and self.redis):
+            return
+        try:
+            self.redis.ack_persistence_frames(shard, group, message_ids)
+        except Exception as exc:
+            self._mark_failed(exc)
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
@@ -544,6 +702,10 @@ class HybridRealtimeBus:
                         redis_bus.submit_command(payload)
                     elif kind == "ack":
                         redis_bus.ack_command(payload)
+                    elif kind == "liveness":
+                        redis_bus.publish_liveness(payload)
+                    elif kind == "execution":
+                        redis_bus.publish_execution(payload)
                 self._last_redis_latency_ms = (time.monotonic() - started) * 1000.0
             except Exception as exc:
                 with self._lock:
@@ -712,6 +874,88 @@ class LatestFrameWorker:
                     self.last_error = str(exc)
                 finally:
                     self.last_duration_ms = (time.monotonic() - started) * 1000.0
+
+
+class ShardedLatestFrameWorker:
+    """Latest-frame worker with per-scene ordering and cross-scene parallelism."""
+
+    def __init__(self, handler: Callable[[Dict[str, Any]], None], worker_count: int = 1, name: str = "frame-worker") -> None:
+        self.handler = handler
+        self.worker_count = max(1, int(worker_count))
+        self.name = name
+        self._locks = [threading.RLock() for _ in range(self.worker_count)]
+        self._pending: list[Dict[int, Dict[str, Any]]] = [{} for _ in range(self.worker_count)]
+        self._wake = [threading.Event() for _ in range(self.worker_count)]
+        self._stop = threading.Event()
+        self.processed = 0
+        self.coalesced = 0
+        self.failed = 0
+        self.last_duration_ms = 0.0
+        self.last_error = ""
+        self._metric_lock = threading.RLock()
+        self._threads = [
+            threading.Thread(target=self._run, args=(shard,), name=f"{name}-{shard}", daemon=True)
+            for shard in range(self.worker_count)
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def _shard(self, scene_id: int) -> int:
+        return abs(int(scene_id)) % self.worker_count
+
+    def submit(self, frame: Dict[str, Any]) -> None:
+        scene_id = int(frame.get("sceneId") or 0)
+        shard = self._shard(scene_id)
+        with self._locks[shard]:
+            if scene_id in self._pending[shard]:
+                with self._metric_lock:
+                    self.coalesced += 1
+            self._pending[shard][scene_id] = copy.deepcopy(frame)
+        self._wake[shard].set()
+
+    def status(self) -> Dict[str, Any]:
+        depths = []
+        for shard, lock in enumerate(self._locks):
+            with lock:
+                depths.append(len(self._pending[shard]))
+        with self._metric_lock:
+            return {
+                "queueDepth": sum(depths),
+                "shards": self.worker_count,
+                "shardDepths": depths,
+                "processed": self.processed,
+                "coalesced": self.coalesced,
+                "failed": self.failed,
+                "lastDurationMs": round(self.last_duration_ms, 3),
+                "lastError": self.last_error,
+            }
+
+    def close(self) -> None:
+        self._stop.set()
+        for wake in self._wake:
+            wake.set()
+
+    def _run(self, shard: int) -> None:
+        while not self._stop.is_set():
+            self._wake[shard].wait(0.5)
+            self._wake[shard].clear()
+            with self._locks[shard]:
+                frames = list(self._pending[shard].values())
+                self._pending[shard].clear()
+            for frame in frames:
+                started = time.monotonic()
+                try:
+                    self.handler(frame)
+                    with self._metric_lock:
+                        self.processed += 1
+                        self.last_error = ""
+                except Exception as exc:
+                    with self._metric_lock:
+                        self.failed += 1
+                        self.last_error = str(exc)
+                finally:
+                    with self._metric_lock:
+                        self.last_duration_ms = (time.monotonic() - started) * 1000.0
 
 
 class RealtimeCommandRuntimeProxy:

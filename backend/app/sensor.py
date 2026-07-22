@@ -24,6 +24,7 @@ GENERIC_DATA_SOURCE_LABELS = {"场景数据源", "在线数据", "离线数据",
 
 TASK_STATUS_LABELS = {
     "ready": "待运行",
+    "queued": "排队中",
     "running": "运行中",
     "done": "已完成",
 }

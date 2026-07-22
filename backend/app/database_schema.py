@@ -196,6 +196,26 @@ CREATE TABLE IF NOT EXISTS perception_stream_runs (
     source TEXT NOT NULL DEFAULT 'sumo-perception',
     error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS scene_execution_sessions (
+    execution_id TEXT PRIMARY KEY,
+    scene_id BIGINT NOT NULL,
+    status TEXT NOT NULL,
+    requested_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    speed_rate DOUBLE PRECISION NOT NULL DEFAULT 2,
+    token_cost DOUBLE PRECISION NOT NULL DEFAULT 1,
+    owner_id TEXT NOT NULL DEFAULT '',
+    runner_slot BIGINT,
+    execution_epoch BIGINT NOT NULL DEFAULT 0,
+    run_id TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    first_frame_persisted_at BIGINT,
+    last_persisted_sequence BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_scene_execution_sessions_status
+ON scene_execution_sessions(status, requested_at);
+CREATE INDEX IF NOT EXISTS idx_scene_execution_sessions_scene
+ON scene_execution_sessions(scene_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS perceived_object_state (
     id BIGSERIAL PRIMARY KEY,
     run_id TEXT NOT NULL,
