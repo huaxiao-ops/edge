@@ -1,0 +1,806 @@
+from __future__ import annotations
+
+import copy
+import json
+import os
+import queue
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+class RealtimeSubscription:
+    def __init__(self, close_callback: Optional[Callable[[], None]] = None) -> None:
+        self.queue: queue.Queue = queue.Queue(maxsize=1)
+        self.closed = False
+        self._close_callback = close_callback
+
+    def put(self, item: Dict[str, Any]) -> None:
+        if self.closed:
+            return
+        try:
+            self.queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self.queue.put_nowait(copy.deepcopy(item))
+        except queue.Full:
+            pass
+
+    def get(self, timeout: float = 15.0) -> Optional[Dict[str, Any]]:
+        if self.closed:
+            return None
+        try:
+            return self.queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        if self._close_callback:
+            self._close_callback()
+
+
+class LocalRealtimeBus:
+    def __init__(self, epoch: str = "") -> None:
+        self.transport_epoch = epoch or uuid.uuid4().hex
+        self._lock = threading.RLock()
+        self._frames: Dict[int, Dict[str, Any]] = {}
+        self._control_ticks: Dict[int, Dict[str, Any]] = {}
+        self._runtimes: Dict[int, Dict[str, Any]] = {}
+        self._subscribers: Dict[int, List[RealtimeSubscription]] = {}
+        self._commands: Dict[str, Dict[str, Any]] = {}
+        self._acks: Dict[str, Dict[str, Any]] = {}
+        self._leases: Dict[int, Dict[str, Any]] = {}
+
+    def publish_frame(self, frame: Dict[str, Any]) -> Dict[str, Any]:
+        envelope = self._frame_envelope(frame)
+        scene_id = int(envelope["sceneId"])
+        with self._lock:
+            self._frames[scene_id] = envelope
+            subscribers = list(self._subscribers.get(scene_id) or [])
+        payload = dict(envelope["payload"])
+        payload["transportEpoch"] = envelope["transportEpoch"]
+        for subscription in subscribers:
+            subscription.put(payload)
+        return envelope
+
+    def publish_control_tick(self, frame: Dict[str, Any]) -> Dict[str, Any]:
+        envelope = self._frame_envelope(frame)
+        with self._lock:
+            self._control_ticks[int(envelope["sceneId"])] = envelope
+        return envelope
+
+    def latest_frame(self, scene_id: int) -> Dict[str, Any]:
+        with self._lock:
+            envelope = copy.deepcopy(self._frames.get(int(scene_id)) or {})
+        if not envelope:
+            return {}
+        payload = dict(envelope.get("payload") or {})
+        payload["transportEpoch"] = envelope.get("transportEpoch")
+        return payload
+
+    def latest_control_tick(self, scene_id: int) -> Dict[str, Any]:
+        with self._lock:
+            envelope = copy.deepcopy(self._control_ticks.get(int(scene_id)) or {})
+        return dict(envelope.get("payload") or {}) if envelope else {}
+
+    def publish_runtime(self, runtime: Dict[str, Any]) -> None:
+        task_id = int(runtime.get("taskId") or 0)
+        if task_id:
+            with self._lock:
+                self._runtimes[task_id] = copy.deepcopy(runtime)
+
+    def latest_runtime(self, task_id: int) -> Dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._runtimes.get(int(task_id)) or {})
+
+    def subscribe(self, scene_id: int) -> RealtimeSubscription:
+        scene_id = int(scene_id)
+        subscription = RealtimeSubscription()
+
+        def close() -> None:
+            with self._lock:
+                values = self._subscribers.get(scene_id) or []
+                if subscription in values:
+                    values.remove(subscription)
+
+        subscription._close_callback = close
+        with self._lock:
+            self._subscribers.setdefault(scene_id, []).append(subscription)
+            latest = copy.deepcopy(self._frames.get(scene_id) or {})
+        if latest:
+            payload = dict(latest.get("payload") or {})
+            payload["transportEpoch"] = latest.get("transportEpoch")
+            subscription.put(payload)
+        return subscription
+
+    def submit_command(self, envelope: Dict[str, Any]) -> Dict[str, Any]:
+        command_id = str(envelope.get("commandId") or "")
+        if not command_id:
+            raise ValueError("实时控制命令缺少 commandId。")
+        with self._lock:
+            existing = self._commands.get(command_id)
+            if existing:
+                return copy.deepcopy(existing)
+            self._commands[command_id] = copy.deepcopy(envelope)
+            if len(self._commands) > 100000:
+                self._commands.pop(next(iter(self._commands)))
+        return envelope
+
+    def ack_command(self, envelope: Dict[str, Any]) -> Dict[str, Any]:
+        command_id = str(envelope.get("commandId") or "")
+        if command_id:
+            with self._lock:
+                self._acks[command_id] = copy.deepcopy(envelope)
+                if len(self._acks) > 100000:
+                    self._acks.pop(next(iter(self._acks)))
+        return envelope
+
+    def acquire_scene_lease(self, scene_id: int, owner_id: str, ttl_s: int = 10) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            current = self._leases.get(int(scene_id)) or {}
+            if current and current.get("ownerId") != owner_id and float(current.get("expiresAt") or 0) > now:
+                return False
+            self._leases[int(scene_id)] = {"ownerId": owner_id, "expiresAt": now + max(1, ttl_s)}
+        return True
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "mode": "local",
+                "transportEpoch": self.transport_epoch,
+                "latestSceneCount": len(self._frames),
+                "runtimeCount": len(self._runtimes),
+                "commandCount": len(self._commands),
+            }
+
+    def rotate_epoch(self, epoch: str) -> None:
+        with self._lock:
+            self.transport_epoch = epoch
+            for values in (self._frames, self._control_ticks):
+                for envelope in values.values():
+                    envelope["transportEpoch"] = epoch
+
+    def _frame_envelope(self, frame: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "schemaVersion": 1,
+            "transportEpoch": self.transport_epoch,
+            "sceneId": int(frame.get("sceneId") or 0),
+            "runId": str(frame.get("runId") or ""),
+            "sequence": int(frame.get("sequence") or 0),
+            "simTimeS": float(frame.get("simTimeS") or 0),
+            "emittedAt": int(frame.get("timestamp") or _now_ms()),
+            "payload": copy.deepcopy(frame),
+        }
+
+
+class RedisRealtimeBus:
+    def __init__(self, url: str, epoch: str, prefix: str = "clawtlc:v1") -> None:
+        try:
+            import redis  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("Redis Python client 未安装。") from exc
+        self.transport_epoch = epoch
+        self.prefix = prefix.rstrip(":")
+        self.client = redis.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=0.25,
+            socket_timeout=0.5,
+            health_check_interval=10,
+        )
+        self.client.ping()
+
+    def publish_frame(self, envelope: Dict[str, Any], ttl_s: int) -> None:
+        scene_id = int(envelope.get("sceneId") or 0)
+        raw = _json(envelope)
+        pipe = self.client.pipeline(transaction=False)
+        pipe.setex(f"{self.prefix}:scene:{scene_id}:frame:latest", max(1, ttl_s), raw)
+        pipe.publish(f"{self.prefix}:scene:{scene_id}:frames", raw)
+        pipe.execute()
+
+    def publish_control_tick(self, envelope: Dict[str, Any]) -> None:
+        scene_id = int(envelope.get("sceneId") or 0)
+        raw = _json(envelope)
+        pipe = self.client.pipeline(transaction=False)
+        pipe.setex(f"{self.prefix}:scene:{scene_id}:control:latest", 10, raw)
+        pipe.xadd(
+            f"{self.prefix}:scene:{scene_id}:control:ticks",
+            {"envelope": raw},
+            maxlen=600,
+            approximate=True,
+        )
+        pipe.execute()
+
+    def publish_runtime(self, runtime: Dict[str, Any]) -> None:
+        task_id = int(runtime.get("taskId") or 0)
+        if task_id:
+            self.client.setex(f"{self.prefix}:task:{task_id}:runtime", 15, _json(runtime))
+
+    def latest_runtime(self, task_id: int) -> Dict[str, Any]:
+        raw = self.client.get(f"{self.prefix}:task:{int(task_id)}:runtime")
+        return json.loads(raw) if raw else {}
+
+    def latest_frame(self, scene_id: int) -> Dict[str, Any]:
+        raw = self.client.get(f"{self.prefix}:scene:{int(scene_id)}:frame:latest")
+        envelope = json.loads(raw) if raw else {}
+        return dict(envelope.get("payload") or {})
+
+    def submit_command(self, envelope: Dict[str, Any]) -> None:
+        self.client.xadd(
+            f"{self.prefix}:control:commands",
+            {"envelope": _json(envelope)},
+            maxlen=100000,
+            approximate=True,
+        )
+
+    def ack_command(self, envelope: Dict[str, Any]) -> None:
+        self.client.xadd(
+            f"{self.prefix}:control:acks",
+            {"envelope": _json(envelope)},
+            maxlen=100000,
+            approximate=True,
+        )
+
+    def acquire_scene_lease(self, scene_id: int, owner_id: str, ttl_s: int = 10) -> bool:
+        key = f"{self.prefix}:scene:{int(scene_id)}:owner"
+        current = self.client.get(key)
+        if current == owner_id:
+            self.client.expire(key, ttl_s)
+            return True
+        return bool(self.client.set(key, owner_id, nx=True, ex=ttl_s))
+
+    def subscribe(self, scene_id: int) -> RealtimeSubscription:
+        subscription = RealtimeSubscription()
+        pubsub = self.client.pubsub(ignore_subscribe_messages=True)
+        pubsub.subscribe(f"{self.prefix}:scene:{int(scene_id)}:frames")
+        stop = threading.Event()
+
+        def listen() -> None:
+            try:
+                while not stop.is_set():
+                    message = pubsub.get_message(timeout=0.5)
+                    if not message:
+                        continue
+                    envelope = json.loads(message.get("data") or "{}")
+                    payload = dict(envelope.get("payload") or {})
+                    payload["transportEpoch"] = envelope.get("transportEpoch")
+                    subscription.put(payload)
+            except Exception:
+                pass
+            finally:
+                try:
+                    pubsub.close()
+                except Exception:
+                    pass
+
+        def close() -> None:
+            stop.set()
+            try:
+                pubsub.close()
+            except Exception:
+                pass
+
+        subscription._close_callback = close
+        threading.Thread(target=listen, name=f"redis-scene-{scene_id}", daemon=True).start()
+        latest = self.latest_frame(scene_id)
+        if latest:
+            subscription.put(latest)
+        return subscription
+
+
+class HybridRealtimeBus:
+    def __init__(self) -> None:
+        requested = os.getenv("CLAWTLC_REALTIME_BUS", "hybrid").strip().lower() or "hybrid"
+        if requested not in {"hybrid", "local", "redis"}:
+            requested = "hybrid"
+        self.requested_mode = requested
+        self.transport_epoch = uuid.uuid4().hex
+        self.local = LocalRealtimeBus(self.transport_epoch)
+        self.redis_url = os.getenv("CLAWTLC_REDIS_URL", "redis://127.0.0.1:6379/0")
+        self.max_frame_age_ms = max(1000, int(os.getenv("CLAWTLC_REDIS_MAX_FRAME_AGE_MS", "5000") or 5000))
+        self.command_ttl_s = max(1, int(os.getenv("CLAWTLC_REDIS_COMMAND_TTL_S", "60") or 60))
+        self.redis: Optional[RedisRealtimeBus] = None
+        self._lock = threading.RLock()
+        self._redis_available = False
+        self._last_redis_latency_ms: Optional[float] = None
+        self._last_error = ""
+        self._fallback_count = 0
+        self._last_recovered_at: Optional[int] = None
+        self._last_failed_at: Optional[int] = None
+        self._pending_frames: Dict[int, Dict[str, Any]] = {}
+        self._pending_events: queue.Queue = queue.Queue(maxsize=1024)
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._connect_redis(initial=True)
+        self._writer = threading.Thread(target=self._writer_loop, name="realtime-bus-writer", daemon=True)
+        self._writer.start()
+
+    def publish_frame(self, frame: Dict[str, Any]) -> Dict[str, Any]:
+        envelope = self.local.publish_frame(frame)
+        if self.requested_mode != "local":
+            with self._lock:
+                self._pending_frames[int(envelope["sceneId"])] = envelope
+            self._wake.set()
+        return envelope
+
+    def publish_control_tick(self, frame: Dict[str, Any]) -> Dict[str, Any]:
+        envelope = self.local.publish_control_tick(frame)
+        self._enqueue("control_tick", envelope)
+        return envelope
+
+    def publish_runtime(self, runtime: Dict[str, Any]) -> None:
+        self.local.publish_runtime(runtime)
+        self._enqueue("runtime", copy.deepcopy(runtime))
+
+    def latest_frame(self, scene_id: int) -> Dict[str, Any]:
+        if self._redis_available and self.redis:
+            started = time.monotonic()
+            try:
+                frame = self.redis.latest_frame(scene_id)
+                self._last_redis_latency_ms = (time.monotonic() - started) * 1000.0
+                if frame:
+                    return frame
+            except Exception as exc:
+                self._mark_failed(exc)
+        return self.local.latest_frame(scene_id)
+
+    def latest_local_frame(self, scene_id: int) -> Dict[str, Any]:
+        return self.local.latest_frame(scene_id)
+
+    def latest_control_tick(self, scene_id: int) -> Dict[str, Any]:
+        return self.local.latest_control_tick(scene_id)
+
+    def latest_runtime(self, task_id: int) -> Dict[str, Any]:
+        local = self.local.latest_runtime(task_id)
+        if local:
+            return local
+        if self._redis_available and self.redis:
+            try:
+                return self.redis.latest_runtime(task_id)
+            except Exception as exc:
+                self._mark_failed(exc)
+        return {}
+
+    def subscribe(self, scene_id: int) -> RealtimeSubscription:
+        if self._redis_available and self.redis:
+            try:
+                return _FallbackSubscription(self.redis.subscribe(scene_id), self.local.subscribe(scene_id), self)
+            except Exception as exc:
+                self._mark_failed(exc)
+        return self.local.subscribe(scene_id)
+
+    def submit_command(self, envelope: Dict[str, Any]) -> Dict[str, Any]:
+        body = {
+            **dict(envelope),
+            "transportEpoch": self.transport_epoch,
+            "expiresAt": int(envelope.get("expiresAt") or (_now_ms() + self.command_ttl_s * 1000)),
+        }
+        stored = self.local.submit_command(body)
+        self._enqueue("command", stored)
+        return stored
+
+    def ack_command(self, envelope: Dict[str, Any]) -> Dict[str, Any]:
+        body = {**dict(envelope), "transportEpoch": self.transport_epoch}
+        stored = self.local.ack_command(body)
+        self._enqueue("ack", stored)
+        return stored
+
+    def validate_command(self, envelope: Dict[str, Any], *, scene_id: int, run_id: str) -> None:
+        if str(envelope.get("transportEpoch") or "") != self.transport_epoch:
+            raise RuntimeError("控制命令来自已失效的 transport epoch。")
+        if int(envelope.get("sceneId") or 0) != int(scene_id):
+            raise RuntimeError("控制命令场景不匹配。")
+        envelope_run_id = str(envelope.get("runId") or "")
+        if run_id and envelope_run_id and envelope_run_id != str(run_id):
+            raise RuntimeError("控制命令 SUMO runId 已失效。")
+        if int(envelope.get("expiresAt") or 0) < _now_ms():
+            raise RuntimeError("控制命令已过期。")
+
+    def acquire_scene_lease(self, scene_id: int, owner_id: str, ttl_s: int = 10) -> bool:
+        local_ok = self.local.acquire_scene_lease(scene_id, owner_id, ttl_s)
+        if not local_ok:
+            return False
+        if self._redis_available and self.redis:
+            try:
+                return self.redis.acquire_scene_lease(scene_id, owner_id, ttl_s)
+            except Exception as exc:
+                self._mark_failed(exc)
+        return True
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            pending_frames = len(self._pending_frames)
+            available = self._redis_available
+        return {
+            "configuredMode": self.requested_mode,
+            "mode": "redis" if available else "local",
+            "transportEpoch": self.transport_epoch,
+            "redisAvailable": available,
+            "redisLatencyMs": round(self._last_redis_latency_ms, 3) if self._last_redis_latency_ms is not None else None,
+            "fallbackCount": self._fallback_count,
+            "lastRecoveredAt": self._last_recovered_at,
+            "lastFailedAt": self._last_failed_at,
+            "lastError": self._last_error,
+            "queueDepth": self._pending_events.qsize() + pending_frames,
+            "local": self.local.status(),
+        }
+
+    def close(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def _enqueue(self, kind: str, payload: Dict[str, Any]) -> None:
+        if self.requested_mode == "local":
+            return
+        try:
+            self._pending_events.put_nowait((kind, payload))
+        except queue.Full:
+            self._mark_failed(RuntimeError("Redis 实时写入队列已满。"))
+        self._wake.set()
+
+    def _connect_redis(self, initial: bool = False) -> bool:
+        if self.requested_mode == "local":
+            return False
+        started = time.monotonic()
+        try:
+            client = RedisRealtimeBus(self.redis_url, self.transport_epoch)
+            with self._lock:
+                recovered = not self._redis_available and not initial
+                self.redis = client
+                self._redis_available = True
+                self._last_error = ""
+                self._last_redis_latency_ms = (time.monotonic() - started) * 1000.0
+                if recovered:
+                    self.transport_epoch = uuid.uuid4().hex
+                    self.local.rotate_epoch(self.transport_epoch)
+                    client.transport_epoch = self.transport_epoch
+                    for envelope in self._pending_frames.values():
+                        envelope["transportEpoch"] = self.transport_epoch
+                    retained_events = []
+                    while True:
+                        try:
+                            kind, payload = self._pending_events.get_nowait()
+                        except queue.Empty:
+                            break
+                        if kind in {"runtime", "control_tick"}:
+                            if isinstance(payload, dict) and "transportEpoch" in payload:
+                                payload["transportEpoch"] = self.transport_epoch
+                            retained_events.append((kind, payload))
+                    for event in retained_events:
+                        self._pending_events.put_nowait(event)
+                    self._last_recovered_at = _now_ms()
+            return True
+        except Exception as exc:
+            self._mark_failed(exc, count=not initial)
+            return False
+
+    def _mark_failed(self, exc: Exception, count: bool = True) -> None:
+        with self._lock:
+            was_available = self._redis_available
+            self._redis_available = False
+            self._last_error = str(exc)
+            self._last_failed_at = _now_ms()
+            if count and was_available:
+                self._fallback_count += 1
+
+    def _writer_loop(self) -> None:
+        retry_at = 0.0
+        while not self._stop.is_set():
+            self._wake.wait(0.25)
+            self._wake.clear()
+            if not self._redis_available:
+                if time.monotonic() >= retry_at:
+                    self._connect_redis()
+                    retry_at = time.monotonic() + 2.0
+                if not self._redis_available:
+                    continue
+            redis_bus = self.redis
+            if redis_bus is None:
+                continue
+            with self._lock:
+                frames = list(self._pending_frames.values())
+                self._pending_frames.clear()
+            try:
+                started = time.monotonic()
+                for envelope in frames:
+                    redis_bus.publish_frame(envelope, max(1, self.max_frame_age_ms // 1000))
+                for _ in range(128):
+                    try:
+                        kind, payload = self._pending_events.get_nowait()
+                    except queue.Empty:
+                        break
+                    if kind == "control_tick":
+                        redis_bus.publish_control_tick(payload)
+                    elif kind == "runtime":
+                        redis_bus.publish_runtime(payload)
+                    elif kind == "command":
+                        redis_bus.submit_command(payload)
+                    elif kind == "ack":
+                        redis_bus.ack_command(payload)
+                self._last_redis_latency_ms = (time.monotonic() - started) * 1000.0
+            except Exception as exc:
+                with self._lock:
+                    for envelope in frames:
+                        self._pending_frames[int(envelope.get("sceneId") or 0)] = envelope
+                self._mark_failed(exc)
+
+
+class _FallbackSubscription(RealtimeSubscription):
+    def __init__(self, primary: RealtimeSubscription, fallback: RealtimeSubscription, bus: HybridRealtimeBus) -> None:
+        super().__init__()
+        self.primary = primary
+        self.fallback = fallback
+        self.bus = bus
+        self._stop = threading.Event()
+        self._last_event_id = ""
+        self._last_primary_at = time.monotonic()
+        threading.Thread(target=self._pump, name="hybrid-realtime-subscription", daemon=True).start()
+
+    def _pump(self) -> None:
+        while not self._stop.is_set():
+            frame = self.primary.get(timeout=0.1)
+            if frame:
+                self._last_primary_at = time.monotonic()
+                self._forward(frame)
+            local = self.fallback.get(timeout=0.01)
+            if local and (not self.bus._redis_available or time.monotonic() - self._last_primary_at > 0.75):
+                self._forward(local)
+
+    def _forward(self, frame: Dict[str, Any]) -> None:
+        event_id = str(frame.get("eventId") or "%s:%s" % (frame.get("runId"), frame.get("sequence")))
+        if event_id and event_id == self._last_event_id:
+            return
+        self._last_event_id = event_id
+        self.put(frame)
+
+    def close(self) -> None:
+        self._stop.set()
+        self.primary.close()
+        self.fallback.close()
+        super().close()
+
+
+class SceneFanoutHub:
+    def __init__(self, bus: HybridRealtimeBus) -> None:
+        self.bus = bus
+        self._lock = threading.RLock()
+        self._scenes: Dict[int, Dict[str, Any]] = {}
+
+    def subscribe(self, scene_id: int) -> RealtimeSubscription:
+        scene_id = int(scene_id)
+        client = RealtimeSubscription()
+        with self._lock:
+            state = self._scenes.get(scene_id)
+            if state is None:
+                state = {"clients": [], "upstream": self.bus.subscribe(scene_id), "stop": threading.Event()}
+                self._scenes[scene_id] = state
+                threading.Thread(
+                    target=self._pump,
+                    args=(scene_id, state),
+                    name=f"scene-fanout-{scene_id}",
+                    daemon=True,
+                ).start()
+            state["clients"].append(client)
+
+        def close() -> None:
+            self._remove(scene_id, client)
+
+        client._close_callback = close
+        latest = self.bus.latest_frame(scene_id)
+        if latest:
+            client.put(latest)
+        return client
+
+    def _pump(self, scene_id: int, state: Dict[str, Any]) -> None:
+        upstream = state["upstream"]
+        while not state["stop"].is_set():
+            frame = upstream.get(timeout=1.0)
+            if not frame:
+                continue
+            with self._lock:
+                clients = list(state.get("clients") or [])
+            for client in clients:
+                client.put(frame)
+        upstream.close()
+
+    def _remove(self, scene_id: int, client: RealtimeSubscription) -> None:
+        with self._lock:
+            state = self._scenes.get(scene_id)
+            if not state:
+                return
+            clients = state.get("clients") or []
+            if client in clients:
+                clients.remove(client)
+            if clients:
+                return
+            self._scenes.pop(scene_id, None)
+            state["stop"].set()
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "activeScenes": len(self._scenes),
+                "clientCount": sum(len(item.get("clients") or []) for item in self._scenes.values()),
+            }
+
+    def client_count(self, scene_id: int) -> int:
+        with self._lock:
+            state = self._scenes.get(int(scene_id)) or {}
+            return len(state.get("clients") or [])
+
+
+class LatestFrameWorker:
+    def __init__(self, handler: Callable[[Dict[str, Any]], None]) -> None:
+        self.handler = handler
+        self._lock = threading.RLock()
+        self._pending: Dict[int, Dict[str, Any]] = {}
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self.processed = 0
+        self.coalesced = 0
+        self.failed = 0
+        self.last_duration_ms = 0.0
+        self.last_error = ""
+        threading.Thread(target=self._run, name="perception-persistence", daemon=True).start()
+
+    def submit(self, frame: Dict[str, Any]) -> None:
+        scene_id = int(frame.get("sceneId") or 0)
+        with self._lock:
+            if scene_id in self._pending:
+                self.coalesced += 1
+            self._pending[scene_id] = copy.deepcopy(frame)
+        self._wake.set()
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            depth = len(self._pending)
+        return {
+            "queueDepth": depth,
+            "processed": self.processed,
+            "coalesced": self.coalesced,
+            "failed": self.failed,
+            "lastDurationMs": round(self.last_duration_ms, 3),
+            "lastError": self.last_error,
+        }
+
+    def close(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(0.5)
+            self._wake.clear()
+            with self._lock:
+                frames = list(self._pending.values())
+                self._pending.clear()
+            for frame in frames:
+                started = time.monotonic()
+                try:
+                    self.handler(frame)
+                    self.processed += 1
+                    self.last_error = ""
+                except Exception as exc:
+                    self.failed += 1
+                    self.last_error = str(exc)
+                finally:
+                    self.last_duration_ms = (time.monotonic() - started) * 1000.0
+
+
+class RealtimeCommandRuntimeProxy:
+    """Mirrors built-in adapter commands to the realtime command/ACK streams."""
+
+    def __init__(self, runtime: Any, bus: HybridRealtimeBus) -> None:
+        self.runtime = runtime
+        self.bus = bus
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.runtime, name)
+
+    def extend_green(self, scene_id: int, signal_id: str, target_phase: int, seconds: int, command_key: str = ""):
+        return self._execute(
+            "signal.green-extension",
+            scene_id,
+            command_key,
+            {"signalId": signal_id, "targetPhase": target_phase, "requestedSeconds": seconds},
+            lambda: self.runtime.extend_green(scene_id, signal_id, target_phase, seconds, command_key),
+        )
+
+    def set_phase_duration(self, scene_id: int, signal_id: str, target_phase: int, duration_s: float, command_key: str = ""):
+        return self._execute(
+            "signal.phase-duration",
+            scene_id,
+            command_key,
+            {"signalId": signal_id, "targetPhase": target_phase, "durationS": duration_s},
+            lambda: self.runtime.set_phase_duration(scene_id, signal_id, target_phase, duration_s, command_key),
+        )
+
+    def slow_down(self, scene_id: int, vehicle_id: str, speed_mps: float, duration_s: float, command_key: str = ""):
+        return self._execute(
+            "vehicle.speed-guidance",
+            scene_id,
+            command_key,
+            {"vehicleId": vehicle_id, "speedMps": speed_mps, "durationS": duration_s},
+            lambda: self.runtime.slow_down(scene_id, vehicle_id, speed_mps, duration_s, command_key),
+        )
+
+    def hold_vehicle(self, scene_id: int, vehicle_id: str, stop_id: str, duration_s: float, command_key: str = ""):
+        return self._execute(
+            "vehicle.station-hold",
+            scene_id,
+            command_key,
+            {"vehicleId": vehicle_id, "stopId": stop_id, "durationS": duration_s},
+            lambda: self.runtime.hold_vehicle(scene_id, vehicle_id, stop_id, duration_s, command_key),
+        )
+
+    def change_lane(self, scene_id: int, vehicle_id: str, lane_index: int, duration_s: float, command_key: str = ""):
+        return self._execute(
+            "vehicle.lane-change",
+            scene_id,
+            command_key,
+            {"vehicleId": vehicle_id, "laneIndex": lane_index, "durationS": duration_s},
+            lambda: self.runtime.change_lane(scene_id, vehicle_id, lane_index, duration_s, command_key),
+        )
+
+    def _execute(
+        self,
+        kind: str,
+        scene_id: int,
+        command_key: str,
+        payload: Dict[str, Any],
+        execute: Callable[[], Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        frame = self.bus.latest_frame(scene_id)
+        command_id = str(command_key or uuid.uuid4().hex)
+        control_run_id = command_id.split(":", 1)[0]
+        envelope = self.bus.submit_command(
+            {
+                "commandId": command_id,
+                "controlRunId": control_run_id,
+                "sourceDecisionId": command_id,
+                "sceneId": int(scene_id),
+                "runId": str(frame.get("runId") or ""),
+                "kind": kind,
+                "payload": payload,
+            }
+        )
+        self.bus.validate_command(envelope, scene_id=scene_id, run_id=str(frame.get("runId") or ""))
+        try:
+            result = execute()
+        except Exception as exc:
+            self.bus.ack_command(
+                {
+                    **envelope,
+                    "accepted": False,
+                    "executed": False,
+                    "executedAt": _now_ms(),
+                    "rejectReason": str(exc),
+                }
+            )
+            raise
+        self.bus.ack_command(
+            {
+                **envelope,
+                "accepted": str(result.get("state") or "") not in {"error", "rejected"},
+                "executed": str(result.get("state") or "") in {"applied", "done", "accepted"},
+                "executedAt": _now_ms(),
+                "result": result,
+                "rejectReason": str(result.get("rejectReason") or ""),
+            }
+        )
+        return result

@@ -87,6 +87,9 @@ def test_runtime_speed_settings_and_map_contract() -> None:
         project_root,
         runtime_root / "uploads",
         lambda frame: None,
+        lambda frame: None,
+        lambda frame: None,
+        lambda scene_id: 0,
         lambda scene_id, run_id, status, message: None,
         lambda scene_id, run_id, proposed_run_id, reason, sim_time_s: True,
     )
@@ -150,6 +153,9 @@ def test_live_worker_rolls_over_without_replacing_subscription() -> None:
         project_root,
         runtime_root / "uploads",
         lambda frame: None,
+        lambda frame: None,
+        lambda frame: None,
+        lambda scene_id: 0,
         lambda scene_id, run_id, status, message: None,
         on_cycle,
     )

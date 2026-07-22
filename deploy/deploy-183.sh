@@ -26,6 +26,10 @@ cd "$ROOT_DIR"
 
 git pull --ff-only
 
+if ! bash "$ROOT_DIR/deploy/redis-183.sh"; then
+  echo "warning: Redis is unavailable; backend will start in local realtime mode" >&2
+fi
+
 cd "$ROOT_DIR/backend"
 if [ ! -d .venv ]; then
   python3 -m venv .venv
@@ -89,6 +93,12 @@ stop_pidfile "$LOG_DIR/backend-$BACKEND_PORT.pid"
 stop_pidfile "$LOG_DIR/frontend-$FRONTEND_PORT.pid"
 stop_port "$BACKEND_PORT"
 stop_port "$FRONTEND_PORT"
+
+if docker ps --format '{{.Names}}' | grep -qx clawtlc-redis; then
+  docker exec clawtlc-redis redis-cli EVAL \
+    "for _, key in ipairs(redis.call('keys', ARGV[1])) do redis.call('del', key) end return 1" \
+    0 'clawtlc:v1:scene:*:owner' >/dev/null 2>&1 || true
+fi
 
 cd "$ROOT_DIR"
 nohup deploy/run-backend.sh > "$LOG_DIR/backend-$BACKEND_PORT.log" 2>&1 &

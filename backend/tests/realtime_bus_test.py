@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import os
+import time
+
+from app.realtime_bus import HybridRealtimeBus, LatestFrameWorker, LocalRealtimeBus, SceneFanoutHub
+
+
+def test_local_latest_and_single_slot_subscription() -> None:
+    bus = LocalRealtimeBus("epoch-a")
+    subscription = bus.subscribe(5)
+    for sequence in range(1, 5):
+        bus.publish_frame(
+            {
+                "sceneId": 5,
+                "runId": "run-a",
+                "sequence": sequence,
+                "simTimeS": float(sequence),
+                "eventId": "run-a:%s" % sequence,
+            }
+        )
+    latest = subscription.get(timeout=0.1)
+    assert latest and latest["sequence"] == 4
+    assert bus.latest_frame(5)["sequence"] == 4
+    subscription.close()
+
+
+def test_scene_fanout_uses_one_upstream() -> None:
+    previous = os.environ.get("CLAWTLC_REALTIME_BUS")
+    os.environ["CLAWTLC_REALTIME_BUS"] = "local"
+    try:
+        bus = HybridRealtimeBus()
+        hub = SceneFanoutHub(bus)
+        first = hub.subscribe(9)
+        second = hub.subscribe(9)
+        bus.publish_frame({"sceneId": 9, "runId": "r", "sequence": 1, "simTimeS": 1})
+        assert first.get(timeout=1)["sequence"] == 1
+        assert second.get(timeout=1)["sequence"] == 1
+        assert hub.status() == {"activeScenes": 1, "clientCount": 2}
+        first.close()
+        second.close()
+        bus.close()
+    finally:
+        if previous is None:
+            os.environ.pop("CLAWTLC_REALTIME_BUS", None)
+        else:
+            os.environ["CLAWTLC_REALTIME_BUS"] = previous
+
+
+def test_command_epoch_expiry_and_idempotency() -> None:
+    previous = os.environ.get("CLAWTLC_REALTIME_BUS")
+    os.environ["CLAWTLC_REALTIME_BUS"] = "local"
+    try:
+        bus = HybridRealtimeBus()
+        command = bus.submit_command(
+            {
+                "commandId": "cmd-1",
+                "controlRunId": "control-1",
+                "sourceDecisionId": "decision-1",
+                "sceneId": 5,
+                "runId": "run-1",
+                "kind": "signal.green-extension",
+                "payload": {"requestedSeconds": 8},
+            }
+        )
+        duplicate = bus.submit_command({**command, "payload": {"requestedSeconds": 99}})
+        assert duplicate["payload"]["requestedSeconds"] == 8
+        bus.validate_command(command, scene_id=5, run_id="run-1")
+        expired = {**command, "commandId": "cmd-2", "expiresAt": int(time.time() * 1000) - 1}
+        try:
+            bus.validate_command(expired, scene_id=5, run_id="run-1")
+            raise AssertionError("expired command should fail")
+        except RuntimeError as exc:
+            assert "过期" in str(exc)
+        bus.close()
+    finally:
+        if previous is None:
+            os.environ.pop("CLAWTLC_REALTIME_BUS", None)
+        else:
+            os.environ["CLAWTLC_REALTIME_BUS"] = previous
+
+
+def test_latest_frame_worker_coalesces_slow_writes() -> None:
+    handled = []
+
+    def handler(frame):
+        handled.append(frame["sequence"])
+        time.sleep(0.03)
+
+    worker = LatestFrameWorker(handler)
+    for sequence in range(1, 20):
+        worker.submit({"sceneId": 5, "sequence": sequence})
+    deadline = time.time() + 2
+    while time.time() < deadline and (not handled or handled[-1] != 19):
+        time.sleep(0.02)
+    assert handled and handled[-1] == 19
+    assert worker.status()["coalesced"] > 0
+    worker.close()
+
+
+if __name__ == "__main__":
+    test_local_latest_and_single_slot_subscription()
+    test_scene_fanout_uses_one_upstream()
+    test_command_epoch_expiry_and_idempotency()
+    test_latest_frame_worker_coalesces_slow_writes()
+    print("realtime bus tests passed")

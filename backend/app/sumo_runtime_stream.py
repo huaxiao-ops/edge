@@ -310,6 +310,9 @@ class SceneSumoRuntime:
         repo_root: Path,
         upload_root: Path,
         on_persist: Callable[[Dict[str, Any]], None],
+        on_publish: Callable[[Dict[str, Any]], None],
+        on_control_tick: Callable[[Dict[str, Any]], None],
+        external_subscriber_count: Callable[[int], int],
         on_status: Callable[[int, str, str, str], None],
         on_cycle: Callable[[int, str, str, str, float], bool],
     ) -> None:
@@ -319,6 +322,9 @@ class SceneSumoRuntime:
         self.repo_root = repo_root
         self.upload_root = upload_root
         self.on_persist = on_persist
+        self.on_publish = on_publish
+        self.on_control_tick = on_control_tick
+        self.external_subscriber_count = external_subscriber_count
         self.on_status = on_status
         self.on_cycle = on_cycle
         self.stop_event = threading.Event()
@@ -542,6 +548,7 @@ class SceneSumoRuntime:
                 subscription.queue.put_nowait(frame)
             except queue.Full:
                 pass
+        self.on_publish(frame)
 
     def _run(self) -> None:
         try:
@@ -632,7 +639,7 @@ class SceneSumoRuntime:
                     control_applied
                     or not self.ready_event.is_set()
                     or (
-                        self.subscriber_count() > 0
+                        (self.subscriber_count() > 0 or self.external_subscriber_count(self.scene_id) > 0)
                         and now_monotonic - last_publish_at >= (1.0 / SUMO_RUNTIME_MAX_PUBLISH_FPS) - 0.001
                     )
                 )
@@ -663,6 +670,7 @@ class SceneSumoRuntime:
                         frame = self._build_frame(connection, sequence)
                     persist_started = time.monotonic()
                     try:
+                        self.on_control_tick(frame)
                         self.on_persist(frame)
                     finally:
                         persist_duration_ms = max(0.0, (time.monotonic() - persist_started) * 1000.0)
@@ -1212,12 +1220,18 @@ class SumoRuntimeManager:
         repo_root: Path,
         upload_root: Path,
         on_persist: Callable[[Dict[str, Any]], None],
+        on_publish: Callable[[Dict[str, Any]], None],
+        on_control_tick: Callable[[Dict[str, Any]], None],
+        external_subscriber_count: Callable[[int], int],
         on_status: Callable[[int, str, str, str], None],
         on_cycle: Callable[[int, str, str, str, float], bool],
     ) -> None:
         self.repo_root = repo_root
         self.upload_root = upload_root
         self.on_persist = on_persist
+        self.on_publish = on_publish
+        self.on_control_tick = on_control_tick
+        self.external_subscriber_count = external_subscriber_count
         self.on_status = on_status
         self.on_cycle = on_cycle
         self.lock = threading.RLock()
@@ -1238,6 +1252,9 @@ class SumoRuntimeManager:
                 self.repo_root,
                 self.upload_root,
                 self.on_persist,
+                self.on_publish,
+                self.on_control_tick,
+                self.external_subscriber_count,
                 self.on_status,
                 self.on_cycle,
             )

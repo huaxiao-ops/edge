@@ -22,6 +22,12 @@ if [ -f "$DATABASE_ENV" ]; then
   . "$DATABASE_ENV"
   set +a
 fi
+REDIS_ENV="${CLAWTLC_REDIS_ENV:-/data/ClawTLC/redis/clawtlc-platform.env}"
+if [ -f "$REDIS_ENV" ]; then
+  set -a
+  . "$REDIS_ENV"
+  set +a
+fi
 export CLAWTLC_STATIC_ROOT="${CLAWTLC_STATIC_ROOT:-$ROOT_DIR/frontend/public}"
 export CLAWTLC_UPLOAD_ROOT="${CLAWTLC_UPLOAD_ROOT:-$ROOT_DIR/backend/instance/uploads}"
 if [ -d /usr/share/sumo ]; then

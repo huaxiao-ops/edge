@@ -36,12 +36,21 @@ class AlgorithmTargetResolver(Protocol):
         """Resolve one manifest-declared semantic target."""
 
 
+class AlgorithmRealtimeReader(Protocol):
+    def latest_frame(self) -> Mapping[str, Any]:
+        """Read the latest authoritative scene frame without a database round trip."""
+
+    def latest_control_tick(self) -> Mapping[str, Any]:
+        """Read the latest ordered 1 Hz control frame."""
+
+
 @dataclass(frozen=True)
 class AlgorithmServices:
     data: Optional[AlgorithmDataReader] = None
     outputs: Optional[AlgorithmOutputSink] = None
     commands: Optional[AlgorithmCommandBus] = None
     targets: Optional[AlgorithmTargetResolver] = None
+    realtime: Optional[AlgorithmRealtimeReader] = None
 
 
 @dataclass

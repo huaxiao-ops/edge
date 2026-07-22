@@ -1,5 +1,18 @@
 # Sidecar Deployment
 
+## Redis realtime plane
+
+Redis is an optional realtime transport. PostgreSQL remains the authoritative
+business and audit store. Prepare the local-only Redis 7 container with:
+
+```bash
+bash deploy/redis-183.sh
+```
+
+The generated environment selects `hybrid` mode. A Redis outage automatically
+falls back to the in-process bus; set `CLAWTLC_REALTIME_BUS=local` for an
+explicit rollback without changing the database.
+
 ## PostgreSQL production storage
 
 Prepare PostgreSQL and its pending application environment:

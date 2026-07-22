@@ -26,6 +26,7 @@ from .database_schema import POSTGRES_SCHEMA_SQL, SQLITE_TELEMETRY_SCHEMA_SQL
 from .control import LIVE_SIGNAL_REPLAY, STATION_PRIORITY_CONTROL_ALGO_KEY, resolve_control_task_runtime, signal_status
 from .devices import get_signal_controller
 from .perception_engine import PerceptionEngine
+from .realtime_bus import HybridRealtimeBus, LatestFrameWorker, RealtimeCommandRuntimeProxy, SceneFanoutHub
 from .roadnet_asset import build_uploaded_roadnet_asset
 from .section_priority import (
     SECTION_PRIORITY_CONTROL_ALGO_KEY,
@@ -172,16 +173,27 @@ class PlatformStore:
         self._control_stream_cache: Dict[int, Dict[str, Any]] = {}
         self._control_task_locks_guard = threading.RLock()
         self._control_task_locks: Dict[int, threading.RLock] = {}
+        self._runtime_checkpoint_at: Dict[int, int] = {}
+        self._realtime_owner_id = "%s-%s" % (socket.gethostname(), os.getpid())
+        self._realtime_lease_at: Dict[int, float] = {}
+        self.realtime_bus = HybridRealtimeBus()
+        self.scene_fanout = SceneFanoutHub(self.realtime_bus)
         self.perception_engine = PerceptionEngine(static_root)
+        self.persistence_worker = LatestFrameWorker(self._persist_live_sumo_frame)
+        self.control_tick_worker = LatestFrameWorker(self._process_live_sumo_control_frame)
         self.sumo_runtime = SumoRuntimeManager(
             repo_root=self.repo_root,
             upload_root=upload_root,
-            on_persist=self._persist_live_sumo_frame,
+            on_persist=self.persistence_worker.submit,
+            on_publish=self._publish_live_sumo_frame,
+            on_control_tick=self.control_tick_worker.submit,
+            external_subscriber_count=self.scene_fanout.client_count,
             on_status=self._update_live_sumo_status,
             on_cycle=self._rollover_live_sumo_cycle,
         )
-        self.station_priority_runtime = StationPriorityRuntimeManager(self.sumo_runtime)
-        self.section_priority_runtime = SectionPriorityRuntimeManager(self.sumo_runtime)
+        command_runtime = RealtimeCommandRuntimeProxy(self.sumo_runtime, self.realtime_bus)
+        self.station_priority_runtime = StationPriorityRuntimeManager(command_runtime)
+        self.section_priority_runtime = SectionPriorityRuntimeManager(command_runtime)
         self.algorithm_catalog = get_algorithm_catalog()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
@@ -259,6 +271,12 @@ class PlatformStore:
             "ingest": metrics,
             "maintenance": maintenance,
             "controlLogs": control_logs,
+            "realtime": {
+                **self.realtime_bus.status(),
+                "fanout": self.scene_fanout.status(),
+                "persistence": self.persistence_worker.status(),
+                "controlConsumer": self.control_tick_worker.status(),
+            },
         }
 
     def _control_storage_sizes(self) -> Dict[str, Any]:
@@ -2781,9 +2799,14 @@ class PlatformStore:
                 "lastFrameAt": None,
                 "message": "SUMO 感知流已停止。",
             }
-        updated_at = int(stream.get("updatedAt") or 0)
+        realtime_frame = self.realtime_bus.latest_frame(scene_id)
+        realtime_matches = bool(realtime_frame) and str(realtime_frame.get("runId") or "") == str(stream.get("runId") or "")
+        updated_at = max(
+            int(stream.get("updatedAt") or 0),
+            int(realtime_frame.get("timestamp") or 0) if realtime_matches else 0,
+        )
         age_ms = max(0, now - updated_at) if updated_at else SUMO_PERCEPTION_FAILED_MS + 1
-        if not self._sumo_stream_has_snapshot(str(stream.get("runId") or "")):
+        if not realtime_matches and not self._sumo_stream_has_snapshot(str(stream.get("runId") or "")):
             status = "waiting" if age_ms <= SUMO_PERCEPTION_FAILED_MS else "failed"
             message = "SUMO 新周期正在等待首帧。" if status == "waiting" else "SUMO 新周期在 30 秒内未产生首帧。"
         elif age_ms <= SUMO_PERCEPTION_FRESHNESS_MS:
@@ -2885,6 +2908,58 @@ class PlatformStore:
                     (now, now, stream.get("runId")),
                 )
                 self.sumo_runtime.stop(scene_id)
+
+    def _publish_live_sumo_frame(self, frame: Dict[str, Any]) -> None:
+        scene_id = int(frame.get("sceneId") or 0)
+        if not scene_id:
+            return
+        now = time.monotonic()
+        last_lease = float(self._realtime_lease_at.get(scene_id) or 0.0)
+        if now - last_lease >= 3.0:
+            if not self.realtime_bus.acquire_scene_lease(scene_id, self._realtime_owner_id, ttl_s=10):
+                raise RuntimeError("场景 %s 检测到重复的 SUMO owner。" % scene_id)
+            self._realtime_lease_at[scene_id] = now
+        self.realtime_bus.publish_frame(frame)
+
+    def _process_live_sumo_control_frame(self, frame: Dict[str, Any]) -> None:
+        run_id = str(frame.get("runId") or "")
+        scene_id = int(frame.get("sceneId") or 0)
+        if not run_id or not scene_id:
+            return
+        latest = self.realtime_bus.latest_local_frame(scene_id)
+        if latest and str(latest.get("runId") or "") != run_id:
+            return
+        if latest and float(latest.get("simTimeS") or 0) - float(frame.get("simTimeS") or 0) > 2.0:
+            return
+        self.realtime_bus.publish_control_tick(frame)
+        scene = self.get_scene(scene_id) or {}
+        for task in self.list_control_tasks(scene_id):
+            if str(task.get("status") or "") != "running":
+                continue
+            try:
+                runtime = self.get_runtime(int(task.get("id") or 0))
+                if self._is_section_priority_control_task(task, scene) and str(
+                    runtime.get("sectionCycleMode") or "control"
+                ) == "baseline":
+                    self._update_section_calibration_runtime(task, runtime, frame)
+                    continue
+                self._tick_control_plugin(task, scene, runtime, frame)
+            except Exception as exc:
+                message = "控制任务消费 SUMO 实时帧失败：%s" % exc
+                self.update_control_task(int(task.get("id") or 0), {"status": "error"})
+                runtime = self.get_runtime(int(task.get("id") or 0))
+                self._finalize_control_run(task, runtime, "error")
+                self._stop_control_plugin(task, runtime)
+                runtime.update(
+                    {
+                        "status": "error",
+                        "updatedAt": int(frame.get("timestamp") or now_ms()),
+                        "error": message,
+                        "runStatus": "error",
+                        "runMessage": message,
+                    }
+                )
+                self._save_runtime(runtime)
 
     def _persist_live_sumo_frame(self, frame: Dict[str, Any]) -> None:
         run_id = str(frame.get("runId") or "")
@@ -3055,26 +3130,7 @@ class PlatformStore:
                     "simTimeS": sim_time,
                 }
             )
-            self._save_runtime(runtime)
-        for task in self.list_control_tasks():
-            if int(task.get("sceneId") or 0) != scene_id or str(task.get("status") or "") != "running":
-                continue
-            try:
-                runtime = self.get_runtime(int(task.get("id") or 0))
-                if self._is_section_priority_control_task(task, self.get_scene(scene_id)) and str(
-                    runtime.get("sectionCycleMode") or "control"
-                ) == "baseline":
-                    self._update_section_calibration_runtime(task, runtime, frame)
-                    continue
-                self._tick_control_plugin(task, self.get_scene(scene_id) or {}, runtime, frame)
-            except Exception as exc:
-                message = "控制任务消费 SUMO 实时帧失败：%s" % exc
-                self.update_control_task(int(task.get("id") or 0), {"status": "error"})
-                runtime = self.get_runtime(int(task.get("id") or 0))
-                self._finalize_control_run(task, runtime, "error")
-                self._stop_control_plugin(task, runtime)
-                runtime.update({"status": "error", "updatedAt": timestamp, "error": message, "runStatus": "error", "runMessage": message})
-                self._save_runtime(runtime)
+            self._save_runtime(runtime, checkpoint=False)
 
     def _tick_control_plugin(
         self,
@@ -3101,9 +3157,9 @@ class PlatformStore:
                 raise RuntimeError("控制算法插件未加载：%s" % key)
             callback = None
             if self._is_station_priority_control_task(task, scene):
-                callback = lambda: self._tick_station_priority_control_task(task, scene, runtime)
+                callback = lambda: self._tick_station_priority_control_task(task, scene, runtime, frame)
             elif self._is_section_priority_control_task(task, scene):
-                callback = lambda: self._tick_section_priority_control_task(task, scene, runtime)
+                callback = lambda: self._tick_section_priority_control_task(task, scene, runtime, frame)
             result = plugin.tick(
                 self._algorithm_plugin_context(
                     key,
@@ -3124,7 +3180,7 @@ class PlatformStore:
                 for key_name in ("controlRunId", "perceptionRunId"):
                     if runtime.get(key_name):
                         next_runtime[key_name] = runtime.get(key_name)
-                self._save_runtime(next_runtime)
+                self._save_runtime(next_runtime, checkpoint=frame is None)
                 return next_runtime
             return runtime
 
@@ -3603,7 +3659,7 @@ class PlatformStore:
                 "runMessage": "当前 SUMO cycle 正在采集无控制基线，不下发控制命令。",
             }
         )
-        self._save_runtime(runtime)
+        self._save_runtime(runtime, checkpoint=frame is None)
         return runtime
 
     def _rollover_live_sumo_cycle(
@@ -4139,10 +4195,10 @@ class PlatformStore:
             return {}
 
     def subscribe_sumo_runtime(self, scene_id: int):
-        return self.sumo_runtime.subscribe(scene_id)
+        return self.scene_fanout.subscribe(scene_id)
 
     def latest_sumo_runtime_frame(self, scene_id: int) -> Dict[str, Any]:
-        return self.sumo_runtime.latest(scene_id)
+        return self.realtime_bus.latest_frame(scene_id) or self.sumo_runtime.latest(scene_id)
 
     def sumo_runtime_settings(self, scene_id: int) -> Dict[str, Any]:
         return self.sumo_runtime.runtime_settings(scene_id)
@@ -4270,20 +4326,33 @@ class PlatformStore:
             and str(item.get("eventType") or "") in {"station_arrival", "station_departure"}
         ][: max(1, int(limit))]
 
-    def _sumo_control_context_from_perception_stream(self, scene: Dict[str, Any], stream: Dict[str, Any]) -> Dict[str, Any]:
+    def _sumo_control_context_from_perception_stream(
+        self,
+        scene: Dict[str, Any],
+        stream: Dict[str, Any],
+        frame: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         run_id = str(stream.get("runId") or "")
         sim_time = float(stream.get("simTimeS") or 0)
         if not run_id:
             return {}
-        vehicles = self._perceived_payloads_at_time(
-            "perceived_object_state",
-            run_id,
-            sim_time,
-            target_only=True,
-        )
-        states = self._perceived_payloads_at_time("perceived_lane_state", run_id, sim_time)
-        events = self._perceived_event_payloads_until(run_id, sim_time)
-        signals = self._perceived_payloads_at_time("perceived_signal_state", run_id, sim_time)
+        if frame:
+            sim_time = float(frame.get("simTimeS") or sim_time)
+            run_id = str(frame.get("runId") or run_id)
+            vehicles = [dict(item) for item in frame.get("vehicles") or [] if isinstance(item, dict) and bool(item.get("targetBus"))]
+            states = [dict(item) for item in frame.get("laneStats") or [] if isinstance(item, dict)]
+            events = [dict(item) for item in frame.get("events") or [] if isinstance(item, dict)]
+            signals = [dict(item) for item in frame.get("signals") or [] if isinstance(item, dict)]
+        else:
+            vehicles = self._perceived_payloads_at_time(
+                "perceived_object_state",
+                run_id,
+                sim_time,
+                target_only=True,
+            )
+            states = self._perceived_payloads_at_time("perceived_lane_state", run_id, sim_time)
+            events = self._perceived_event_payloads_until(run_id, sim_time)
+            signals = self._perceived_payloads_at_time("perceived_signal_state", run_id, sim_time)
         return {
             "source": "platform-perception",
             "label": "平台持续感知",
@@ -4885,11 +4954,24 @@ class PlatformStore:
         task: Dict[str, Any],
         scene: Dict[str, Any],
         runtime: Dict[str, Any],
+        frame: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
+        if frame and str(frame.get("runId") or ""):
+            stream = {
+                **stream,
+                "runId": str(frame.get("runId") or ""),
+                "sceneId": int(frame.get("sceneId") or scene.get("id") or 0),
+                "status": "running",
+                "simTimeS": float(frame.get("simTimeS") or 0),
+                "updatedAt": int(frame.get("timestamp") or now_ms()),
+            }
         if not stream:
             raise RuntimeError("区段保障实时算法缺少运行中的感知流。")
-        runtime = self._apply_control_perception_health(task, runtime, persist=True, fail_task=True)
+        if frame:
+            runtime.update({"perceptionHealth": "healthy", "perceptionAgeMs": 0, "lastPerceptionFrameAt": int(frame.get("timestamp") or now_ms()), "waitingSince": None, "runStatus": "running", "runMessage": "", "error": ""})
+        else:
+            runtime = self._apply_control_perception_health(task, runtime, persist=True, fail_task=True)
         if runtime.get("perceptionHealth") != "healthy":
             return runtime
         control_run_id = str(runtime.get("controlRunId") or "")
@@ -4915,7 +4997,7 @@ class PlatformStore:
                     "playbackStartedAt": stream.get("startedAt") or now_ms(),
                 }
             )
-        snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id)
+        snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id, frame)
         result = self.section_priority_runtime.tick(control_run_id, snapshot)
         self.control_runtime_logs.write(
             control_run_id,
@@ -4951,7 +5033,7 @@ class PlatformStore:
                 "runStatus": "running",
             }
         )
-        self._save_runtime(runtime)
+        self._save_runtime(runtime, checkpoint=frame is None)
         return runtime
 
     def _mirror_section_algorithm_signal_commands(
@@ -5383,9 +5465,23 @@ class PlatformStore:
         self,
         stream: Dict[str, Any],
         control_run_id: str,
+        frame: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         run_id = str(stream.get("runId") or "")
         sim_time = float(stream.get("simTimeS") or 0.0)
+        if frame:
+            return {
+                "simTimeS": float(frame.get("simTimeS") or sim_time),
+                "perceptionRunId": str(frame.get("runId") or run_id),
+                "controlRunId": control_run_id,
+                "vehicles": [
+                    dict(item)
+                    for item in frame.get("vehicles") or []
+                    if isinstance(item, dict) and bool(item.get("targetBus"))
+                ],
+                "lanes": [dict(item) for item in frame.get("laneStats") or [] if isinstance(item, dict)],
+                "signals": [dict(item) for item in frame.get("signals") or [] if isinstance(item, dict)],
+            }
         return {
             "simTimeS": sim_time,
             "perceptionRunId": run_id,
@@ -5659,11 +5755,24 @@ class PlatformStore:
         task: Dict[str, Any],
         scene: Dict[str, Any],
         runtime: Dict[str, Any],
+        frame: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         stream = self._active_sumo_perception_stream(int(scene.get("id") or 0))
+        if frame and str(frame.get("runId") or ""):
+            stream = {
+                **stream,
+                "runId": str(frame.get("runId") or ""),
+                "sceneId": int(frame.get("sceneId") or scene.get("id") or 0),
+                "status": "running",
+                "simTimeS": float(frame.get("simTimeS") or 0),
+                "updatedAt": int(frame.get("timestamp") or now_ms()),
+            }
         if not stream:
             raise RuntimeError("进出站保障实时算法缺少运行中的感知流。")
-        runtime = self._apply_control_perception_health(task, runtime, persist=True, fail_task=True)
+        if frame:
+            runtime.update({"perceptionHealth": "healthy", "perceptionAgeMs": 0, "lastPerceptionFrameAt": int(frame.get("timestamp") or now_ms()), "waitingSince": None, "runStatus": "running", "runMessage": "", "error": ""})
+        else:
+            runtime = self._apply_control_perception_health(task, runtime, persist=True, fail_task=True)
         if runtime.get("perceptionHealth") != "healthy":
             return runtime
         expected_perception_run_id = str(runtime.get("perceptionRunId") or "")
@@ -5688,7 +5797,7 @@ class PlatformStore:
                     "playbackStartedAt": stream.get("startedAt") or now_ms(),
                 }
             )
-        snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id)
+        snapshot = self._station_priority_sqlite_snapshot(stream, control_run_id, frame)
         result = self.station_priority_runtime.tick(control_run_id, snapshot)
         self._record_station_algorithm_logs(control_run_id, task, result.get("logRows") or {})
         binding = runtime.get("binding") if isinstance(runtime.get("binding"), dict) else resolve_control_task_runtime(task, scene)
@@ -5697,7 +5806,7 @@ class PlatformStore:
         all_cases = self._station_priority_algorithm_cases(task, binding, all_case_result)
         commands = self._station_priority_algorithm_commands(result, all_cases, control_run_id)
         effects = self._station_priority_algorithm_effects(result, all_cases, commands)
-        context = self._sumo_control_context_from_perception_stream(scene, stream)
+        context = self._sumo_control_context_from_perception_stream(scene, stream, frame)
         context.update(
             {
                 "source": "platform-perception-live-algorithm",
@@ -5758,7 +5867,7 @@ class PlatformStore:
                 "runStatus": "running",
             }
         )
-        self._save_runtime(runtime)
+        self._save_runtime(runtime, checkpoint=frame is None)
         if mirrored:
             self._record_station_priority_control_result(task, commands, effects, primary)
         return runtime
@@ -7323,6 +7432,9 @@ class PlatformStore:
                         "error": str(snapshot.get("error") or ""),
                         "detectionSummary": snapshot.get("detectionSummary"),
                     }
+        cached_runtime = self.realtime_bus.latest_runtime(task_id)
+        if cached_runtime:
+            return cached_runtime
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM task_runtime WHERE task_id = ?", (task_id,)).fetchone()
         if not row:
@@ -8628,7 +8740,16 @@ class PlatformStore:
         frame["index"] = 0
         return frame
 
-    def _save_runtime(self, runtime: Dict[str, Any]) -> None:
+    def _save_runtime(self, runtime: Dict[str, Any], *, checkpoint: bool = True) -> None:
+        task_id = int(runtime.get("taskId") or 0)
+        self.realtime_bus.publish_runtime(runtime)
+        control_summary = self._control_stream_summary(runtime)
+        if control_summary:
+            with self._control_stream_cache_lock:
+                self._control_stream_cache[task_id] = copy.deepcopy(control_summary)
+        timestamp = now_ms()
+        if not checkpoint and timestamp - int(self._runtime_checkpoint_at.get(task_id) or 0) < 5000:
+            return
         fixed_keys = {
             "taskId",
             "status",
@@ -8651,7 +8772,7 @@ class PlatformStore:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    runtime["taskId"],
+                    task_id,
                     runtime.get("status") or "ready",
                     runtime.get("startedAt"),
                     runtime.get("updatedAt"),
@@ -8663,10 +8784,7 @@ class PlatformStore:
                     json_dumps(runtime_extra),
                 ),
             )
-        control_summary = self._control_stream_summary(runtime)
-        if control_summary:
-            with self._control_stream_cache_lock:
-                self._control_stream_cache[int(runtime.get("taskId") or 0)] = copy.deepcopy(control_summary)
+        self._runtime_checkpoint_at[task_id] = timestamp
 
 
 def check_endpoint(endpoint: str, proto: str = "") -> Dict[str, Any]:

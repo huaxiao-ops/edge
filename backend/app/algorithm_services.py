@@ -645,7 +645,46 @@ class PlatformAlgorithmCommandBus:
         existing = self.scope.store.get_control_command(command_id)
         if existing:
             return existing
-        ack = self._execute(command_kind, body, command_id)
+        command_envelope = {
+            "commandId": command_id,
+            "controlRunId": self.scope.control_run_id,
+            "sourceDecisionId": idempotency_key,
+            "sceneId": self.scope.scene_id,
+            "runId": str(self.scope.runtime.get("perceptionRunId") or self.scope.frame.get("runId") or ""),
+            "kind": command_kind,
+            "payload": body,
+        }
+        realtime_bus = getattr(self.scope.store, "realtime_bus", None)
+        if realtime_bus is not None:
+            command_envelope = realtime_bus.submit_command(command_envelope)
+            realtime_bus.validate_command(
+                command_envelope,
+                scene_id=self.scope.scene_id,
+                run_id=str(self.scope.runtime.get("perceptionRunId") or self.scope.frame.get("runId") or ""),
+            )
+        try:
+            ack = self._execute(command_kind, body, command_id)
+        except Exception as exc:
+            if realtime_bus is not None:
+                realtime_bus.ack_command(
+                {
+                    **command_envelope,
+                    "accepted": False,
+                    "executed": False,
+                    "executedAt": _now_ms(),
+                    "rejectReason": str(exc),
+                })
+            raise
+        if realtime_bus is not None:
+            realtime_bus.ack_command(
+            {
+                **command_envelope,
+                "accepted": str(ack.get("state") or "") not in {"rejected", "error"},
+                "executed": str(ack.get("state") or "") in {"applied", "done", "accepted"},
+                "executedAt": _now_ms(),
+                "result": ack,
+                "rejectReason": str(ack.get("rejectReason") or ""),
+            })
         record = {
             "commandId": command_id,
             "deviceId": str(body.get("deviceId") or body.get("signalId") or body.get("tlLogicId") or "sumo-traci"),
@@ -739,6 +778,19 @@ class PlatformAlgorithmCommandBus:
         raise ValueError("平台尚未实现控制命令：%s" % command_kind)
 
 
+class PlatformAlgorithmRealtimeReader:
+    def __init__(self, scope: AlgorithmServiceScope) -> None:
+        self.scope = scope
+
+    def latest_frame(self) -> Mapping[str, Any]:
+        if self.scope.frame:
+            return dict(self.scope.frame)
+        return self.scope.store.realtime_bus.latest_frame(self.scope.scene_id)
+
+    def latest_control_tick(self) -> Mapping[str, Any]:
+        return self.scope.store.realtime_bus.latest_control_tick(self.scope.scene_id)
+
+
 def build_algorithm_services(
     store: Any,
     manifest: Mapping[str, Any],
@@ -765,4 +817,5 @@ def build_algorithm_services(
         targets=PlatformAlgorithmTargetResolver(scope, access, data),
         outputs=PlatformAlgorithmOutputSink(scope, access),
         commands=PlatformAlgorithmCommandBus(scope, access),
+        realtime=PlatformAlgorithmRealtimeReader(scope),
     )
