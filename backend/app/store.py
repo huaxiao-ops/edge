@@ -2951,8 +2951,22 @@ class PlatformStore:
         updated_at = int(liveness.get("frameTimestamp") or 0) if realtime_matches else 0
         age_ms = max(0, now - updated_at) if updated_at else SUMO_PERCEPTION_FAILED_MS + 1
         if not realtime_matches and not self._sumo_stream_has_snapshot(str(stream.get("runId") or "")):
-            status = "waiting" if age_ms <= SUMO_PERCEPTION_FAILED_MS else "failed"
-            message = "SUMO 新周期正在等待首帧。" if status == "waiting" else "SUMO 新周期在 30 秒内未产生首帧。"
+            execution = self.scene_executions.active_for_scene(scene_id) if hasattr(self, "scene_executions") else None
+            execution_active = bool(execution and str(execution.status or "") in {
+                "queued", "starting", "running", "cycle-transition"
+            })
+            # A cycle writes its new perception run before the new TraCI
+            # process has published a frame.  The API process can observe that
+            # handoff before Redis has received the new liveness record.  Keep
+            # the control session paused while an active runner owns the scene;
+            # the runner's explicit stopped/error state remains the authority
+            # for a terminal control failure.
+            if execution_active:
+                status = "waiting" if age_ms <= SUMO_PERCEPTION_WAITING_MS else "degraded"
+                message = "下一轮感知首帧准备中，控制已保持。" if status == "waiting" else "下一轮感知首帧仍在准备，控制暂停等待恢复。"
+            else:
+                status = "failed"
+                message = "SUMO 感知流未恢复，场景执行器已停止。"
         elif age_ms <= SUMO_PERCEPTION_FRESHNESS_MS:
             status = "healthy"
             message = "持续感知正常。"
@@ -2971,6 +2985,34 @@ class PlatformStore:
             "lastFrameAt": updated_at or None,
             "message": message,
         }
+
+    @staticmethod
+    def _recoverable_cycle_wait_error(runtime: Dict[str, Any]) -> bool:
+        message = "%s %s" % (runtime.get("error") or "", runtime.get("runMessage") or "")
+        return "SUMO 新周期" in message and "首帧" in message
+
+    def recover_cycle_waiting_control_task(self, task: Dict[str, Any]) -> bool:
+        """Requeue only controls failed by the former cycle-handoff heuristic."""
+        if str(task.get("status") or "") != "error":
+            return False
+        runtime = self.get_control_runtime(int(task.get("id") or 0))
+        if not self._recoverable_cycle_wait_error(runtime):
+            return False
+        now = now_ms()
+        self.update_control_task(int(task.get("id") or 0), {"status": "queued"})
+        runtime.update(
+            {
+                "status": "queued",
+                "updatedAt": now,
+                "stoppedAt": None,
+                "error": "",
+                "runStatus": "waiting",
+                "runMessage": "新的 SUMO cycle 已恢复，正在重新挂载控制任务。",
+                "waitingSince": now,
+            }
+        )
+        self._save_runtime(runtime)
+        return True
 
     def _apply_control_perception_health(
         self,

@@ -81,6 +81,9 @@ class SceneRunnerProcess:
             # queued instead of flashing a misleading "no fresh data" error.
             if not self.store._fresh_sumo_perception_stream(execution.scene_id):
                 return
+            control_tasks = self.store.list_control_tasks(execution.scene_id)
+            for task in control_tasks:
+                self.store.recover_cycle_waiting_control_task(task)
             for task in self.store.list_control_tasks(execution.scene_id):
                 if str(task.get("status") or "") != "queued":
                     continue
