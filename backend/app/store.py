@@ -3271,14 +3271,14 @@ class PlatformStore:
         metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
         return {**metadata, "record": record, "status": str(record.get("status") or "")} if record else {}
 
-    def section_baseline_status(self, task_id: int) -> Dict[str, Any]:
+    def section_baseline_status(self, task_id: int, *, refresh_config: bool = True) -> Dict[str, Any]:
         task = self.get_control_task(task_id)
         if not task:
             raise ValueError("控制任务不存在。")
         scene = self.get_scene(int(task.get("sceneId") or 0))
         if not scene or not self._is_section_priority_control_task(task, scene):
             raise ValueError("仅区段保障控制任务支持实测基线。")
-        config = self._section_metric_config(int(scene["id"]), refresh=True)
+        config = self._section_metric_config(int(scene["id"]), refresh=refresh_config)
         profile = self._section_baseline_profile(int(scene["id"]), config)
         request = self._section_baseline_request(task_id)
         calibration_status = ""
@@ -3567,7 +3567,7 @@ class PlatformStore:
     ) -> Dict[str, Any]:
         scene_id = int(task.get("sceneId") or 0)
         config = self._section_metric_config(scene_id)
-        baseline = self.section_baseline_status(int(task.get("id") or 0))
+        baseline = self.section_baseline_status(int(task.get("id") or 0), refresh_config=False)
         tracker = self._section_cycle_trackers.get(str(runtime.get("perceptionRunId") or ""))
         progress = tracker.progress() if tracker else {"expectedBusCount": 0, "completedBusCount": 0}
         last_cycle = self._latest_section_control_cycle(int(task.get("id") or 0), str(config.get("fingerprint") or ""))
