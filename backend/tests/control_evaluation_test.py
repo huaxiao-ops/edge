@@ -195,7 +195,7 @@ def main() -> None:
                         "predicted_status": "predicted_late",
                     }],
                     "command": [{
-                        "bus_id": "bus-1", "sim_time_s": sim_time,
+                        "bus_id": "bus-1", "timestamp": sim_time,
                         "source_decision_id": "same-decision", "command_id": "speed-command",
                         "command_type": "SPEED_GUIDANCE" if sim_time == 2 else "MONITOR_ONLY",
                     }],

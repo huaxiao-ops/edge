@@ -250,7 +250,7 @@ class ControlEvaluationManager:
         triggered_buses: set[str] = set()
         for row in command_rows:
             bus_id = self._control_row_bus_id(row)
-            sim_time = _number(row.get("sim_time_s") or row.get("simTimeS"))
+            sim_time = _number(row.get("sim_time_s") or row.get("simTimeS") or row.get("timestamp"))
             token = self._control_trigger_token(row, bus_id)
             if not bus_id or sim_time is None or token in session.seen_trigger_tokens:
                 continue
