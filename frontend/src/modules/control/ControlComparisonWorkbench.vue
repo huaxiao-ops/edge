@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { TaskRecord } from '../../data/monitorData'
 import {
   cancelControlExperiment,
@@ -15,10 +15,12 @@ import {
   type ControlRunAnalytics,
   type ControlRunEvaluation,
 } from '../../lib/controlApi'
+import ControlEtaConvergenceChart from './ControlEtaConvergenceChart.vue'
 
 const props = defineProps<{
   task: TaskRecord | null
   tasks: Array<{ id: number; sceneId: number | null; algoName: string }>
+  embedded?: boolean
 }>()
 
 const loading = ref(false)
@@ -30,7 +32,6 @@ const comparison = ref<ControlComparison | null>(null)
 const previewAnalytics = ref<ControlRunAnalytics | null>(null)
 const previewLoading = ref(false)
 const previewRequestId = ref(0)
-const selectedBusId = ref('')
 const metricKey = ref<'maeS' | 'p90AbsErrorS' | 'biasS' | 'coverage'>('maeS')
 const showExperiment = ref(false)
 const experiment = ref<ControlExperiment | null>(null)
@@ -40,6 +41,7 @@ const variantLabels = ref(['参考参数', '实验参数'])
 const variantValues = ref<Array<Record<string, number | string>>>([{}, {}])
 const variantSourceTaskIds = ref<number[]>([])
 const algorithmManifest = ref<ControlAlgorithmManifest | null>(null)
+let previewTimer: number | null = null
 
 const completedRuns = computed(() => runs.value.filter((run) => run.complete))
 const previewRuns = computed(() => runs.value.filter((run) => !run.complete))
@@ -61,30 +63,6 @@ const parameterLabels = computed(() => {
   const result = new Map<string, string>()
   selectedRuns.value.forEach((run) => run.parameterMetadata.forEach((field) => result.set(field.key, field.label)))
   return result
-})
-const busOptions = computed(() => {
-  const ids = new Set<string>()
-  comparison.value?.analytics.forEach((item) => item.checkpointResults.forEach((row) => ids.add(row.busId)))
-  return [...ids]
-})
-const selectedBusSeries = computed(() => {
-  const busId = selectedBusId.value || busOptions.value[0]
-  return (comparison.value?.analytics ?? []).map((analytics) => ({
-    run: analytics.run,
-    points: analytics.samples
-      .filter((row) => row.busId === busId && row.predictedArrivalSimTimeS !== null)
-      .map((row) => {
-        const actual = analytics.checkpointResults.find(
-          (result) => result.busId === busId && result.checkpointKey === row.checkpointKey,
-        )?.actualArrivalSimTimeS
-        return {
-          checkpointKey: row.checkpointKey,
-          simTimeS: row.simTimeS,
-          errorS: actual === undefined ? null : Number(row.predictedArrivalSimTimeS) - actual,
-        }
-      })
-      .filter((row) => row.errorS !== null),
-  }))
 })
 const compatibleTaskOptions = computed(() => props.tasks.filter((task) => (
   task.sceneId === props.task?.sceneId && task.algoName === props.task?.algoName
@@ -270,7 +248,6 @@ async function buildComparison() {
   error.value = ''
   try {
     comparison.value = await fetchControlComparison(selectedRunIds.value, referenceRunId.value)
-    selectedBusId.value = comparison.value.analytics[0]?.checkpointResults[0]?.busId ?? ''
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '对比生成失败。'
   } finally {
@@ -357,11 +334,20 @@ async function cancelExperiment() {
 }
 
 watch(() => props.task?.id, loadRuns)
-onMounted(loadRuns)
+onMounted(() => {
+  void loadRuns()
+  previewTimer = window.setInterval(() => {
+    const run = previewRuns.value.find((item) => item.runId === previewAnalytics.value?.run.runId)
+    if (run?.status === 'running' && !previewLoading.value) void openPreview(run)
+  }, 5000)
+})
+onBeforeUnmount(() => {
+  if (previewTimer !== null) window.clearInterval(previewTimer)
+})
 </script>
 
 <template>
-  <section class="comparison-workbench">
+  <section class="comparison-workbench" :class="{ embedded }">
     <header class="comparison-head">
       <div>
         <strong>参数实验与运行对比</strong>
@@ -451,6 +437,10 @@ onMounted(loadRuns)
             <article><span>涉及公交</span><strong>{{ new Set(previewAnalytics.samples.map((row) => row.busId)).size }}</strong></article>
             <article><span>运行状态</span><strong>{{ runLabel(previewAnalytics.run).split(' · ').slice(-1)[0] }}</strong></article>
           </div>
+          <ControlEtaConvergenceChart
+            :analytics="[previewAnalytics]"
+            :checkpoint-labels="algorithmManifest?.evaluation?.checkpoints ?? []"
+          />
           <div v-if="previewCheckpointRows.length" class="preview-checkpoints">
             <article v-for="row in previewCheckpointRows" :key="row.checkpointKey">
               <div><strong>{{ checkpointLabelMap.get(row.checkpointKey) || row.checkpointKey }}</strong><span>{{ row.busCount }} 辆 · {{ row.sampleCount }} 次预测</span></div>
@@ -544,19 +534,11 @@ onMounted(loadRuns)
             </div>
           </section>
 
-          <section class="comparison-section convergence-chart">
-            <header>
-              <div><strong>单车 ETA 收敛</strong><span>误差趋近 0 表示预测逐步收敛到实际通过时刻</span></div>
-              <select v-model="selectedBusId"><option v-for="busId in busOptions" :key="busId" :value="busId">{{ busId }}</option></select>
-            </header>
-            <div class="convergence-lines">
-              <div class="zero-line"></div>
-              <div v-for="(series, index) in selectedBusSeries" :key="series.run.runId" class="series-block">
-                <strong :style="{ color: colorFor(index) }">{{ series.run.parameterPreset || series.run.runId.slice(-8) }}</strong>
-                <span v-for="point in series.points.slice(-20)" :key="`${point.checkpointKey}-${point.simTimeS}`" :title="`${point.checkpointKey} · 仿真 ${point.simTimeS}s`" :style="{ height: `${Math.min(90, Math.abs(Number(point.errorS))) + 4}px`, background: colorFor(index) }"></span>
-              </div>
-            </div>
-          </section>
+          <ControlEtaConvergenceChart
+            class="comparison-eta-curve"
+            :analytics="comparison.analytics"
+            :checkpoint-labels="algorithmManifest?.evaluation?.checkpoints ?? []"
+          />
 
           <section class="comparison-section evidence-grid">
             <header><strong>运行证据与控制成本</strong><span>不合并为不透明综合分数</span></header>
@@ -592,6 +574,7 @@ button { padding: 0 10px; cursor: pointer; } button:disabled { cursor: not-allow
 .comparison-main { min-width: 0; min-height: 0; overflow: auto; display: grid; align-content: start; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .comparison-empty { grid-column: 1 / -1; min-height: 260px; display: grid; place-content: center; gap: 8px; text-align: center; border: 1px dashed #275568; color: #78a4b6; }.comparison-empty strong { color: #dcebf3; }
 .comparison-section { min-width: 0; border: 1px solid #1b5268; background: #092332; }.comparison-section > header { min-height: 38px; padding: 0 10px; border-bottom: 1px solid #1b5268; background: #0c3042; }
+.comparison-eta-curve { grid-column: 1 / -1; }
 .preview-panel { grid-column: 1 / -1; }.preview-panel > header b { color: #8fbbc9; font-size: 10px; }.preview-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 8px; padding: 10px; }.preview-summary article { padding: 10px; border-left: 3px solid #25b7c9; background: #071d2a; }.preview-summary span { display: block; color: #769eae; font-size: 10px; }.preview-summary strong { display: block; margin-top: 4px; color: #effbff; font-size: 17px; }.preview-checkpoints { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; padding: 0 10px 10px; }.preview-checkpoints article { padding: 9px; background: #061b28; }.preview-checkpoints article > div { display: flex; justify-content: space-between; gap: 8px; }.preview-checkpoints span, .preview-checkpoints b { color: #759cab; font-size: 10px; }.preview-checkpoints b { display: block; margin: 7px 0; color: #b9e8ef; }.preview-checkpoints i { display: block; height: 5px; background: #123443; }.preview-checkpoints i span { display: block; height: 100%; background: #29c9b0; }.preview-waiting { padding: 28px; text-align: center; color: #789dab; }
 .parameter-matrix, .metric-heatmap, .eta-chart { grid-column: 1 / -1; }.matrix-table, .heat-table { overflow: auto; }.matrix-row, .heat-row { display: grid; grid-template-columns: minmax(170px, 1.3fr) repeat(4, minmax(120px, 1fr)); border-bottom: 1px solid #133c4d; }.matrix-row > *, .heat-row > * { padding: 7px 9px; border-right: 1px solid #133c4d; }.matrix-header, .heat-header { color: #9ad8e5; background: #061b28; }.matrix-row .changed { color: #ffd16d; background: #3c3218; }.heat-row > span:not(:first-child) { display: flex; justify-content: space-between; gap: 6px; }.heat-row .best { color: #b9f4dc; background: #123e35; }.heat-row .reference { box-shadow: inset 0 0 0 1px #3f8399; }.heat-row small { color: #82a9b8; }
 .checkpoint-chart { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; padding: 10px; }.checkpoint-chart article { padding: 8px; background: #061b28; }.checkpoint-chart article > strong { display: block; margin-bottom: 7px; color: #a8dce8; }.metric-bar-row { display: grid; grid-template-columns: 100px 1fr 58px; align-items: center; gap: 7px; min-height: 24px; font-size: 10px; }.metric-bar-row i { display: block; min-width: 2px; height: 8px; }.metric-bar-row b { text-align: right; }
@@ -601,5 +584,13 @@ button { padding: 0 10px; cursor: pointer; } button:disabled { cursor: not-allow
 .evidence-grid { padding-bottom: 8px; }.evidence-grid > article { margin: 8px; padding: 8px; background: #061b28; }.evidence-grid h4 { margin: 0 0 8px; display: flex; gap: 6px; align-items: center; }.evidence-grid h4 i { width: 8px; height: 8px; }.evidence-grid dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; margin: 0; }.evidence-grid dl div { padding: 6px; background: #0a2b3d; }.evidence-grid dt { color: #7199aa; font-size: 10px; }.evidence-grid dd { margin: 2px 0 0; font-weight: 700; }
 .experiment-editor { padding: 10px; border: 1px solid #2b7189; background: #082536; max-height: 55vh; overflow: auto; }.experiment-editor-head label { display: flex; align-items: center; gap: 6px; }.variant-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; margin-top: 9px; }.variant-editor { padding: 8px; border: 1px solid #194e63; background: #061b28; }.variant-editor > div { display: flex; gap: 5px; margin-bottom: 7px; }.variant-editor > div input { flex: 1; }.variant-editor label { display: grid; grid-template-columns: 1fr 120px; align-items: center; gap: 8px; min-height: 31px; font-size: 11px; }.variant-editor small { color: #7097a8; }.variant-editor input, .variant-editor select { width: 100%; min-width: 0; box-sizing: border-box; }.experiment-editor footer { display: flex; justify-content: flex-end; gap: 6px; margin-top: 9px; }
 .comparison-error, .experiment-status { margin: 0; padding: 8px 10px; border: 1px solid #7e4d37; background: #3e241c; color: #ffd0b3; }.experiment-status { display: flex; gap: 10px; align-items: center; border-color: #356b62; background: #173a35; color: #bce8da; }.experiment-status button { margin-left: auto; }
+.comparison-workbench.embedded { padding: 6px; gap: 6px; }
+.embedded .comparison-head { padding: 7px 9px; }
+.embedded .comparison-head > div:first-child { min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; }
+.embedded .comparison-layout { grid-template-columns: minmax(170px, 190px) minmax(0, 1fr); gap: 6px; }
+.embedded .comparison-main { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.embedded .comparison-section { grid-column: 1; }
+.embedded .preview-summary { grid-template-columns: repeat(2, minmax(110px, 1fr)); gap: 5px; padding: 7px; }
+.embedded .preview-checkpoints { grid-template-columns: 1fr; padding: 0 7px 7px; }
 @media (max-width: 1000px) { .comparison-layout { grid-template-columns: 1fr; overflow: auto; }.run-selector { max-height: 260px; }.comparison-main { overflow: visible; grid-template-columns: 1fr; }.comparison-section { grid-column: 1; } }
 </style>

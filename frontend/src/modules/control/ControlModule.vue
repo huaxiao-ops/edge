@@ -504,12 +504,28 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <ControlComparisonWorkbench
-              v-else
-              class="control-comparison-stage"
-              :task="activeControlTask"
-              :tasks="controlPageView.tasks"
-            />
+            <div v-else class="sense-result-grid control-result-grid control-comparison-grid">
+              <SumoRuntimeMap
+                :scene-id="activeControlTask?.sceneId"
+                :control-task-id="activeControlTask?.id"
+                :running="controlPlaybackRunning"
+                :map-config="activeControlTaskView?.mapConfig"
+                :fallback-url="simulationUrl"
+                :title="simulationTitle"
+                :subtitle="simulationSubtitle"
+                :active-control-cue="synchronizedControlCue"
+                @frame="handleRuntimeMapFrame"
+              />
+
+              <div class="control-result-panel comparison-result-panel">
+                <ControlComparisonWorkbench
+                  class="control-comparison-stage"
+                  embedded
+                  :task="activeControlTask"
+                  :tasks="controlPageView.tasks"
+                />
+              </div>
+            </div>
 
             <div class="sense-result-footer">
               <span>{{ activeControlTask?.algoName ?? '未选择控制算法' }}</span>
@@ -563,4 +579,6 @@ onBeforeUnmount(() => {
 .control-result-modes button:last-child { border-right: 0; }
 .control-result-modes button.active { color: #fff; background: #0d6b91; }
 .control-comparison-stage { flex: 1; min-height: 0; }
+.control-comparison-grid { min-height: 0; }
+.comparison-result-panel { min-width: 0; min-height: 0; overflow: hidden; }
 </style>
