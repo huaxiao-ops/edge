@@ -87,6 +87,7 @@ let mapFetchController: AbortController | null = null
 let mapRetryTimer: number | null = null
 let eventSourceKey = ''
 let eventSourceGeneration = 0
+let mapResizeRequest: number | null = null
 const MAP_RETRY_DELAYS_MS = [500, 1500, 3000]
 
 const hasMap = computed(() => Boolean(props.mapConfig?.webMap?.lanesUrl))
@@ -139,16 +140,32 @@ function initMap() {
     void renderMap()
   })
   mapRef.value = map
-  resizeObserverRef.value = new ResizeObserver(() => map.resize())
+  resizeObserverRef.value = new ResizeObserver(() => scheduleMapResize(map))
   resizeObserverRef.value.observe(container)
 }
 
+function scheduleMapResize(map = mapRef.value) {
+  if (!map || mapResizeRequest !== null) return
+  mapResizeRequest = window.requestAnimationFrame(() => {
+    mapResizeRequest = null
+    if (mapRef.value !== map || !mapReady.value) return
+    try {
+      map.resize()
+    } catch {
+      // A panel can collapse while MapLibre is disposing the previous map.
+    }
+  })
+}
+
 function disposeMap() {
+  mapRenderRequestId += 1
   resetBackgroundVehicles()
   mapFetchController?.abort()
   mapFetchController = null
   if (mapRetryTimer !== null) window.clearTimeout(mapRetryTimer)
   mapRetryTimer = null
+  if (mapResizeRequest !== null) window.cancelAnimationFrame(mapResizeRequest)
+  mapResizeRequest = null
   resizeObserverRef.value?.disconnect()
   resizeObserverRef.value = null
   popupRef.value?.remove()
@@ -173,7 +190,7 @@ async function renderMap(attempt = 0) {
   error.value = ''
   try {
     const lanes = await fetchJson<RuntimeCollection>(webMap.lanesUrl, controller.signal)
-    if (requestId !== mapRenderRequestId) return
+    if (requestId !== mapRenderRequestId || mapRef.value !== map || !mapReady.value) return
     if (!lanes.features.length) throw new Error('路网资源为空')
     clearLayers(map)
     addOrUpdateSource(map, 'runtime-lanes', lanes)
@@ -189,7 +206,7 @@ async function renderMap(attempt = 0) {
     updateRuntimeSources(latestFrame.value)
     window.requestAnimationFrame(() => {
       if (requestId !== mapRenderRequestId || mapRef.value !== map) return
-      map.resize()
+      scheduleMapResize(map)
       fitBounds(map, corridorBounds(lanes) ?? webMap.bounds)
     })
   } catch (reason) {
@@ -1008,6 +1025,23 @@ function startBackgroundVehicleAnimation() {
 function handleBackgroundVehicleZoom() {
   if (shouldRenderBackgroundVehicles()) startBackgroundVehicleAnimation()
   else cancelBackgroundVehicleAnimation()
+  openStream()
+}
+
+function shouldAcceptStreamFrame(frame: SumoRuntimeFrame, expectedSceneId: number) {
+  if (frame.sceneId !== expectedSceneId) return false
+  const current = latestFrame.value
+  if (!current) return true
+  const candidateEpoch = Number(frame.executionEpoch ?? 0)
+  const currentEpoch = Number(current.executionEpoch ?? 0)
+  if (candidateEpoch > 0 && currentEpoch > 0 && candidateEpoch !== currentEpoch) {
+    return candidateEpoch > currentEpoch
+  }
+  const candidateTimestamp = Number(frame.timestamp ?? 0)
+  const currentTimestamp = Number(current.timestamp ?? 0)
+  if (frame.runId !== current.runId) return candidateTimestamp > currentTimestamp
+  if (frame.sequence !== current.sequence) return frame.sequence > current.sequence
+  return candidateTimestamp > currentTimestamp
 }
 
 function updateRuntimeSources(frame: SumoRuntimeFrame | null) {
@@ -1313,9 +1347,11 @@ function openStream() {
   }
   const params = new URLSearchParams()
   if (props.controlTaskId) params.set('controlTaskId', String(props.controlTaskId))
+  const includeBackground = shouldRenderBackgroundVehicles()
+  if (includeBackground) params.set('includeBackground', '1')
   const base = getMonitorApiBaseUrl()
   const url = `${base}/api/sensor/scenes/${props.sceneId}/runtime/stream?${params}`
-  const nextStreamKey = `${props.sceneId}:${props.controlTaskId ?? 0}`
+  const nextStreamKey = `${props.sceneId}:${props.controlTaskId ?? 0}:${includeBackground ? 1 : 0}`
   if (eventSourceRef.value && eventSourceKey === nextStreamKey) return
   closeStream()
   const generation = eventSourceGeneration
@@ -1327,7 +1363,7 @@ function openStream() {
     if (generation !== eventSourceGeneration || source !== eventSourceRef.value) return
     try {
       const frame = JSON.parse((event as MessageEvent).data) as SumoRuntimeFrame
-      if (frame.sceneId !== expectedSceneId) return
+      if (!shouldAcceptStreamFrame(frame, expectedSceneId)) return
       latestFrame.value = frame
       if ([1, 2, 4].includes(Number(frame.speedRate))) {
         speedRate.value = Number(frame.speedRate) as 1 | 2 | 4

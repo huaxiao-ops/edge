@@ -21,6 +21,39 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def is_newer_realtime_frame(candidate: Dict[str, Any], current: Dict[str, Any]) -> bool:
+    """Return whether *candidate* may safely replace *current* for one scene.
+
+    Redis Pub/Sub, the local fallback and an initial latest-frame read can race
+    during a reconnect.  Treating their arrival order as simulation order lets
+    an older frame redraw a map after a newer one.  A cycle has a new run id;
+    within a run the sequence is authoritative, with the wall-clock timestamp
+    as the fallback for legacy frames that do not carry a sequence.
+    """
+    if not current:
+        return True
+    if int(candidate.get("sceneId") or 0) != int(current.get("sceneId") or 0):
+        return False
+
+    candidate_epoch = int(candidate.get("executionEpoch") or 0)
+    current_epoch = int(current.get("executionEpoch") or 0)
+    if candidate_epoch and current_epoch and candidate_epoch != current_epoch:
+        return candidate_epoch > current_epoch
+
+    candidate_run = str(candidate.get("runId") or "")
+    current_run = str(current.get("runId") or "")
+    candidate_timestamp = int(candidate.get("timestamp") or candidate.get("emittedAt") or 0)
+    current_timestamp = int(current.get("timestamp") or current.get("emittedAt") or 0)
+    if candidate_run != current_run:
+        return candidate_timestamp > current_timestamp
+
+    candidate_sequence = int(candidate.get("sequence") or 0)
+    current_sequence = int(current.get("sequence") or 0)
+    if candidate_sequence != current_sequence:
+        return candidate_sequence > current_sequence
+    return candidate_timestamp > current_timestamp
+
+
 def encode_stream_envelope(value: Dict[str, Any]) -> str:
     raw = _json(value).encode("utf-8")
     return base64.b64encode(zlib.compress(raw, level=3)).decode("ascii")
@@ -732,6 +765,7 @@ class _FallbackSubscription(RealtimeSubscription):
         self.bus = bus
         self._stop = threading.Event()
         self._last_event_id = ""
+        self._last_frame: Dict[str, Any] = {}
         self._last_primary_at = time.monotonic()
         threading.Thread(target=self._pump, name="hybrid-realtime-subscription", daemon=True).start()
 
@@ -749,7 +783,10 @@ class _FallbackSubscription(RealtimeSubscription):
         event_id = str(frame.get("eventId") or "%s:%s" % (frame.get("runId"), frame.get("sequence")))
         if event_id and event_id == self._last_event_id:
             return
+        if not is_newer_realtime_frame(frame, self._last_frame):
+            return
         self._last_event_id = event_id
+        self._last_frame = dict(frame)
         self.put(frame)
 
     def close(self) -> None:
@@ -771,7 +808,12 @@ class SceneFanoutHub:
         with self._lock:
             state = self._scenes.get(scene_id)
             if state is None:
-                state = {"clients": [], "upstream": self.bus.subscribe(scene_id), "stop": threading.Event()}
+                state = {
+                    "clients": [],
+                    "upstream": self.bus.subscribe(scene_id),
+                    "stop": threading.Event(),
+                    "lastFrame": {},
+                }
                 self._scenes[scene_id] = state
                 threading.Thread(
                     target=self._pump,
@@ -786,15 +828,27 @@ class SceneFanoutHub:
 
         client._close_callback = close
         latest = self.bus.latest_frame(scene_id)
-        if latest:
+        if latest and self._accept_frame(scene_id, state, latest):
             client.put(latest)
         return client
+
+    def _accept_frame(self, scene_id: int, state: Dict[str, Any], frame: Dict[str, Any]) -> bool:
+        with self._lock:
+            if self._scenes.get(scene_id) is not state:
+                return False
+            previous = state.get("lastFrame") if isinstance(state.get("lastFrame"), dict) else {}
+            if not is_newer_realtime_frame(frame, previous):
+                return False
+            state["lastFrame"] = dict(frame)
+            return True
 
     def _pump(self, scene_id: int, state: Dict[str, Any]) -> None:
         upstream = state["upstream"]
         while not state["stop"].is_set():
             frame = upstream.get(timeout=1.0)
             if not frame:
+                continue
+            if not self._accept_frame(scene_id, state, frame):
                 continue
             with self._lock:
                 clients = list(state.get("clients") or [])

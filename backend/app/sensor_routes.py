@@ -44,6 +44,9 @@ def register_sensor_routes(
                     store.latest_control_stream_summary(candidate_task_id)
             except (TypeError, ValueError):
                 control_stream_task_id = None
+        include_background = str(request.args.get("includeBackground") or "").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
         last_event_id = str(request.headers.get("Last-Event-ID") or "")
 
         def events():
@@ -56,6 +59,12 @@ def register_sensor_routes(
                         yield "event: heartbeat\ndata: {}\n\n"
                         continue
                     payload = dict(frame)
+                    if not include_background:
+                        payload["vehicles"] = [
+                            dict(item)
+                            for item in frame.get("vehicles") or []
+                            if isinstance(item, dict) and bool(item.get("targetBus"))
+                        ]
                     payload["events"] = store.latest_sumo_station_events(scene_id, float(payload.get("simTimeS") or 0))
                     if control_stream_task_id is not None:
                         payload["control"] = store.latest_control_stream_summary(control_stream_task_id)

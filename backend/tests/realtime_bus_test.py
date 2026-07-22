@@ -10,6 +10,7 @@ from app.realtime_bus import (
     SceneFanoutHub,
     decode_stream_envelope,
     encode_stream_envelope,
+    is_newer_realtime_frame,
 )
 
 
@@ -45,6 +46,14 @@ def test_local_latest_and_single_slot_subscription() -> None:
     assert latest and latest["sequence"] == 4
     assert bus.latest_frame(5)["sequence"] == 4
     subscription.close()
+
+
+def test_realtime_frame_order_rejects_stale_fallback_and_accepts_new_cycle() -> None:
+    current = {"sceneId": 5, "runId": "run-a", "executionEpoch": 3, "sequence": 20, "timestamp": 2000}
+    assert not is_newer_realtime_frame({**current, "sequence": 19, "timestamp": 2200}, current)
+    assert not is_newer_realtime_frame({**current, "runId": "run-old", "timestamp": 1900}, current)
+    assert is_newer_realtime_frame({**current, "runId": "run-b", "sequence": 1, "timestamp": 2100}, current)
+    assert is_newer_realtime_frame({**current, "executionEpoch": 4, "runId": "run-c", "sequence": 1, "timestamp": 1999}, current)
 
 
 def test_scene_fanout_uses_one_upstream() -> None:
@@ -146,6 +155,7 @@ def test_latest_frame_worker_coalesces_slow_writes() -> None:
 if __name__ == "__main__":
     test_control_stream_envelope_round_trip_and_compression()
     test_local_latest_and_single_slot_subscription()
+    test_realtime_frame_order_rejects_stale_fallback_and_accepts_new_cycle()
     test_scene_fanout_uses_one_upstream()
     test_command_epoch_expiry_and_idempotency()
     test_hybrid_runtime_prefers_shared_snapshot_over_stale_local_cache()

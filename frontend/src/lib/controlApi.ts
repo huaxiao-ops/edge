@@ -385,6 +385,8 @@ export interface SumoRuntimeSignal {
 export interface SumoRuntimeFrame {
   runId: string
   sceneId: number
+  executionEpoch?: number
+  transportEpoch?: string
   sequence: number
   eventId: string
   simTimeS: number
